@@ -184,6 +184,12 @@ class FeedbackTest extends TestCase
 
         $req2 = Request::create('GET', '/__feedback/widget.js');
         $this->assertSame($html, Feedback::injectFeedbackWidget($req2, $html));
+
+        // The same paths however they are spelt: the router matches the
+        // escaped forms to the same routes, so they are the same pages.
+        foreach (['/__d%65v/whatever', '/%5F%5Fdev', '/%5f%5ffeedback/widget.js'] as $escaped) {
+            $this->assertSame($html, Feedback::injectFeedbackWidget(Request::create('GET', $escaped), $html), $escaped);
+        }
     }
 
     public function testWidgetInjectedForWhitelistedUser(): void
