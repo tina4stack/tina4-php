@@ -80,7 +80,9 @@ while (true) {
     if ($raw !== '') {
         file_put_contents($capture, $raw . "\n--END-OF-CONNECTION--\n", FILE_APPEND);
         $body = '{"ok":true}';
-        @fwrite($conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+        // GET /set-cookie also sets a cookie, so a client's cookie jar can be exercised.
+        $setCookie = str_starts_with($raw, 'GET /set-cookie ') ? "Set-Cookie: jar=1\r\n" : '';
+        @fwrite($conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{$setCookie}Content-Length: "
             . strlen($body) . "\r\nConnection: close\r\n\r\n" . $body);
     }
     @fclose($conn);

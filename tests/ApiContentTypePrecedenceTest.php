@@ -55,16 +55,22 @@ final class ApiContentTypePrecedenceTest extends TestCase
     /** @return list<string> every Content-Type value in the request head the listener received */
     private function sentContentTypes(): array
     {
+        return $this->sentHeader('content-type');
+    }
+
+    /** @return list<string> every value of header $wanted (any case) in the request head received */
+    private function sentHeader(string $wanted): array
+    {
         clearstatcache();
         $head = explode("\r\n\r\n", (string)file_get_contents(self::$capture), 2)[0];
-        $types = [];
+        $values = [];
         foreach (array_slice(explode("\r\n", $head), 1) as $line) {
             [$name, $value] = array_pad(explode(':', $line, 2), 2, '');
-            if (strtolower(trim($name)) === 'content-type') {
-                $types[] = trim($value);
+            if (strtolower(trim($name)) === $wanted) {
+                $values[] = trim($value);
             }
         }
-        return $types;
+        return $values;
     }
 
     /** The raw body the listener received. */
@@ -184,5 +190,75 @@ final class ApiContentTypePrecedenceTest extends TestCase
     {
         $this->stream(new Api(self::$base), ['body' => ['a' => 1]]);
         $this->assertSame(['application/json'], $this->sentContentTypes());
+    }
+
+    // ── header names are case-insensitive: one line per name on every path ──
+
+    public function testStreamPerCallHeaderReplacesAConfiguredOneInAnotherCase(): void
+    {
+        $api = new Api(self::$base, headers: ['content-type' => 'text/plain']);
+        $this->stream($api, ['body' => 'hi', 'headers' => ['Content-Type' => 'text/csv']]);
+        $this->assertSame(['text/csv'], $this->sentContentTypes());
+    }
+
+    public function testUploadMultipartReplacesAConfiguredContentTypeInAnyCase(): void
+    {
+        $api = new Api(self::$base, headers: ['content-type' => 'text/plain']);
+        $result = $api->upload('/x', fileBytes: 'data', filename: 'a.txt');
+        $this->assertSame(200, $result['http_code'], (string)$result['error']);
+        $types = $this->sentContentTypes();
+        $this->assertCount(1, $types);
+        $this->assertStringStartsWith('multipart/form-data; boundary=', $types[0]);
+    }
+
+    public function testUploadPerCallContentTypeReplacesMultipartInAnyCase(): void
+    {
+        $api = new Api(self::$base, headers: ['CONTENT-TYPE' => 'text/plain']);
+        $result = $api->upload('/x', headers: ['content-type' => 'multipart/mixed; boundary=x'], fileBytes: 'data', filename: 'a.txt');
+        $this->assertSent('multipart/mixed; boundary=x', $result);
+    }
+
+    public function testDownloadSendsAConfiguredLowercaseContentTypeOnce(): void
+    {
+        $file = (string)tempnam(sys_get_temp_dir(), 'tina4-dl-');
+        try {
+            $api = new Api(self::$base, headers: ['content-type' => 'text/plain']);
+            $this->assertSame(200, $api->download('/x', $file)['http_code']);
+            $this->assertSame(['text/plain'], $this->sentContentTypes());
+        } finally {
+            @unlink($file);
+        }
+    }
+
+    public function testBodilessRequestSendsAConfiguredLowercaseContentTypeOnce(): void
+    {
+        $this->assertSent('text/plain', (new Api(self::$base, headers: ['content-type' => 'text/plain']))->post('/x'));
+    }
+
+    public function testConfiguredUserAgentInAnyCaseReplacesTheDefault(): void
+    {
+        $result = (new Api(self::$base, headers: ['user-agent' => 'probe/1']))->post('/x', 'hi');
+        $this->assertSame(200, $result['http_code'], (string)$result['error']);
+        $this->assertSame(['probe/1'], $this->sentHeader('user-agent'));
+    }
+
+    public function testCookieJarReplacesAConfiguredCookieInAnyCase(): void
+    {
+        $api = new Api(self::$base, headers: ['cookie' => 'configured=1'], cookies: true);
+        $this->assertSame(200, $api->get('/set-cookie')['http_code']);
+        file_put_contents(self::$capture, '');
+        $this->assertSame(200, $api->post('/x', 'hi')['http_code']);
+        $sent = $this->sentHeader('cookie');
+        $this->assertCount(1, $sent, 'cookie: expected exactly one line');
+        $this->assertTrue($sent === ['jar=1'], 'cookie: the jar must win');
+    }
+
+    public function testBearerTokenReplacesAConfiguredAuthorizationInAnyCase(): void
+    {
+        $api = new Api(self::$base, bearerToken: 'synthetic-token', headers: ['authorization' => 'Basic c3ludGg6ZXRpYw==']);
+        $this->assertSame(200, $api->post('/x', 'hi')['http_code']);
+        $sent = $this->sentHeader('authorization');
+        $this->assertCount(1, $sent, 'authorization: expected exactly one line');
+        $this->assertTrue($sent === ['Bearer synthetic-token'], 'authorization: the bearer token must win');
     }
 }

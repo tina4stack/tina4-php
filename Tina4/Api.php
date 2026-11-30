@@ -366,11 +366,8 @@ class Api
         $bodyStr = $this->buildMultipartBody($boundary, $fieldName, $uploadName, $content, $partContentType, $extraFields);
 
         $url = str_starts_with($path, 'http') ? $path : $this->buildUrl($path);
-        $reqHeaders = $this->baseHeaders($url);
-        $reqHeaders['Content-Type'] = "multipart/form-data; boundary={$boundary}";
-        if (!empty($headers)) {
-            $reqHeaders = array_merge($reqHeaders, $headers);
-        }
+        $reqHeaders = self::withHeader($this->baseHeaders($url), 'Content-Type', "multipart/form-data; boundary={$boundary}");
+        $reqHeaders = self::mergeHeaders($reqHeaders, $headers);
 
         return $this->withRetry(fn () => $this->dispatch('POST', $url, $reqHeaders, $bodyStr));
     }
@@ -821,7 +818,7 @@ class Api
      */
     private function baseHeaders(?string $targetUrl = null): array
     {
-        $headers = array_merge(['User-Agent' => 'Tina4/' . App::$VERSION], $this->configuredHeadersFor($targetUrl));
+        $headers = self::mergeHeaders(['User-Agent' => 'Tina4/' . App::$VERSION], $this->configuredHeadersFor($targetUrl));
         // Attach the configured Authorization / Cookie ONLY when the request
         // target is same-origin as the configured base. A path that is itself an
         // absolute off-origin URL otherwise leaks the bearer token / session
@@ -829,12 +826,12 @@ class Api
         // applied to followed redirects, now for the initial target too.
         $sameOriginAsBase = $targetUrl === null || $this->sameOrigin($targetUrl, $this->baseUrl);
         if ($this->authHeader !== '' && $sameOriginAsBase) {
-            $headers['Authorization'] = $this->authHeader;
+            $headers = self::withHeader($headers, 'Authorization', $this->authHeader);
         }
         if ($this->cookiesEnabled && $sameOriginAsBase) {
             $cookieHeader = $this->cookieHeaderValue();
             if ($cookieHeader !== null) {
-                $headers['Cookie'] = $cookieHeader;
+                $headers = self::withHeader($headers, 'Cookie', $cookieHeader);
             }
         }
         return $targetUrl !== null && !$this->sameOrigin($targetUrl, $this->baseUrl)
@@ -880,8 +877,42 @@ class Api
             }
             return;
         }
-        $headers = array_filter($headers, static fn ($name) => strtolower((string)$name) !== 'content-type', ARRAY_FILTER_USE_KEY);
-        $headers['Content-Type'] = $contentType;
+        $headers = self::withHeader($headers, 'Content-Type', $contentType);
+    }
+
+    /**
+     * $headers with $name set to $value. Header names are case-insensitive, so
+     * an existing header of that name in any case is replaced, never sent
+     * beside it.
+     *
+     * @param array<string,mixed> $headers
+     * @return array<string,mixed>
+     */
+    private static function withHeader(array $headers, string $name, mixed $value): array
+    {
+        $lower = strtolower($name);
+        foreach (array_keys($headers) as $key) {
+            if (strtolower((string)$key) === $lower) {
+                unset($headers[$key]);
+            }
+        }
+        $headers[$name] = $value;
+        return $headers;
+    }
+
+    /**
+     * Merge $over onto $headers, each name replacing its match in any case.
+     *
+     * @param array<string,mixed> $headers
+     * @param array<string,mixed> $over
+     * @return array<string,mixed>
+     */
+    private static function mergeHeaders(array $headers, array $over): array
+    {
+        foreach ($over as $name => $value) {
+            $headers = self::withHeader($headers, (string)$name, $value);
+        }
+        return $headers;
     }
 
     /**
@@ -1172,10 +1203,7 @@ class Api
         }
 
         $url = str_starts_with($path, 'http') ? $path : $this->buildUrl($path);
-        $requestHeaders = $this->baseHeaders($url);
-        foreach ($extraHeaders as $name => $value) {
-            $requestHeaders[$name] = $value;
-        }
+        $requestHeaders = self::mergeHeaders($this->baseHeaders($url), $extraHeaders);
         if (!$this->sameOrigin($url, $this->baseUrl)) {
             $requestHeaders = $this->stripHeaders($requestHeaders, self::STRIP_ON_CROSS_ORIGIN);
         }
