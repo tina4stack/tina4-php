@@ -2347,9 +2347,16 @@ class Server
 
         // Create WebSocketConnection object and persist it for callback reuse.
         // The verified JWT payload (or null on a public route) is exposed as
-        // $connection->auth — mirrors Python's connection.auth.
-        $connection = new WebSocketConnection($connectionId, $path, $client, $this, '', $headers, $wsParams, $authPayload);
+        // $connection->auth — mirrors Python's connection.auth. Its ip is the
+        // raw TCP peer captured at accept(), the same source HTTP requests use.
+        $peerIp = $this->peerNames[(int)$client] ?? '';
+        $connection = new WebSocketConnection($connectionId, $path, $client, $this, $peerIp, $headers, $wsParams, $authPayload);
         $this->wsClients[$connectionId]['connection'] = $connection;
+
+        // The upgrade returned before handleHttp() fills the superglobals, so
+        // without this the handler would read the PREVIOUS HTTP request's
+        // $_COOKIE / $_SERVER - another client's.
+        $this->bindWebSocketGlobals($connection);
 
         // Fire the handler with 'open' message
         try {
@@ -2451,6 +2458,38 @@ class Server
     }
 
     /**
+     * Point the superglobals at one WebSocket connection's upgrade request.
+     *
+     * $_COOKIE, $_GET and $_SERVER (headers, REQUEST_URI, REMOTE_ADDR) then
+     * describe the client this handler is serving, exactly as they would for
+     * an HTTP request. Called from the event loop before an `open` or
+     * `message` handler runs, never from inside an HTTP request.
+     *
+     * @param WebSocketConnection $connection The connection about to be handled
+     * @return void
+     */
+    private function bindWebSocketGlobals(WebSocketConnection $connection): void
+    {
+        $rawPath = (string)($connection->headers['_path'] ?? $connection->path);
+        [, $queryString] = WebSocket::splitPathQuery($rawPath);
+        $queryParams = [];
+        if ($queryString !== '') {
+            parse_str($queryString, $queryParams);
+        }
+        self::populateSuperglobals(
+            (string)($connection->headers['_method'] ?? 'GET'),
+            $rawPath,
+            $queryString,
+            $queryParams,
+            null,
+            $connection->headers,
+            $this->host,
+            $this->port,
+            $connection->ip
+        );
+    }
+
+    /**
      * Dispatch a fully-assembled WebSocket message (single-frame OR reassembled
      * from continuation fragments) to its route handler.
      */
@@ -2463,6 +2502,9 @@ class Server
         // Reuse the persisted connection so route-style callbacks survive.
         $connection = $wsClient['connection']
             ?? new WebSocketConnection($connectionId, $wsClient['path'], $socket, $this);
+        // HTTP requests from other clients have refilled the superglobals since
+        // this connection opened; point them back at its own upgrade request.
+        $this->bindWebSocketGlobals($connection);
         try {
             ($wsClient['handler'])($connection, $payload, 'message');
         } catch (\Throwable $e) {

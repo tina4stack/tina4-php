@@ -177,6 +177,21 @@ PHP);
      */
     public function webSocketFirstMessage(string $target, array $headers = []): array
     {
+        $ws = $this->webSocketOpen($target, $headers);
+        fclose($ws['socket']);
+        return ['handshake' => $ws['handshake'], 'message' => $ws['message']];
+    }
+
+    /**
+     * Open a real WebSocket and keep it open: returns the socket, the 101
+     * handshake and the first text message the server sent (null if none).
+     *
+     * @param string             $target  Request target
+     * @param array<int, string> $headers Extra "Name: value" lines
+     * @return array{socket: resource, handshake: string, message: ?string}
+     */
+    public function webSocketOpen(string $target, array $headers = []): array
+    {
         $sock = @stream_socket_client('tcp://127.0.0.1:' . $this->port, $errno, $errstr, 5);
         if ($sock === false) {
             throw new \RuntimeException("could not connect: {$errstr}");
@@ -190,31 +205,67 @@ PHP);
 
         $buffer = '';
         $handshake = '';
-        $message = null;
         $deadline = microtime(true) + 10;
-        while (microtime(true) < $deadline) {
+        while ($handshake === '' && microtime(true) < $deadline) {
             $chunk = @fread($sock, 8192);
             if ($chunk !== false && $chunk !== '') {
                 $buffer .= $chunk;
             }
-            if ($handshake === '' && ($end = strpos($buffer, "\r\n\r\n")) !== false) {
+            if (($end = strpos($buffer, "\r\n\r\n")) !== false) {
                 $handshake = substr($buffer, 0, $end);
                 $buffer = substr($buffer, $end + 4);
-                if (!str_contains($handshake, ' 101 ')) {
-                    break;
-                }
-            }
-            if ($handshake !== '' && $buffer !== '') {
-                $frame = \Tina4\WebSocket::decodeFrame($buffer);
-                if ($frame !== null) {
-                    $message = $frame['payload'];
-                    break;
-                }
+                break;
             }
             usleep(5000);
         }
-        fclose($sock);
-        return ['handshake' => $handshake, 'message' => $message];
+        $message = str_contains($handshake, ' 101 ') ? $this->webSocketRead($sock, $buffer) : null;
+        return ['socket' => $sock, 'handshake' => $handshake, 'message' => $message];
+    }
+
+    /**
+     * Send one masked text frame (as a browser does) and return the next text
+     * message the server sends back.
+     *
+     * @param resource $sock An open WebSocket from webSocketOpen()
+     * @param string   $text The message to send
+     * @return string|null The reply, or null when none arrives in time
+     */
+    public function webSocketSend($sock, string $text): ?string
+    {
+        $mask = random_bytes(4);
+        $masked = '';
+        for ($i = 0, $n = strlen($text); $i < $n; $i++) {
+            $masked .= chr(ord($text[$i]) ^ ord($mask[$i % 4]));
+        }
+        // Text frame, FIN set; short payloads only (< 126 bytes) in these tests.
+        fwrite($sock, chr(0x81) . chr(0x80 | strlen($text)) . $mask . $masked);
+        return $this->webSocketRead($sock, '');
+    }
+
+    /**
+     * Read until one whole server frame has arrived and return its payload.
+     *
+     * @param resource $sock   The socket
+     * @param string   $buffer Bytes already read past the handshake
+     */
+    private function webSocketRead($sock, string $buffer): ?string
+    {
+        $deadline = microtime(true) + 10;
+        while (microtime(true) < $deadline) {
+            if ($buffer !== '') {
+                $frame = \Tina4\WebSocket::decodeFrame($buffer);
+                if ($frame !== null) {
+                    return $frame['payload'];
+                }
+            }
+            $chunk = @fread($sock, 8192);
+            if ($chunk !== false && $chunk !== '') {
+                $buffer .= $chunk;
+                continue;
+            }
+            usleep(5000);
+        }
+        return null;
     }
 
     /** Everything the server process and its log files wrote. */
