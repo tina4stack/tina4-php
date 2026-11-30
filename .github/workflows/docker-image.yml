@@ -42,8 +42,9 @@ on:
 # and pushed from the build host, which already holds the credential, using
 # tina4-documentation/scripts/publish-docker-images.sh -- it replicates the boot
 # gate below (run the container, require 200 on /health through the PUBLISHED
-# port, require it still alive, require /health to report a version MATCHING the
-# tag) and then gates the arm64 image pulled back from the published manifest.
+# port, require it still alive, require the image's own version resolver to
+# report a version MATCHING the tag; a production /health carries no version,
+# ADR-0078) and then gates the arm64 image pulled back from the published manifest.
 #
 # WHY NOT IN CI: a Docker Hub push token for the tina4stack namespace can
 # OVERWRITE `latest` on every published image -- it is a supply-chain write
