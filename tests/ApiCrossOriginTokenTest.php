@@ -147,9 +147,16 @@ class ApiCrossOriginTokenTest extends TestCase
         $this->assertArrayNotHasKey('x-api-key', $body, 'configured key followed a redirect to another origin');
         $this->assertSame('application/json', $body['accept'] ?? null, 'content negotiation must still cross');
 
+        // A 307 that would carry the upload body to another origin is no longer
+        // followed at all (ApiRedirectPolicyTest), so the per-call header is
+        // pinned on a 302 instead: the upload is re-issued to origin B as a
+        // bodyless GET, and the per-call header must not go with it.
+        $toB302 = '/redirect?code=302&to=' . rawurlencode(self::$baseB . '/echo-headers');
+        $upload = $api->upload($toB302, headers: ['X-Upload-Token' => 'synthetic-call'], fileBytes: 'payload', filename: 'a.txt');
+        $this->assertSame(200, $upload['http_code']);
+        $this->assertArrayNotHasKey('x-upload-token', $upload['body'], 'per-call header followed a redirect to another origin');
         $toB307 = '/redirect?code=307&to=' . rawurlencode(self::$baseB . '/echo-headers');
-        $upload = $api->upload($toB307, headers: ['X-Upload-Token' => 'synthetic-call'], fileBytes: 'payload', filename: 'a.txt')['body'];
-        $this->assertArrayNotHasKey('x-upload-token', $upload, 'per-call header followed a redirect to another origin');
+        $this->assertSame(307, $api->upload($toB307, headers: ['X-Upload-Token' => 'synthetic-call'], fileBytes: 'payload', filename: 'a.txt')['http_code']);
 
         $toA = '/redirect?code=302&to=' . rawurlencode(self::$baseA . '/echo-headers');
         $this->assertSame('synthetic-key', $api->get($toA)['body']['x-api-key'] ?? null, 'same-origin redirect lost the key');

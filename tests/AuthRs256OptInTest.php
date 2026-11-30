@@ -737,7 +737,11 @@ class AuthRs256OptInTest extends TestCase
 
             $this->assertNull($result['http_code']);
             $this->assertStringContainsString('ext-openssl', (string)$result['error']);
-            $this->assertStringContainsString($location, (string)$result['error'], 'the error does not name the hop');
+            // The error names the hop by its origin only (scheme://host[:port]):
+            // a URL's path and query can carry credentials, so they are left out.
+            $hop = parse_url($location);
+            $hopOrigin = $hop['scheme'] . '://' . $hop['host'] . (isset($hop['port']) ? ':' . $hop['port'] : '');
+            $this->assertStringContainsString("(requested {$hopOrigin})", (string)$result['error'], 'the error does not name the hop');
         } finally {
             @stream_wrapper_restore('https');
             $server->stop();

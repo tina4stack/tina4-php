@@ -65,6 +65,13 @@ class Api
     private const KEEP_ON_CROSS_ORIGIN = ['user-agent', 'accept', 'accept-encoding', 'accept-language', 'content-type', 'content-length'];
 
     /**
+     * An RFC 9110 token: what a header field name and a request method must be.
+     * Anything else (a space, a colon, CR/LF, non-ASCII) could end the line early
+     * and start a header or a whole request the caller never wrote.
+     */
+    private const TOKEN_PATTERN = '/^[!#$%&\'*+.^_`|~0-9A-Za-z-]+\z/';
+
+    /**
      * Message returned (and logged at boot) when PHP cannot open https:// URLs.
      *
      * THE IMPLICIT DEPENDENCY: this client is built on the stream wrapper, and
@@ -390,6 +397,10 @@ class Api
             $url .= '?' . http_build_query($params);
         }
         $headers = $this->baseHeaders($url);
+        $refusal = self::headerInjectionError('GET', $headers);
+        if ($refusal !== null) {
+            return ['http_code' => null, 'headers' => [], 'error' => $refusal, 'path' => null];
+        }
 
         // An injected transport can't stream (it returns a buffered result), so
         // write its body out; only the real path streams chunk-by-chunk.
@@ -537,6 +548,10 @@ class Api
      */
     private function dispatch(string $method, string $url, array $headers, ?string $content): array
     {
+        $refusal = self::headerInjectionError($method, $headers);
+        if ($refusal !== null) {
+            return ['http_code' => null, 'body' => null, 'headers' => [], 'error' => $refusal];
+        }
         if (!$this->sameOrigin($url, $this->baseUrl)) {
             $headers = $this->stripHeaders($headers, self::STRIP_ON_CROSS_ORIGIN);
         }
@@ -644,7 +659,7 @@ class Api
                     'status' => null,
                     'headers' => [],
                     'rawHeaders' => [],
-                    'error' => self::HTTPS_UNAVAILABLE . ' (requested ' . DatabaseUrl::redact($currentUrl) . ')',
+                    'error' => self::HTTPS_UNAVAILABLE . ' (requested ' . self::urlOrigin($currentUrl) . ')',
                 ];
             }
 
@@ -676,7 +691,7 @@ class Api
                     'status' => null,
                     'headers' => [],
                     'rawHeaders' => [],
-                    'error' => "Request failed: unable to connect to {$currentUrl}",
+                    'error' => 'Request failed: unable to connect to ' . self::urlOrigin($currentUrl),
                 ];
             }
 
@@ -685,18 +700,13 @@ class Api
             [$status, $responseHeaders, $location] = $this->parseResponseHeaders($rawHeaders);
 
             $isRedirect = $status !== null && $status >= 300 && $status < 400 && $location !== null;
-            if ($isRedirect && $hop < self::MAX_REDIRECTS) {
+            $newUrl = $isRedirect && $hop < self::MAX_REDIRECTS ? $this->resolveLocation($currentUrl, $location) : null;
+            if ($newUrl !== null && $this->mayFollowRedirect($currentUrl, $newUrl, $status, $currentContent)) {
                 fclose($handle);
-                $newUrl = $this->resolveLocation($currentUrl, $location);
                 if (!$this->sameOrigin($currentUrl, $newUrl)) {
                     $headers = $this->keepCrossOriginHeaders($headers);
                 }
-                // 303, and 301/302 on a POST, downgrade to a bodyless GET (per HTTP
-                // semantics / urllib); 307/308 preserve method and body.
-                if ($status === 303 || (($status === 301 || $status === 302) && $currentMethod === 'POST')) {
-                    $currentMethod = 'GET';
-                    $currentContent = null;
-                }
+                [$currentMethod, $currentContent, $headers] = $this->redirectedRequest($status, $currentMethod, $currentContent, $headers);
                 $currentUrl = $newUrl;
                 continue;
             }
@@ -712,6 +722,46 @@ class Api
     }
 
     /**
+     * Whether a redirect hop may be followed. When it may not, the caller gets
+     * the 3xx response itself and decides what to do with it.
+     *
+     *  - Never from https to plain http: the rest of the exchange (and anything
+     *    resent on it) would cross the network in clear text.
+     *  - Never a 307/308 that carries a body to a different origin: those codes
+     *    preserve method and body, and the body was written for the origin the
+     *    caller addressed, not for whatever host the Location names.
+     *
+     * The per-hop SSRF guard and the cross-origin header allowlist still apply
+     * to every hop that is followed.
+     */
+    private function mayFollowRedirect(string $fromUrl, string $toUrl, int $status, ?string $content): bool
+    {
+        if (self::isHttpsUrl($fromUrl) && !self::isHttpsUrl($toUrl)) {
+            return false;
+        }
+        $carriesBody = $content !== null && $content !== '';
+        return !($carriesBody && ($status === 307 || $status === 308) && !$this->sameOrigin($fromUrl, $toUrl));
+    }
+
+    /**
+     * The method, body and headers for the next hop of a followed redirect.
+     *
+     * 301, 302 and 303 turn any method other than GET/HEAD into a bodyless GET
+     * (matching the Ruby and Node clients, and what browsers do), and drop the
+     * headers that described the dropped body. 307/308 keep method and body.
+     *
+     * @param array<string,string> $headers
+     * @return array{0: string, 1: ?string, 2: array<string,string>}
+     */
+    private function redirectedRequest(int $status, string $method, ?string $content, array $headers): array
+    {
+        if (in_array($status, [301, 302, 303], true) && $method !== 'GET' && $method !== 'HEAD') {
+            return ['GET', null, $this->stripHeaders($headers, ['content-type', 'content-length'])];
+        }
+        return [$method, $content, $headers];
+    }
+
+    /**
      * Report whether PHP can open an https:// stream at all.
      *
      * Asks the runtime what wrappers are registered rather than asking whether
@@ -723,6 +773,26 @@ class Api
     public static function httpsAvailable(): bool
     {
         return in_array('https', stream_get_wrappers(), true);
+    }
+
+    /**
+     * The scheme://host[:port] of a URL - all an error message may name.
+     *
+     * A request URL can carry credentials in its userinfo and in its query
+     * string (api_key=, token=, ...), and an error ends up in logs. Naming only
+     * the origin says which endpoint failed without repeating any of them.
+     *
+     * @param string $url The request URL
+     * @return string The origin, or "(invalid URL)" when it has no host
+     */
+    private static function urlOrigin(#[\SensitiveParameter] string $url): string
+    {
+        $parts = parse_url($url);
+        if (!is_array($parts) || empty($parts['host'])) {
+            return '(invalid URL)';
+        }
+        $port = isset($parts['port']) ? ':' . $parts['port'] : '';
+        return strtolower($parts['scheme'] ?? 'http') . '://' . $parts['host'] . $port;
     }
 
     /**
@@ -858,6 +928,51 @@ class Api
             $lines[] = "{$name}: {$value}";
         }
         return implode("\r\n", $lines);
+    }
+
+    /**
+     * Why a request must not be sent, or null when its method and headers are
+     * safe to write onto the wire.
+     *
+     * Every send path (request, upload, download, stream) runs this on the
+     * fully merged headers - configured, per-call, Authorization, Content-Type -
+     * before a byte is written. A header name or the method must be an RFC 9110
+     * token, and a header value must not contain CR, LF or NUL: any of those
+     * would let the caller's data start a new header line or a whole second
+     * request. The message never echoes the offending value (it may be a token).
+     *
+     * @param array<string,mixed> $headers
+     */
+    private static function headerInjectionError(string $method, array $headers): ?string
+    {
+        if (!preg_match(self::TOKEN_PATTERN, $method)) {
+            return 'Blocked request: the HTTP method is not a valid token';
+        }
+        foreach ($headers as $name => $value) {
+            if (!preg_match(self::TOKEN_PATTERN, (string)$name)) {
+                return 'Blocked request: a header name is not a valid token';
+            }
+            $text = is_scalar($value) || $value instanceof \Stringable ? (string)$value : '';
+            if (strpbrk($text, "\r\n\0") !== false) {
+                return "Blocked request: the {$name} header value contains CR, LF or NUL";
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The streaming path's form of {@see headerInjectionError()}: it raises the
+     * refusal as an ApiStreamError, the way that path reports every failure.
+     *
+     * @param array<string,mixed> $headers
+     * @throws ApiStreamError when the method or a header is unsafe to send
+     */
+    private static function refuseUnsafeStreamRequest(string $method, array $headers): void
+    {
+        $refusal = self::headerInjectionError($method, $headers);
+        if ($refusal !== null) {
+            throw new ApiStreamError($refusal);
+        }
     }
 
     /**
@@ -1201,12 +1316,13 @@ class Api
         if (!is_array($parts) || empty($parts['host'])) {
             throw new ApiStreamError('Api stream: invalid URL');
         }
+        self::refuseUnsafeStreamRequest($method, $headers);
         $scheme = strtolower($parts['scheme'] ?? 'http');
         $host = $parts['host'];
         $port = $parts['port'] ?? ($scheme === 'https' ? 443 : 80);
 
         if ($scheme === 'https' && !self::httpsAvailable()) {
-            throw new ApiStreamError(self::HTTPS_UNAVAILABLE . ' (requested ' . DatabaseUrl::redact($url) . ')');
+            throw new ApiStreamError(self::HTTPS_UNAVAILABLE . ' (requested ' . self::urlOrigin($url) . ')');
         }
 
         // SSRF guard (ADR-0084): refuse a private/internal target before connect.

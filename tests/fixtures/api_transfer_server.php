@@ -17,6 +17,9 @@
  *
  * Routes:
  *   GET/POST /echo-headers  -> JSON of the request headers this server received
+ *   ANY      /echo-request  -> JSON {method, body, content_type, content_length}
+ *                              and counts the hit under ?k=<key>
+ *   GET      /hits          -> {"hits": N} for ?k=<key> (never counted)
  *   GET      /redirect      -> 3xx (code=?) to ?to=<urlencoded absolute url>
  *   POST     /upload        -> JSON describing the received multipart file+fields
  *   GET      /set-cookie    -> emits multiple Set-Cookie headers (last-wins case)
@@ -43,6 +46,32 @@ function received_headers(): array
 if ($uri === '/echo-headers') {
     header('Content-Type: application/json');
     echo json_encode(received_headers());
+    exit;
+}
+
+/** Per-key hit log for /echo-request, so a test can prove an origin saw nothing. */
+function hits_file(): string
+{
+    $key = preg_replace('/[^A-Za-z0-9]/', '', (string)($_GET['k'] ?? '')) ?: 'default';
+    return sys_get_temp_dir() . '/tina4-api-transfer-hits-' . $key . '.log';
+}
+
+if ($uri === '/echo-request') {
+    file_put_contents(hits_file(), $_SERVER['REQUEST_METHOD'] . "\n", FILE_APPEND);
+    header('Content-Type: application/json');
+    echo json_encode([
+        'method' => $_SERVER['REQUEST_METHOD'],
+        'body' => file_get_contents('php://input'),
+        'content_type' => $_SERVER['CONTENT_TYPE'] ?? null,
+        'content_length' => $_SERVER['CONTENT_LENGTH'] ?? null,
+    ]);
+    exit;
+}
+
+if ($uri === '/hits') {
+    header('Content-Type: application/json');
+    $log = hits_file();
+    echo json_encode(['hits' => is_file($log) ? count(file($log)) : 0]);
     exit;
 }
 

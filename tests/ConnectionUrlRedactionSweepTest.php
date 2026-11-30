@@ -19,7 +19,9 @@
  * echoed the raw URL, password included:
  *
  *   - Mqtt::parseUrl()   "malformed MQTT url '<raw>'" and the unsupported-scheme error
- *   - Api (https URL when PHP has no https wrapper) "(requested <url>)"
+ *   - Api (https URL when PHP has no https wrapper) "(requested <url>)" - this
+ *     one now names only scheme://host[:port], so neither the userinfo nor a
+ *     query-string credential can reach it (ApiConnectErrorRedactionTest)
  *
  * The MQTT cases are pure functions over their input (no dependency, no double).
  * The Api case runs in a child PHP process whose runtime genuinely has no
@@ -141,10 +143,10 @@ if (in_array('https', stream_get_wrappers(), true)) {
     exit(2);
 }
 $api = new \Tina4\Api('https://alice:api-s3cret-pw@api.example.invalid');
-$result = $api->get('/items');
+$result = $api->get('/items', ['api_key' => 'query-s3cret']);
 fwrite(STDOUT, json_encode(['error' => $result['error'] ?? null]) . "\n");
 try {
-    foreach ($api->streamLines('/items') as $line) {}
+    foreach ($api->streamLines('/items?token=query-s3cret') as $line) {}
     fwrite(STDOUT, json_encode(['stream' => 'no error']) . "\n");
 } catch (\Throwable $error) {
     fwrite(STDOUT, json_encode(['stream' => $error->getMessage()]) . "\n");
@@ -171,8 +173,9 @@ PHP);
         foreach ([$lines[0]['error'], $lines[1]['stream']] as $message) {
             $this->assertIsString($message);
             $this->assertStringContainsString('Outbound HTTPS is unavailable', $message);
-            $this->assertStringContainsString('alice:***@api.example.invalid', $message);
-            $this->assertStringNotContainsString('api-s3cret-pw', $message);
+            $this->assertFalse(str_contains($message, 's3cret'), 'a URL credential reached the error');
+            $this->assertFalse(str_contains($message, 'alice'), 'the URL userinfo reached the error');
+            $this->assertStringContainsString('(requested https://api.example.invalid)', $message);
         }
     }
 }
