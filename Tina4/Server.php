@@ -1448,9 +1448,14 @@ class Server
             return;
         }
 
-        // Parse path and query string
+        // Parse path and query string. The path stays exactly as sent (still
+        // percent-encoded), as PHP-FPM hands it over in REQUEST_URI: routes
+        // match the raw path and each captured parameter is decoded on its
+        // own (Router::matchInTable). Decoding the whole path first let %2F
+        // split a parameter in two, %0A slip past an anchored route, %3F start
+        // a query and "+" turn into a space.
         $parts = explode('?', $rawPath, 2);
-        $path = urldecode($parts[0]);
+        $path = $parts[0];
         $queryString = $parts[1] ?? '';
 
         // Parse query parameters

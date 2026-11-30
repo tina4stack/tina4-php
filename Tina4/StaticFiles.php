@@ -80,22 +80,9 @@ class StaticFiles
      */
     public static function tryServe(string $path, string $basePath = '.', ?string $ifNoneMatch = null, ?string $ifModifiedSince = null): ?Response
     {
-        // Security: reject directory traversal
-        if (str_contains($path, '..')) {
-            return null;
-        }
-
-        // Security: never serve a dotfile (.env, .git/config, .htpasswd, ...).
-        // Reject any leading-dot segment in the REQUEST path before touching the
-        // filesystem. The resolved-path check below also refuses a symlink that
-        // points AT a dotfile inside the public dir.
-        if (self::hasHiddenSegment(str_replace('\\', '/', $path), '/')) {
-            return null;
-        }
-
-        // Security: don't serve PHP files
-        $extension = strtolower(pathinfo($path, PATHINFO_EXTENSION));
-        if ($extension === 'php') {
+        // Security: traversal, control characters, dotfiles and PHP source are
+        // refused before the filesystem is touched.
+        if (self::isRefusedRequestPath($path)) {
             return null;
         }
 
@@ -220,6 +207,54 @@ class StaticFiles
         }
 
         return null;
+    }
+
+    /**
+     * Whether a request path is refused before the filesystem is touched.
+     *
+     * Refused: directory traversal (".."), any control character (a NUL would
+     * otherwise reach realpath() and throw), a leading-dot segment (.env,
+     * .git/config, .htpasswd - tryServe() also refuses a symlink that points
+     * AT a dotfile inside the public dir), and PHP source files.
+     *
+     * @param string $path The (decoded) request path
+     * @return bool True when the path must not be served
+     */
+    private static function isRefusedRequestPath(string $path): bool
+    {
+        return str_contains($path, '..')
+            || self::hasControlCharacter($path)
+            || self::hasHiddenSegment(str_replace('\\', '/', $path), '/')
+            || strtolower(pathinfo($path, PATHINFO_EXTENSION)) === 'php';
+    }
+
+    /**
+     * Percent-decode a raw request path for a filesystem lookup.
+     *
+     * rawurldecode(), never urldecode(): "+" in a path is a literal plus, not
+     * a space. Returns null when the decoded path holds a control character
+     * (NUL, CR, LF, ...), which never names a servable file. The caller runs
+     * every traversal and dotfile check on the DECODED result, so an encoded
+     * "..", "/" or backslash is caught like a literal one.
+     *
+     * @param string $rawPath The request path as sent (still percent-encoded)
+     * @return string|null The decoded path, or null when it must not be looked up
+     */
+    public static function decodeRequestPath(string $rawPath): ?string
+    {
+        $decoded = rawurldecode($rawPath);
+        return self::hasControlCharacter($decoded) ? null : $decoded;
+    }
+
+    /**
+     * Whether a string holds an ASCII control character (0x00-0x1F, 0x7F).
+     *
+     * @param string $value The string to inspect
+     * @return bool True when any control character is present
+     */
+    private static function hasControlCharacter(string $value): bool
+    {
+        return preg_match('/[\x00-\x1F\x7F]/', $value) === 1;
     }
 
     /**
