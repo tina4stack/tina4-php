@@ -33,6 +33,9 @@
  * flags is a comma-separated set:
  *   background — register a real $app->background() tick callback
  *   database   — open a real SQLite connection and bind it to the app
+ *   own-group  — lead a new process group, so the test can signal the whole
+ *                group (the server AND its forked request children) the way a
+ *                terminal's Ctrl+C does, without signalling PHPUnit itself
  */
 
 require_once __DIR__ . '/../../vendor/autoload.php';
@@ -60,6 +63,10 @@ if ($port === 0 || $stateFile === '') {
 function recordState(string $file, string $line): void
 {
     file_put_contents($file, $line . "\n", FILE_APPEND | LOCK_EX);
+}
+
+if (in_array('own-group', $flags, true)) {
+    posix_setpgid(0, 0);
 }
 
 $app = new \Tina4\App(basePath: sys_get_temp_dir());
@@ -97,7 +104,10 @@ Router::get('/ping', static function (Request $request, Response $response) {
 });
 
 Router::get('/slow', static function (Request $request, Response $response) use ($stateFile, $slowSeconds) {
-    recordState($stateFile, 'slow-started ' . round(microtime(true), 3));
+    // The pid names the process really serving the request: a forked request
+    // child under fork-per-request, the server itself otherwise.
+    recordState($stateFile, 'slow-started ' . round(microtime(true), 3) . ' pid '
+        . (function_exists('posix_getpid') ? posix_getpid() : getmypid()));
     // Wall-clock bounded — a signal must not be able to cut this short and
     // make an interrupted handler look like a drained one.
     $end = microtime(true) + $slowSeconds;
