@@ -50,9 +50,11 @@ final class SocketServerApp
      *
      * @param string                $routes PHP source for src/routes/app.php
      * @param array<string, string> $env    extra environment for the server
+     * @param string                $bind   address the server listens on; "0.0.0.0"
+     *                                      lets a test reach it over a non-loopback IP
      * @throws \RuntimeException when the server never accepts
      */
-    public static function boot(string $routes, array $env = []): self
+    public static function boot(string $routes, array $env = [], string $bind = '127.0.0.1'): self
     {
         if (self::$started === []) {
             register_shutdown_function(static fn () => self::stopAll());
@@ -66,7 +68,7 @@ final class SocketServerApp
 <?php
 require {$autoload};
 \$app = new \\Tina4\\App(__DIR__);
-\$app->run('127.0.0.1', {$port});
+\$app->run('{$bind}', {$port});
 PHP);
         file_put_contents($dir . '/.env', "TINA4_OVERRIDE_CLIENT=true\nTINA4_NO_BROWSER=true\n");
 
@@ -116,12 +118,14 @@ PHP);
     /**
      * Send one raw HTTP request on a fresh connection and parse the answer.
      *
-     * @param string $raw The full request bytes
+     * @param string $raw     The full request bytes
+     * @param string $address The address to connect to (a non-loopback one
+     *                        makes the server see a non-loopback peer)
      * @return array{status: ?int, headers: array<string, list<string>>, body: string, raw: string}
      */
-    public function exchange(string $raw): array
+    public function exchange(string $raw, string $address = '127.0.0.1'): array
     {
-        $sock = @stream_socket_client('tcp://127.0.0.1:' . $this->port, $errno, $errstr, 5);
+        $sock = @stream_socket_client("tcp://{$address}:" . $this->port, $errno, $errstr, 5);
         if ($sock === false) {
             throw new \RuntimeException("could not connect: {$errstr}");
         }

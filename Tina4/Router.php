@@ -503,7 +503,7 @@ class Router
     public static function match(string $method, string $path): ?array
     {
         $method = strtoupper($method);
-        $path = '/' . trim(self::decodePathForMatching($path), '/');
+        $path = '/' . trim(self::matchablePath($path), '/');
 
         // RFC 9110 §9.3.2: HEAD is identical to GET except no body. If the
         // app didn't register a dedicated HEAD route, transparently fall
@@ -537,10 +537,15 @@ class Router
      * character (e.g. %0A) stays in the path; the D-anchored route patterns
      * refuse to treat it as the end of the path.
      *
+     * Public so that every gate which classifies a request by its path (the
+     * /__dev gate, the dev-reload socket) tests the SAME form the router
+     * matches: a gate that tested the path as sent let "/__d%65v/api/status"
+     * skip it while the router still served /__dev/api/status.
+     *
      * @param string $path The request path as sent
      * @return string The path to match route patterns against
      */
-    private static function decodePathForMatching(string $path): string
+    public static function matchablePath(string $path): string
     {
         return (string)preg_replace_callback(
             '/%(?!2[fF]|25)([0-9A-Fa-f]{2})/',
@@ -710,7 +715,7 @@ class Router
      */
     public static function methodsAllowedForPath(string $path): array
     {
-        $path = '/' . trim(self::decodePathForMatching($path), '/');
+        $path = '/' . trim(self::matchablePath($path), '/');
         $methods = [];
 
         foreach (['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as $m) {
@@ -2718,7 +2723,7 @@ class Router
         if (!$isDev) {
             return $finalResponse;
         }
-        if (str_starts_with($request->path, '/__dev')) {
+        if (str_starts_with(DevAdmin::gatePath($request->path), '/__dev')) {
             return $finalResponse;
         }
         $contentType = $finalResponse->getContentType() ?? '';
@@ -3028,7 +3033,7 @@ class Router
      */
     public static function matchWebSocket(string $path): array
     {
-        $path = self::decodePathForMatching($path);
+        $path = self::matchablePath($path);
         foreach (self::$wsRoutes as $route) {
             // Fast path: exact match (no params) — keeps prior behaviour.
             if ($route['path'] === $path) {

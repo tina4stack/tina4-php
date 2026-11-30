@@ -35,7 +35,9 @@ use Tina4\Response;
  *
  * ADR-0082: every /__dev request, reads included, also passes a Host
  * allow-list (loopback names + TINA4_HOST) against DNS rebinding. The path is
- * normalised first, so `//__dev/...` cannot slip past the prefix match.
+ * classified in the form the router matches (DevAdmin::gatePath: escapes
+ * decoded except %2F/%25, slashes collapsed), so neither `//__dev/...` nor an
+ * escaped spelling such as `/__d%65v/...` can slip past the prefix match.
  * The dev-admin routes outside /__dev (the AI proxies and service probes,
  * DevAdmin::DEV_EXTRA_PATHS) take the same gate. The deliberately cross-origin
  * /__feedback widget is untouched.
@@ -55,7 +57,8 @@ class DevAdminSecurityMiddleware
      */
     public static function beforeDevAdmin(Request $request, Response $response): Response|array
     {
-        $path = (string) preg_replace('#/+#', '/', (string) ($request->path ?? ''));
+        // The path the ROUTER matches, never the path as sent (DevAdmin::gatePath).
+        $path = DevAdmin::gatePath((string) ($request->path ?? ''));
         if (!DevAdmin::isDevAdminPath($path)) {
             return [$request, $response];
         }

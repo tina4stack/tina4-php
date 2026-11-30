@@ -3213,7 +3213,20 @@ class DevAdmin
         '/ai', '/vision', '/embed', '/image', '/rag',
     ];
 
-    /** True when $path (already slash-collapsed) is served by the dev admin. */
+    /**
+     * The form of a request path every /__dev gate classifies: the path the
+     * router matches (Router::matchablePath - every escape decoded except
+     * %2F and %25), slashes collapsed, with a leading "/". Testing the path as
+     * sent let "/__d%65v/api/status" or "/%5F%5Fdev/api/status" skip the
+     * gate while the router still served the /__dev route. A query string,
+     * if present, is left on the end and does not affect a prefix test.
+     */
+    public static function gatePath(string $path): string
+    {
+        return '/' . ltrim((string) preg_replace('#/+#', '/', Router::matchablePath($path)), '/');
+    }
+
+    /** True when $path (already gatePath()-normalised) is served by the dev admin. */
     public static function isDevAdminPath(string $path): bool
     {
         return str_starts_with($path, '/__dev')
@@ -3330,7 +3343,7 @@ class DevAdmin
     {
         // Host and origin remain mandatory even with a valid token.
         // Remote dashboards explicitly configure TINA4_HOST.
-        $path = (string) preg_replace('#/+#', '/', (string) ($request->path ?? ''));
+        $path = self::gatePath((string) ($request->path ?? ''));
         $isMcp = $path === '/__dev/api/mcp' || str_starts_with($path, '/__dev/api/mcp/')
             || $path === '/__dev/mcp' || str_starts_with($path, '/__dev/mcp/');
         if (!self::devHostAllowed($request->headers ?? [])) {

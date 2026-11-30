@@ -1444,9 +1444,11 @@ class Server
 
         // Check for WebSocket upgrade
         if (strtolower($headers['upgrade'] ?? '') === 'websocket') {
-            // Block /__dev_reload on the AI port — no live reload for AI clients
-            $upgradePath = $headers['_path'] ?? '/';
-            if ($this->isAiPortConnection($client) && $upgradePath === '/__dev_reload') {
+            // Block /__dev_reload on the AI port — no live reload for AI clients.
+            // Compared in the form the WebSocket router matches, so an escaped
+            // spelling or a query string cannot slip past it.
+            [$upgradePath] = WebSocket::splitPathQuery($headers['_path'] ?? '/');
+            if ($this->isAiPortConnection($client) && DevAdmin::gatePath($upgradePath) === '/__dev_reload') {
                 $this->sendHttpError($client, 404, 'No WebSocket handler registered for this path');
                 return;
             }
@@ -1667,7 +1669,7 @@ class Server
         if (!$this->forkPerRequest) {
             return false;
         }
-        if (str_starts_with($path, '/__dev')) {
+        if (str_starts_with(DevAdmin::gatePath($path), '/__dev')) {
             return false;
         }
         return true;
@@ -2280,7 +2282,9 @@ class Server
 
         // ADR-0082: the dev reload socket answers only a loopback / TINA4_HOST
         // Host, the same rule the /__dev HTTP gate applies (DNS rebinding).
-        $devPath = str_starts_with((string) preg_replace('#/+#', '/', (string) ($headers['_path'] ?? '/')), '/__dev');
+        // Classified on the path the WebSocket router matches (escapes decoded),
+        // so "/__d%65v_reload" cannot skip the gate and still open the socket.
+        $devPath = str_starts_with(DevAdmin::gatePath((string) ($headers['_path'] ?? '/')), '/__dev');
         if ($devPath && !DevAdmin::devHostAllowed($headers)) {
             $this->sendHttpError($client, 403, 'Forbidden: Host not allowed');
             return;
