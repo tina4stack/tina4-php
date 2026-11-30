@@ -107,6 +107,12 @@ class GracefulShutdownTest extends TestCase
     /** @var array<string, mixed>|null Final status, cached the moment the process stops. */
     private ?array $finalStatus = null;
 
+    /** True when the fixture leads its own process group, so teardown may kill the group. */
+    private bool $ownGroup = false;
+
+    /** The forked request process a fork-mode case observed, killed in teardown if still alive. */
+    private int $requestPid = 0;
+
     /** @var list<int> Every port handed to a fixture server, re-checked in tearDownAfterClass. */
     private static array $portsUsed = [];
 
@@ -161,19 +167,15 @@ class GracefulShutdownTest extends TestCase
 
         $this->readResponse($inFlight);
 
-        // Windows serves the request IN the server process, so that process must
-        // still be alive (draining) when the refusal arrives: a refusal from a
-        // process the signal killed outright proves nothing about closing the
-        // listener first. POSIX forks per request, so the in-flight request
-        // drains in a child and the spawned parent may legitimately be gone
-        // already; there the slow-finished check below is the guard.
-        if (self::isWindows()) {
-            $this->assertTrue(
-                $aliveAtVerdict,
-                'the server must still be running (draining) when the refusal arrives; '
-                . 'a refusal from a process that already died proves nothing about closing the listener first'
-            );
-        }
+        // The server must still be alive (draining) when the refusal arrives: a
+        // refusal from a process the signal killed outright proves nothing about
+        // closing the listener first. That holds under fork-per-request too: the
+        // in-flight request runs in a child, and the server waits for it.
+        $this->assertTrue(
+            $aliveAtVerdict,
+            'the server must still be running (draining) when the refusal arrives; '
+            . 'a refusal from a process that already died proves nothing about closing the listener first'
+        );
 
         $this->assertStringStartsWith(
             'refused',
@@ -601,6 +603,138 @@ class GracefulShutdownTest extends TestCase
         );
     }
 
+    // ── fork-per-request, the POSIX default ────────────────────────────────
+    //
+    // Every case above runs in whatever mode the platform defaults to, which on
+    // Linux and macOS is fork-per-request: the slow request is served by a
+    // forked CHILD, not by the process the test signals. These cases pin that
+    // mode explicitly and check the child, because the parent-only cases above
+    // could pass without the parent draining anything: a parent that exited at
+    // once left the child running on its own, so the request still finished and
+    // the "bounded" exit was fast for the wrong reason.
+
+    /**
+     * Fork mode: SIGTERM to the server waits for the in-flight request process.
+     *
+     * The signal goes to the server alone, the way Kubernetes and `docker stop`
+     * deliver it to PID 1. The server must stay up until the forked child has
+     * written its response, then exit 0, leaving no request process behind.
+     */
+    public function testForkModeSigtermToTheServerWaitsForTheInFlightRequest(): void
+    {
+        $this->startForkServer();
+        $inFlight = $this->beginSlowRequest();
+        $child = $this->requestProcessPid();
+        usleep((int)(self::SIGNAL_DELAY_SECONDS * 1_000_000));
+
+        $started = microtime(true);
+        $this->signalServer(SIGTERM);
+        $status = $this->awaitExit();
+        $elapsed = microtime(true) - $started;
+        $response = $this->readResponse($inFlight);
+
+        $this->assertGreaterThan(
+            self::SLOW_SECONDS - self::SIGNAL_DELAY_SECONDS - 0.3,
+            $elapsed,
+            "the server must drain the in-flight request process before it exits; it exited after {$elapsed}s "
+            . 'while the request still had about ' . (self::SLOW_SECONDS - self::SIGNAL_DELAY_SECONDS) . 's to run'
+        );
+        $this->assertStringContainsString('slow-finished', $this->readState(), 'the handler must run to completion');
+        $this->assertStringContainsString('slow-done', $response, 'the in-flight request must get its whole response');
+        $this->assertSame(0, $status['exitcode'], 'a drained shutdown exits 0; log: ' . $this->readLog());
+        $this->assertProcessGone($child, 'the request process must be gone once the server has exited');
+    }
+
+    /**
+     * Fork mode: TINA4_SHUTDOWN_TIMEOUT bounds the in-flight request process.
+     *
+     * A 5s handler, a 1s budget, SIGTERM to the server alone. The server must
+     * exit 0 inside the budget AND take the overrunning request process with it.
+     * A server that just exits leaves the child running with no bound at all.
+     */
+    public function testForkModeShutdownTimeoutKillsAnOverrunningRequestProcess(): void
+    {
+        $this->startForkServer(slowSeconds: 5.0, env: ['TINA4_SHUTDOWN_TIMEOUT' => '1']);
+        $inFlight = $this->beginSlowRequest();
+        $child = $this->requestProcessPid();
+        usleep((int)(self::SIGNAL_DELAY_SECONDS * 1_000_000));
+
+        $started = microtime(true);
+        $this->signalServer(SIGTERM);
+        $status = $this->awaitExit();
+        $elapsed = microtime(true) - $started;
+        @fclose($inFlight);
+
+        $this->assertLessThan(3.0, $elapsed, "TINA4_SHUTDOWN_TIMEOUT=1 must bound the drain; it took {$elapsed}s");
+        $this->assertSame(0, $status['exitcode'], 'a bounded shutdown still exits 0; log: ' . $this->readLog());
+        $this->assertProcessGone(
+            $child,
+            'the request process still running past TINA4_SHUTDOWN_TIMEOUT must be killed, not orphaned'
+        );
+        $this->assertStringNotContainsString('slow-finished', $this->readState(), 'the overrunning handler was cut short');
+    }
+
+    /**
+     * Fork mode: a signal to the whole process group drains the in-flight request.
+     *
+     * A terminal's Ctrl+C, and any supervisor that signals the group, reaches
+     * the request process too. It must not die on the spot: the server owns the
+     * shutdown, and the request finishes within its budget.
+     *
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('groupSignals')]
+    public function testForkModeProcessGroupSignalDrainsTheInFlightRequest(string $name): void
+    {
+        $this->startForkServer(flags: ['own-group']);
+        $signal = (int)constant($name);
+        $inFlight = $this->beginSlowRequest();
+        usleep((int)(self::SIGNAL_DELAY_SECONDS * 1_000_000));
+
+        $this->signalGroup($signal);
+        $response = $this->readResponse($inFlight);
+        $status = $this->awaitExit();
+
+        $this->assertStringContainsString(
+            'slow-done',
+            $response,
+            "{$name} to the process group must not kill the request process mid-request; got: "
+            . substr($response, 0, 200)
+        );
+        $this->assertStringContainsString('slow-finished', $this->readState(), 'the handler must run to completion');
+        $this->assertFalse((bool)$status['signaled'], "the server must handle {$name}, not die of it");
+        $this->assertSame(0, $status['exitcode'], 'a drained shutdown exits 0; log: ' . $this->readLog());
+    }
+
+    /**
+     * Fork mode: a request process that rides out a group signal is still bounded.
+     *
+     * The other half of the case above: surviving the group signal must not
+     * make the request process unbounded. TINA4_SHUTDOWN_TIMEOUT still applies.
+     */
+    public function testForkModeProcessGroupSignalIsStillBoundedByTheShutdownTimeout(): void
+    {
+        $this->startForkServer(slowSeconds: 5.0, flags: ['own-group'], env: ['TINA4_SHUTDOWN_TIMEOUT' => '1']);
+        $inFlight = $this->beginSlowRequest();
+        $child = $this->requestProcessPid();
+        usleep((int)(self::SIGNAL_DELAY_SECONDS * 1_000_000));
+
+        $started = microtime(true);
+        $this->signalGroup(SIGTERM);
+        $status = $this->awaitExit();
+        $elapsed = microtime(true) - $started;
+        @fclose($inFlight);
+
+        $this->assertLessThan(3.0, $elapsed, "TINA4_SHUTDOWN_TIMEOUT=1 must bound the drain; it took {$elapsed}s");
+        $this->assertSame(0, $status['exitcode'], 'a bounded shutdown still exits 0; log: ' . $this->readLog());
+        $this->assertProcessGone($child, 'the request process must not outlive the shutdown budget');
+    }
+
+    /** @return array<string, array{string}> */
+    public static function groupSignals(): array
+    {
+        return ['SIGTERM' => ['SIGTERM'], 'SIGINT' => ['SIGINT']];
+    }
+
     // ── shared assertions ──────────────────────────────────────────────────
 
     /**
@@ -666,6 +800,81 @@ class GracefulShutdownTest extends TestCase
             $status['exitcode'],
             'a handled signal drains and exits 0; server log: ' . $this->readLog()
         );
+    }
+
+    // ── fork-mode plumbing ─────────────────────────────────────────────────
+
+    /**
+     * Spawn the real server with fork-per-request pinned ON.
+     *
+     * @param float                 $slowSeconds How long /slow really blocks.
+     * @param list<string>          $flags       Fixture flags (own-group, ...).
+     * @param array<string, string> $env         Extra environment for the child.
+     */
+    private function startForkServer(float $slowSeconds = self::SLOW_SECONDS, array $flags = [], array $env = []): void
+    {
+        if (self::isWindows() || !function_exists('pcntl_fork')) {
+            self::markTestSkipped('[needs:os=posix] fork-per-request needs pcntl_fork(), which Windows does not have');
+        }
+        $this->ownGroup = in_array('own-group', $flags, true);
+        $this->startServer($slowSeconds, $flags, $env + ['TINA4_SERVE_FORK' => 'true']);
+    }
+
+    /**
+     * The pid of the process serving /slow, proven to be a forked child.
+     *
+     * Recorded for teardown too, so a request process the server failed to
+     * stop never outlives the test.
+     */
+    private function requestProcessPid(): int
+    {
+        $matched = preg_match('/slow-started \S+ pid (\d+)/', $this->readState(), $found);
+        $this->assertSame(1, $matched, 'the fixture must record which process serves /slow: ' . $this->readState());
+        $this->requestPid = (int)$found[1];
+        $this->assertNotSame(
+            $this->serverPid,
+            $this->requestPid,
+            'fork-per-request must serve /slow in a forked child, not in the server process'
+        );
+
+        return $this->requestPid;
+    }
+
+    /** Send a REAL signal to the server's whole process group (the fixture leads its own). */
+    private function signalGroup(int $signal): void
+    {
+        $this->assertTrue($this->ownGroup, 'only a server started with own-group may be signalled as a group');
+        $this->assertTrue(
+            posix_kill(-$this->serverPid, $signal),
+            "could not signal the server process group {$this->serverPid}"
+        );
+    }
+
+    /** The process must be gone, allowing a moment for the kernel to reap it. */
+    private function assertProcessGone(int $pid, string $message): void
+    {
+        $deadline = microtime(true) + 1.0;
+        while (self::isProcessRunning($pid) && microtime(true) < $deadline) {
+            usleep(20000);
+        }
+        $this->assertFalse(self::isProcessRunning($pid), "{$message} (pid {$pid} is still running)");
+    }
+
+    /**
+     * True while a pid is a live process. A zombie is not: it has finished and
+     * only waits for whoever inherited it to collect the status, which inside a
+     * container without an init may never happen.
+     */
+    private static function isProcessRunning(int $pid): bool
+    {
+        $stat = @file_get_contents("/proc/{$pid}/stat");
+        if (is_string($stat)) {
+            $state = substr($stat, strrpos($stat, ')') + 2, 1);
+
+            return $state !== 'Z' && $state !== 'X';
+        }
+
+        return $pid > 0 && @posix_kill($pid, 0);
     }
 
     // ── real server plumbing ───────────────────────────────────────────────
@@ -1031,6 +1240,18 @@ class GracefulShutdownTest extends TestCase
 
             return;
         }
+
+        // A request process the server failed to stop would otherwise outlive
+        // the test. Killing the GROUP is safe only when the fixture leads its
+        // own; otherwise it is PHPUnit's group.
+        if ($this->ownGroup && $this->serverPid > 0) {
+            @posix_kill(-$this->serverPid, SIGKILL);
+        }
+        if ($this->requestPid > 0 && self::isProcessRunning($this->requestPid)) {
+            @posix_kill($this->requestPid, SIGKILL);
+        }
+        $this->ownGroup = false;
+        $this->requestPid = 0;
 
         if (is_resource($this->process)) {
             if ($this->serverPid > 0) {
