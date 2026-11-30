@@ -6,6 +6,31 @@ number means the same thing everywhere.
 **The authoritative release notes for every shipped version live in the documentation:**
 https://tina4.com/php/36-releases
 
+## 3.13.167 - 2026-11-30
+
+### Security
+
+- The built-in server builds each request from that request's own bytes (GHSA-cg87-jj4v-7xj7, high). Under `tina4 serve` / `Tina4\Server`, `Request` was built before `$_SERVER` was refreshed, so a request with no query string took the previous request's `$request->queryString` and `$request->url`, which could carry another user's token; the response cache keys on that URL. WebSocket upgrades and messages never refreshed the superglobals, so a socket handler reading `$_COOKIE` or `$_SERVER` saw the last HTTP request's values. For JSON and form bodies `$request->rawBody` was always empty, which made webhook signature checks impossible. PHP-FPM, Apache and `php -S` were not affected (#382).
+- Cookie names are never percent-decoded (GHSA-6j8p-j4p3-f8wh). The built-in server decoded cookie names and let the last pair win, so a cookie the browser knows as `%5F%5FHost-session` reached the app as `$_COOKIE['__Host-session']`, defeating the `__Host-`/`__Secure-` guarantees. Names are now matched literally, the first of two same-named cookies wins, `$_COOKIE` and `$request->cookies` share one parser, the session lookup no longer falls back to `$_COOKIE`, and `Response` no longer encodes cookie names (#382).
+- A route or global middleware that cannot be found or called answers 500 instead of letting the request through unguarded (GHSA-fm6f-3pqq-h36h). Check your log for `Middleware not found` warnings before upgrading: a misspelt middleware name now fails closed (#382).
+- Routes match the path with `%2F` and `%25` still encoded, and each parameter is decoded exactly once (GHSA-7vj6-vpp6-r82q, low). `/f/a%2Fb` no longer reaches a two-segment route, `/admin%0A` no longer matches `/admin` (patterns are `D`-anchored), `+` stays `+`, and `%00` is refused. Every `/__dev` gate classifies a request by the same decoded path the router matches (`DevAdmin::gatePath()` over `Router::matchablePath()`), so an escaped spelling such as `/__d%65v` is refused exactly like `/__dev` (#382, #389).
+- The `Api` client refuses CR, LF and NUL in header values, and header names or methods that are not RFC 9110 tokens, on every send path (GHSA-wjrr-pmm8-x4h8). A refused request returns the normal error result and sends nothing; the value is never echoed (#383).
+- The `Api` client no longer follows a redirect from https to http, or a 307/308 that would carry a request body to another origin; the 3xx is returned to the caller. Every non-GET/HEAD 301/302/303 becomes a bodyless GET, as in the Ruby and Node clients (GHSA-9pmj-4fhx-wh27, low) (#383).
+- `Api` connection errors name only `scheme://host[:port]`, never the URL's password or query string (GHSA-v3mv-7jrj-6v3r, low) (#383).
+- CSRF form tokens fail closed on session binding. `form_token()` now binds to the request's own Tina4 session (it bound to PHP's native session, which does not exist under `Tina4\Server`, so tokens were usually unbound). A bound token is refused when no session resolves or the session differs, and an unbound token is refused on any request that has a session. `ResponseCache` no longer stores a page that installs a new session. **Upgrade:** a form rendered before the upgrade is refused once, until the page is reloaded; code that posts a hand-minted `Auth::getToken(['type' => 'form'])` must render the form in the request instead (#384).
+- The health endpoint (`/health`, `/__health`, `TINA4_HEALTH_PATH`) reports `version` only with `TINA4_DEBUG=true`; in production the body is `{"status", "uptime", "framework"}` (ADR-0078). Read the version from `\Tina4\App::$VERSION` instead (#386).
+- `Tina4\App` chains onto an error handler the application installed before it, instead of replacing it: that handler sees each error first, and a warning it handles (returns `true`) no longer becomes a 500 (#387).
+
+### Fixed
+
+- `Api`: an explicit `$contentType` wins, else a Content-Type configured on the client (or a stream's per-call header), else `application/json`. The default no longer overwrites a configured Content-Type, and a header configured in another case (`content-type`, `user-agent`, `authorization`, `cookie`) replaces the framework's own instead of going out as a second line (#385).
+- Graceful shutdown drains in-flight requests in fork-per-request mode, the Linux and macOS default (ADR-0017). SIGTERM used to exit at once and leave each request running in an orphaned child; Ctrl+C killed them mid-response. The server now waits for its request children up to `TINA4_SHUTDOWN_TIMEOUT` (default 30s), kills any still running, and exits 0 (#388). Pool mode (`TINA4_SERVE_WORKERS` above 1) gets the same drain: a worker that receives SIGTERM or SIGINT stops accepting and finishes its in-flight request, a connection arriving during the drain is refused instead of accepted and reset, and a worker still running at the deadline is killed instead of outliving the server (#390).
+
+### Changed
+
+- Under PHP-FPM, route parameters are percent-decoded once, as they already were under `tina4 serve`; under `tina4 serve`, `$request->path` is the raw path, as under PHP-FPM (#382).
+- `Api::attempt()` (protected) takes `?string $contentType = null`; a subclass that overrides it with a `string` default must update its signature (#385).
+
 ## 3.13.166 - 2026-11-24
 
 ### Security
