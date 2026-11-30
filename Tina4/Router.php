@@ -814,10 +814,13 @@ class Router
         // could set request->session, but the follow-up request replaying that
         // cookie could never resume it. For a real SAPI request the two sources
         // already agree (both parse the identical incoming header), so this is
-        // additive there; $_COOKIE stays as the fallback for any caller that
-        // never threads a Cookie header onto $request at all.
+        // additive there; $_COOKIE stays as the fallback ONLY for a caller that
+        // never threads a Cookie header onto $request at all. A request that
+        // carries a Cookie header is the whole truth about its cookies: in a
+        // long-lived process $_COOKIE may describe a different request.
         $sessionCookieName = Session::cookieName();
-        $sessionCookie = $request->cookies[$sessionCookieName] ?? $_COOKIE[$sessionCookieName] ?? null;
+        $sessionCookie = $request->cookies[$sessionCookieName]
+            ?? (isset($request->headers['cookie']) ? null : ($_COOKIE[$sessionCookieName] ?? null));
         // LOG LOUD, THEN DEGRADE (ADR-0021). Session's own read/write policy
         // already logs and degrades, but CONSTRUCTION sits outside it: a
         // refused TINA4_SESSION_BACKEND throws from the constructor, and a

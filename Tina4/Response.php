@@ -1003,7 +1003,10 @@ class Response
     {
         $lines = [];
         foreach ($this->cookies as $name => $opts) {
-            $cookie = urlencode($name) . '=' . urlencode($opts['value']);
+            // The name goes out verbatim: cookie() already refused anything that
+            // is not a token, and encoding it would change the name the client
+            // sends back (a browser never decodes a cookie name).
+            $cookie = $name . '=' . urlencode($opts['value']);
             if (!empty($opts['expires'])) {
                 $cookie .= '; Expires=' . gmdate('D, d M Y H:i:s T', $opts['expires']);
             }

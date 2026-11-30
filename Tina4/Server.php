@@ -2883,17 +2883,10 @@ class Server
         $_POST = is_array($parsedBody) && in_array($method, ['POST', 'PUT', 'PATCH', 'DELETE'], true)
             ? $parsedBody
             : [];
-        $_COOKIE = [];
-        if (isset($headers['cookie'])) {
-            foreach (explode(';', $headers['cookie']) as $cookiePair) {
-                $cookiePair = trim($cookiePair);
-                if ($cookiePair === '') continue;
-                $eqPos = strpos($cookiePair, '=');
-                if ($eqPos !== false) {
-                    $_COOKIE[urldecode(substr($cookiePair, 0, $eqPos))] = urldecode(substr($cookiePair, $eqPos + 1));
-                }
-            }
-        }
+        // The same parser as Request::$cookies, so both agree on every name.
+        // Names are literal (never decoded) and the first of a repeated name
+        // wins; values are url-decoded, as PHP's own $_COOKIE does.
+        $_COOKIE = Request::parseCookieHeader((string)($headers['cookie'] ?? ''), decodeValues: true);
 
         $_SERVER['REQUEST_METHOD'] = $method;
         $_SERVER['REQUEST_URI'] = $rawPath;

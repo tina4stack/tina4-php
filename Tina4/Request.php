@@ -192,18 +192,9 @@ class Request
         $this->headers = new CaseInsensitiveArray($source);
         $this->contentType = $this->headers['content-type'] ?? '';
 
-        // Parse cookies
-        $cookieStr = $this->headers['cookie'] ?? '';
-        $parsedCookies = [];
-        if ($cookieStr) {
-            foreach (explode(';', $cookieStr) as $pair) {
-                $parts = explode('=', trim($pair), 2);
-                if (count($parts) === 2) {
-                    $parsedCookies[trim($parts[0])] = trim($parts[1]);
-                }
-            }
-        }
-        $this->cookies = $parsedCookies;
+        // Parse cookies with the ONE parser the socket server's $_COOKIE uses,
+        // so both agree on every name. Values stay exactly as sent.
+        $this->cookies = self::parseCookieHeader((string)($this->headers['cookie'] ?? ''));
 
         // Check upload size limit (default 10 MB). A value that is not a
         // positive whole number uses the default (ADR-0068): the (int) cast
@@ -287,6 +278,38 @@ class Request
 
         // IP address
         $this->ip = $ip ?? $this->resolveIp($this->remoteIp);
+    }
+
+    /**
+     * Parse a Cookie request header into name => value pairs.
+     *
+     * A cookie NAME is kept byte for byte and never percent-decoded: browsers
+     * enforce the `__Host-` / `__Secure-` prefixes on the literal name, so a
+     * cookie sent as `%5F%5FHost-x` (which any subdomain or plain-HTTP page can
+     * set) must never be read as `__Host-x`. When a name repeats, the FIRST
+     * pair wins, as in PHP's own $_COOKIE. A pair without "=" or with an empty
+     * name is ignored.
+     *
+     * @param string $header       The raw Cookie header value
+     * @param bool   $decodeValues Url-decode each value, as PHP does for $_COOKIE
+     * @return array<string, string> Cookie values keyed by their literal names
+     */
+    public static function parseCookieHeader(string $header, bool $decodeValues = false): array
+    {
+        $cookies = [];
+        foreach (explode(';', $header) as $pair) {
+            $equals = strpos($pair, '=');
+            if ($equals === false) {
+                continue;
+            }
+            $name = trim(substr($pair, 0, $equals));
+            if ($name === '' || array_key_exists($name, $cookies)) {
+                continue;
+            }
+            $value = trim(substr($pair, $equals + 1));
+            $cookies[$name] = $decodeValues ? urldecode($value) : $value;
+        }
+        return $cookies;
     }
 
     /**
