@@ -260,12 +260,16 @@ class Api
     /**
      * HTTP POST request.
      *
-     * @param string $path        URL path
-     * @param mixed  $body        Request body (array/object auto-serialized to JSON)
-     * @param string $contentType Content-Type header
+     * Content-Type precedence (post/put/patch/sendRequest/stream*): an explicit
+     * $contentType wins; when omitted (null), a Content-Type configured on the
+     * client (or a stream's per-call header) applies; else application/json.
+     *
+     * @param string      $path        URL path
+     * @param mixed       $body        Request body (array/object auto-serialized to JSON)
+     * @param string|null $contentType Content-Type header
      * @return array
      */
-    public function post(string $path = '', mixed $body = null, string $contentType = 'application/json'): array
+    public function post(string $path = '', mixed $body = null, ?string $contentType = null): array
     {
         return $this->sendRequest('POST', $this->buildUrl($path), $body, $contentType);
     }
@@ -275,10 +279,10 @@ class Api
      *
      * @param string $path        URL path
      * @param mixed  $body        Request body
-     * @param string $contentType Content-Type header
+     * @param string|null $contentType Content-Type header
      * @return array
      */
-    public function put(string $path = '', mixed $body = null, string $contentType = 'application/json'): array
+    public function put(string $path = '', mixed $body = null, ?string $contentType = null): array
     {
         return $this->sendRequest('PUT', $this->buildUrl($path), $body, $contentType);
     }
@@ -288,10 +292,10 @@ class Api
      *
      * @param string $path        URL path
      * @param mixed  $body        Request body
-     * @param string $contentType Content-Type header
+     * @param string|null $contentType Content-Type header
      * @return array
      */
-    public function patch(string $path = '', mixed $body = null, string $contentType = 'application/json'): array
+    public function patch(string $path = '', mixed $body = null, ?string $contentType = null): array
     {
         return $this->sendRequest('PATCH', $this->buildUrl($path), $body, $contentType);
     }
@@ -480,10 +484,10 @@ class Api
      * @param string $method      HTTP method (GET, POST, PUT, PATCH, DELETE)
      * @param string $path        Full URL or path (appended to baseUrl if not absolute)
      * @param mixed  $body        Request body
-     * @param string $contentType Content-Type header for the request body
+     * @param string|null $contentType Content-Type header for the request body
      * @return array{http_code: ?int, body: mixed, headers: array, error: ?string}
      */
-    public function sendRequest(string $method = 'GET', string $path = '', mixed $body = null, string $contentType = 'application/json'): array
+    public function sendRequest(string $method = 'GET', string $path = '', mixed $body = null, ?string $contentType = null): array
     {
         return $this->withRetry(fn () => $this->attempt($method, $path, $body, $contentType));
     }
@@ -529,10 +533,10 @@ class Api
      * @param string $method      HTTP method (GET, POST, PUT, PATCH, DELETE)
      * @param string $path        Full URL or path (appended to baseUrl if not absolute)
      * @param mixed  $body        Request body
-     * @param string $contentType Content-Type header for the request body
+     * @param string|null $contentType Content-Type header for the request body
      * @return array{http_code: ?int, body: mixed, headers: array, error: ?string}
      */
-    protected function attempt(string $method = 'GET', string $path = '', mixed $body = null, string $contentType = 'application/json'): array
+    protected function attempt(string $method = 'GET', string $path = '', mixed $body = null, ?string $contentType = null): array
     {
         $url = str_starts_with($path, 'http') ? $path : $this->buildUrl($path);
         $headers = $this->baseHeaders($url);
@@ -845,20 +849,39 @@ class Api
      *
      * @param array<string,string> $headers
      */
-    private function prepareBody(mixed $body, string $contentType, array &$headers): ?string
+    private function prepareBody(mixed $body, ?string $contentType, array &$headers): ?string
     {
         if ($body === null) {
             return null;
         }
-        if ($contentType === 'application/json' && (is_array($body) || is_object($body))) {
-            $headers['Content-Type'] = 'application/json';
+        if (($contentType ?? 'application/json') === 'application/json' && (is_array($body) || is_object($body))) {
+            self::labelBody($headers, $contentType);
             return json_encode($body);
         }
         if (is_string($body)) {
-            $headers['Content-Type'] = $contentType;
+            self::labelBody($headers, $contentType);
             return $body;
         }
         return null;
+    }
+
+    /**
+     * Set a body's Content-Type: an explicit $contentType wins over any
+     * configured or per-call one (in any case); else one already present
+     * stays; else application/json.
+     *
+     * @param array<string,string> $headers
+     */
+    private static function labelBody(array &$headers, ?string $contentType): void
+    {
+        if ($contentType === null) {
+            if (!self::hasHeader($headers, 'Content-Type')) {
+                $headers['Content-Type'] = 'application/json';
+            }
+            return;
+        }
+        $headers = array_filter($headers, static fn ($name) => strtolower((string)$name) !== 'content-type', ARRAY_FILTER_USE_KEY);
+        $headers['Content-Type'] = $contentType;
     }
 
     /**
@@ -1122,7 +1145,8 @@ class Api
      *   body            request body (array/object auto-serialised when
      *                   content_type is application/json)
      *   headers         additional request headers (merged onto baseHeaders)
-     *   content_type    body content-type (default application/json)
+     *   content_type    body content-type (default: a configured or per-call
+     *                   Content-Type, else application/json)
      *   timeout         total streaming deadline in seconds
      *                   (default TINA4_API_TIMEOUT, then $this->timeout)
      *   connect_timeout connection establishment deadline in seconds
@@ -1140,7 +1164,7 @@ class Api
         $method = strtoupper($opts['method'] ?? 'GET');
         $body = $opts['body'] ?? null;
         $extraHeaders = $opts['headers'] ?? [];
-        $contentType = $opts['content_type'] ?? 'application/json';
+        $contentType = $opts['content_type'] ?? null;
         $totalTimeout = (float)($opts['timeout'] ?? self::envFloat('TINA4_API_TIMEOUT', (float)$this->timeout));
         $connectTimeout = (float)($opts['connect_timeout'] ?? self::envFloat('TINA4_API_CONNECT_TIMEOUT', 10.0));
         if ($totalTimeout <= 0) {
