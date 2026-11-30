@@ -260,12 +260,16 @@ class Api
     /**
      * HTTP POST request.
      *
-     * @param string $path        URL path
-     * @param mixed  $body        Request body (array/object auto-serialized to JSON)
-     * @param string $contentType Content-Type header
+     * Content-Type precedence (post/put/patch/sendRequest/stream*): an explicit
+     * $contentType wins; when omitted (null), a Content-Type configured on the
+     * client (or a stream's per-call header) applies; else application/json.
+     *
+     * @param string      $path        URL path
+     * @param mixed       $body        Request body (array/object auto-serialized to JSON)
+     * @param string|null $contentType Content-Type header
      * @return array
      */
-    public function post(string $path = '', mixed $body = null, string $contentType = 'application/json'): array
+    public function post(string $path = '', mixed $body = null, ?string $contentType = null): array
     {
         return $this->sendRequest('POST', $this->buildUrl($path), $body, $contentType);
     }
@@ -275,10 +279,10 @@ class Api
      *
      * @param string $path        URL path
      * @param mixed  $body        Request body
-     * @param string $contentType Content-Type header
+     * @param string|null $contentType Content-Type header
      * @return array
      */
-    public function put(string $path = '', mixed $body = null, string $contentType = 'application/json'): array
+    public function put(string $path = '', mixed $body = null, ?string $contentType = null): array
     {
         return $this->sendRequest('PUT', $this->buildUrl($path), $body, $contentType);
     }
@@ -288,10 +292,10 @@ class Api
      *
      * @param string $path        URL path
      * @param mixed  $body        Request body
-     * @param string $contentType Content-Type header
+     * @param string|null $contentType Content-Type header
      * @return array
      */
-    public function patch(string $path = '', mixed $body = null, string $contentType = 'application/json'): array
+    public function patch(string $path = '', mixed $body = null, ?string $contentType = null): array
     {
         return $this->sendRequest('PATCH', $this->buildUrl($path), $body, $contentType);
     }
@@ -362,11 +366,8 @@ class Api
         $bodyStr = $this->buildMultipartBody($boundary, $fieldName, $uploadName, $content, $partContentType, $extraFields);
 
         $url = str_starts_with($path, 'http') ? $path : $this->buildUrl($path);
-        $reqHeaders = $this->baseHeaders($url);
-        $reqHeaders['Content-Type'] = "multipart/form-data; boundary={$boundary}";
-        if (!empty($headers)) {
-            $reqHeaders = array_merge($reqHeaders, $headers);
-        }
+        $reqHeaders = self::withHeader($this->baseHeaders($url), 'Content-Type', "multipart/form-data; boundary={$boundary}");
+        $reqHeaders = self::mergeHeaders($reqHeaders, $headers);
 
         return $this->withRetry(fn () => $this->dispatch('POST', $url, $reqHeaders, $bodyStr));
     }
@@ -480,10 +481,10 @@ class Api
      * @param string $method      HTTP method (GET, POST, PUT, PATCH, DELETE)
      * @param string $path        Full URL or path (appended to baseUrl if not absolute)
      * @param mixed  $body        Request body
-     * @param string $contentType Content-Type header for the request body
+     * @param string|null $contentType Content-Type header for the request body
      * @return array{http_code: ?int, body: mixed, headers: array, error: ?string}
      */
-    public function sendRequest(string $method = 'GET', string $path = '', mixed $body = null, string $contentType = 'application/json'): array
+    public function sendRequest(string $method = 'GET', string $path = '', mixed $body = null, ?string $contentType = null): array
     {
         return $this->withRetry(fn () => $this->attempt($method, $path, $body, $contentType));
     }
@@ -529,10 +530,10 @@ class Api
      * @param string $method      HTTP method (GET, POST, PUT, PATCH, DELETE)
      * @param string $path        Full URL or path (appended to baseUrl if not absolute)
      * @param mixed  $body        Request body
-     * @param string $contentType Content-Type header for the request body
+     * @param string|null $contentType Content-Type header for the request body
      * @return array{http_code: ?int, body: mixed, headers: array, error: ?string}
      */
-    protected function attempt(string $method = 'GET', string $path = '', mixed $body = null, string $contentType = 'application/json'): array
+    protected function attempt(string $method = 'GET', string $path = '', mixed $body = null, ?string $contentType = null): array
     {
         $url = str_starts_with($path, 'http') ? $path : $this->buildUrl($path);
         $headers = $this->baseHeaders($url);
@@ -817,7 +818,7 @@ class Api
      */
     private function baseHeaders(?string $targetUrl = null): array
     {
-        $headers = array_merge(['User-Agent' => 'Tina4/' . App::$VERSION], $this->configuredHeadersFor($targetUrl));
+        $headers = self::mergeHeaders(['User-Agent' => 'Tina4/' . App::$VERSION], $this->configuredHeadersFor($targetUrl));
         // Attach the configured Authorization / Cookie ONLY when the request
         // target is same-origin as the configured base. A path that is itself an
         // absolute off-origin URL otherwise leaks the bearer token / session
@@ -825,12 +826,12 @@ class Api
         // applied to followed redirects, now for the initial target too.
         $sameOriginAsBase = $targetUrl === null || $this->sameOrigin($targetUrl, $this->baseUrl);
         if ($this->authHeader !== '' && $sameOriginAsBase) {
-            $headers['Authorization'] = $this->authHeader;
+            $headers = self::withHeader($headers, 'Authorization', $this->authHeader);
         }
         if ($this->cookiesEnabled && $sameOriginAsBase) {
             $cookieHeader = $this->cookieHeaderValue();
             if ($cookieHeader !== null) {
-                $headers['Cookie'] = $cookieHeader;
+                $headers = self::withHeader($headers, 'Cookie', $cookieHeader);
             }
         }
         return $targetUrl !== null && !$this->sameOrigin($targetUrl, $this->baseUrl)
@@ -845,20 +846,73 @@ class Api
      *
      * @param array<string,string> $headers
      */
-    private function prepareBody(mixed $body, string $contentType, array &$headers): ?string
+    private function prepareBody(mixed $body, ?string $contentType, array &$headers): ?string
     {
         if ($body === null) {
             return null;
         }
-        if ($contentType === 'application/json' && (is_array($body) || is_object($body))) {
-            $headers['Content-Type'] = 'application/json';
+        if (($contentType ?? 'application/json') === 'application/json' && (is_array($body) || is_object($body))) {
+            self::labelBody($headers, $contentType);
             return json_encode($body);
         }
         if (is_string($body)) {
-            $headers['Content-Type'] = $contentType;
+            self::labelBody($headers, $contentType);
             return $body;
         }
         return null;
+    }
+
+    /**
+     * Set a body's Content-Type: an explicit $contentType wins over any
+     * configured or per-call one (in any case); else one already present
+     * stays; else application/json.
+     *
+     * @param array<string,string> $headers
+     */
+    private static function labelBody(array &$headers, ?string $contentType): void
+    {
+        if ($contentType === null) {
+            if (!self::hasHeader($headers, 'Content-Type')) {
+                $headers['Content-Type'] = 'application/json';
+            }
+            return;
+        }
+        $headers = self::withHeader($headers, 'Content-Type', $contentType);
+    }
+
+    /**
+     * $headers with $name set to $value. Header names are case-insensitive, so
+     * an existing header of that name in any case is replaced, never sent
+     * beside it.
+     *
+     * @param array<string,mixed> $headers
+     * @return array<string,mixed>
+     */
+    private static function withHeader(array $headers, string $name, mixed $value): array
+    {
+        $lower = strtolower($name);
+        foreach (array_keys($headers) as $key) {
+            if (strtolower((string)$key) === $lower) {
+                unset($headers[$key]);
+            }
+        }
+        $headers[$name] = $value;
+        return $headers;
+    }
+
+    /**
+     * Merge $over onto $headers, each name replacing its match in any case.
+     *
+     * @param array<string,mixed> $headers
+     * @param array<string,mixed> $over
+     * @return array<string,mixed>
+     */
+    private static function mergeHeaders(array $headers, array $over): array
+    {
+        foreach ($over as $name => $value) {
+            $headers = self::withHeader($headers, (string)$name, $value);
+        }
+        return $headers;
     }
 
     /**
@@ -1122,7 +1176,8 @@ class Api
      *   body            request body (array/object auto-serialised when
      *                   content_type is application/json)
      *   headers         additional request headers (merged onto baseHeaders)
-     *   content_type    body content-type (default application/json)
+     *   content_type    body content-type (default: a configured or per-call
+     *                   Content-Type, else application/json)
      *   timeout         total streaming deadline in seconds
      *                   (default TINA4_API_TIMEOUT, then $this->timeout)
      *   connect_timeout connection establishment deadline in seconds
@@ -1140,7 +1195,7 @@ class Api
         $method = strtoupper($opts['method'] ?? 'GET');
         $body = $opts['body'] ?? null;
         $extraHeaders = $opts['headers'] ?? [];
-        $contentType = $opts['content_type'] ?? 'application/json';
+        $contentType = $opts['content_type'] ?? null;
         $totalTimeout = (float)($opts['timeout'] ?? self::envFloat('TINA4_API_TIMEOUT', (float)$this->timeout));
         $connectTimeout = (float)($opts['connect_timeout'] ?? self::envFloat('TINA4_API_CONNECT_TIMEOUT', 10.0));
         if ($totalTimeout <= 0) {
@@ -1148,10 +1203,7 @@ class Api
         }
 
         $url = str_starts_with($path, 'http') ? $path : $this->buildUrl($path);
-        $requestHeaders = $this->baseHeaders($url);
-        foreach ($extraHeaders as $name => $value) {
-            $requestHeaders[$name] = $value;
-        }
+        $requestHeaders = self::mergeHeaders($this->baseHeaders($url), $extraHeaders);
         if (!$this->sameOrigin($url, $this->baseUrl)) {
             $requestHeaders = $this->stripHeaders($requestHeaders, self::STRIP_ON_CROSS_ORIGIN);
         }
