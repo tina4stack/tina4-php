@@ -503,7 +503,7 @@ class Router
     public static function match(string $method, string $path): ?array
     {
         $method = strtoupper($method);
-        $path = '/' . trim($path, '/');
+        $path = '/' . trim(self::decodePathForMatching($path), '/');
 
         // RFC 9110 §9.3.2: HEAD is identical to GET except no body. If the
         // app didn't register a dedicated HEAD route, transparently fall
@@ -518,6 +518,35 @@ class Router
         }
 
         return self::matchInTable($method, $path);
+    }
+
+    /**
+     * Decode a request path for route matching, leaving %2F and %25 encoded.
+     *
+     * The transports hand over the path as sent (still percent-encoded). Every
+     * escape is decoded so a literal route reads naturally ("/caf%C3%A9"
+     * reaches "/café", "/two%20words" reaches "/two words"), EXCEPT two:
+     *
+     *   - %2F stays encoded, so an encoded slash can never become a segment
+     *     separator and split one parameter into two;
+     *   - %25 stays encoded, so nothing is decoded twice: a captured
+     *     parameter is rawurldecode()d exactly once after matching
+     *     (matchInTable), and "%2541" must come out as "%41", not "A".
+     *
+     * "+" is a literal plus in a path, never a space. A decoded control
+     * character (e.g. %0A) stays in the path; the D-anchored route patterns
+     * refuse to treat it as the end of the path.
+     *
+     * @param string $path The request path as sent
+     * @return string The path to match route patterns against
+     */
+    private static function decodePathForMatching(string $path): string
+    {
+        return (string)preg_replace_callback(
+            '/%(?!2[fF]|25)([0-9A-Fa-f]{2})/',
+            static fn (array $escape): string => chr((int)hexdec($escape[1])),
+            $path
+        );
     }
 
     /**
@@ -627,7 +656,8 @@ class Router
                 $types = $route['paramTypes'] ?? [];
                 foreach ($route['paramNames'] as $name) {
                     if (isset($matches[$name])) {
-                        $value = $matches[$name];
+                        // Matched on the raw path; decode the value once, here.
+                        $value = rawurldecode($matches[$name]);
                         $type = $types[$name] ?? 'string';
                         $params[$name] = match ($type) {
                             'int', 'integer' => (int) $value,
@@ -640,9 +670,9 @@ class Router
                 // Extract catch-all parameter
                 if ($route['catchAll'] && $route['catchAllName'] !== null) {
                     if ($route['catchAllName'] === '*' && isset($matches['__wildcard__'])) {
-                        $params['*'] = $matches['__wildcard__'];
+                        $params['*'] = rawurldecode($matches['__wildcard__']);
                     } elseif (isset($matches[$route['catchAllName']])) {
-                        $params[$route['catchAllName']] = $matches[$route['catchAllName']];
+                        $params[$route['catchAllName']] = rawurldecode($matches[$route['catchAllName']]);
                     }
                 }
 
@@ -680,7 +710,7 @@ class Router
      */
     public static function methodsAllowedForPath(string $path): array
     {
-        $path = '/' . trim($path, '/');
+        $path = '/' . trim(self::decodePathForMatching($path), '/');
         $methods = [];
 
         foreach (['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as $m) {
@@ -814,10 +844,13 @@ class Router
         // could set request->session, but the follow-up request replaying that
         // cookie could never resume it. For a real SAPI request the two sources
         // already agree (both parse the identical incoming header), so this is
-        // additive there; $_COOKIE stays as the fallback for any caller that
-        // never threads a Cookie header onto $request at all.
+        // additive there; $_COOKIE stays as the fallback ONLY for a caller that
+        // never threads a Cookie header onto $request at all. A request that
+        // carries a Cookie header is the whole truth about its cookies: in a
+        // long-lived process $_COOKIE may describe a different request.
         $sessionCookieName = Session::cookieName();
-        $sessionCookie = $request->cookies[$sessionCookieName] ?? $_COOKIE[$sessionCookieName] ?? null;
+        $sessionCookie = $request->cookies[$sessionCookieName]
+            ?? (isset($request->headers['cookie']) ? null : ($_COOKIE[$sessionCookieName] ?? null));
         // LOG LOUD, THEN DEGRADE (ADR-0021). Session's own read/write policy
         // already logs and degrades, but CONSTRUCTION sits outside it: a
         // refused TINA4_SESSION_BACKEND throws from the constructor, and a
@@ -1116,8 +1149,9 @@ class Router
      *
      *   - a resolvable class name runs its `before*` hooks;
      *   - a callable is invoked directly;
-     *   - a string that is neither is logged and skipped, because a typo in a
-     *     middleware name should be visible without taking the request down.
+     *   - anything else (a misspelt or unloaded name, a non-callable value)
+     *     fails CLOSED: it is logged as an error and answered with a 500, and
+     *     the handler it was guarding never runs.
      *
      * @param Request  $request         Rebound when a middleware returns a new pair
      * @param Response $response        Rebound when a middleware returns a new pair
@@ -1144,11 +1178,10 @@ class Router
                 return self::runClassMiddlewareHooks($request, $response, $className);
             }
             if (!is_callable($mw)) {
-                Log::warning("Middleware not found: {$mw}");
-                return null;
+                return Middleware::missing500($response, $mw, $request);
             }
         } elseif (!is_callable($mw)) {
-            return null;
+            return Middleware::missing500($response, get_debug_type($mw), $request);
         }
 
         $mwResult = self::runCallableMiddleware($request, $response, $mw, $short);
@@ -2470,9 +2503,13 @@ class Router
         // Path is genuinely unknown — try a static file before 404. The
         // conditional-request headers are passed through so a matching
         // validator is answered with a cheap 304 instead of re-streaming the
-        // asset.
-        $staticResponse = StaticFiles::tryServe(
-            $request->path,
+        // asset. Files are looked up by the DECODED path (a file named
+        // "my file.txt" is requested as /my%20file.txt); decoding happens
+        // before every traversal / dotfile check, and a path that decodes to
+        // a control character is never looked up at all.
+        $filePath = StaticFiles::decodeRequestPath($request->path);
+        $staticResponse = $filePath === null ? null : StaticFiles::tryServe(
+            $filePath,
             self::$basePath,
             $request->headers['if-none-match'] ?? null,
             $request->headers['if-modified-since'] ?? null
@@ -2484,8 +2521,8 @@ class Router
         // Try serving a template file (e.g. /hello -> src/templates/hello.twig
         // or hello.html). HEAD on a template path falls back here too,
         // matching GET's behaviour.
-        if ($request->method === 'GET' || $request->method === 'HEAD') {
-            $tplFile = self::resolveTemplate($request->path);
+        if ($filePath !== null && ($request->method === 'GET' || $request->method === 'HEAD')) {
+            $tplFile = self::resolveTemplate($filePath);
             if ($tplFile !== null) {
                 return $response->render($tplFile, []);
             }
@@ -2974,6 +3011,7 @@ class Router
      */
     public static function matchWebSocket(string $path): array
     {
+        $path = self::decodePathForMatching($path);
         foreach (self::$wsRoutes as $route) {
             // Fast path: exact match (no params) — keeps prior behaviour.
             if ($route['path'] === $path) {
@@ -2987,7 +3025,7 @@ class Router
                 $params = [];
                 foreach ($compiled['paramNames'] as $name) {
                     if (isset($m[$name])) {
-                        $params[$name] = $m[$name];
+                        $params[$name] = rawurldecode($m[$name]);
                     }
                 }
                 return [$route, $params];
@@ -3333,7 +3371,9 @@ class Router
             $regexParts[] = preg_quote($segment, '#');
         }
 
-        $regex = '#^/' . implode('/', $regexParts) . '$#';
+        // D: `$` anchors at the very end only. Without it `$` also matches
+        // before a trailing newline, so "/admin<LF>" reached the /admin route.
+        $regex = '#^/' . implode('/', $regexParts) . '$#D';
 
         return [
             'regex' => $regex,

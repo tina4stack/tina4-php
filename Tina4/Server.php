@@ -1448,9 +1448,14 @@ class Server
             return;
         }
 
-        // Parse path and query string
+        // Parse path and query string. The path stays exactly as sent (still
+        // percent-encoded), as PHP-FPM hands it over in REQUEST_URI: routes
+        // match the raw path and each captured parameter is decoded on its
+        // own (Router::matchInTable). Decoding the whole path first let %2F
+        // split a parameter in two, %0A slip past an anchored route, %3F start
+        // a query and "+" turn into a space.
         $parts = explode('?', $rawPath, 2);
-        $path = urldecode($parts[0]);
+        $path = $parts[0];
         $queryString = $parts[1] ?? '';
 
         // Parse query parameters
@@ -1483,26 +1488,19 @@ class Server
             $parsedFiles = $parsed['files'];
         }
 
-        // Build Request object
-        $files = $parsedFiles ?? [];
         // Raw TCP peer captured at accept() — the only trustworthy client
         // address under the socket SAPI. Feeds Request::$remoteIp (and the
         // MCP loopback/remote gate) so a remote caller can't be mistaken for
         // localhost on a 0.0.0.0 bind.
         $peerIp = $this->peerNames[(int)$client] ?? '';
-        $request = new Request(
-            method: strtoupper($method),
-            path: $path,
-            query: $queryParams,
-            body: $parsedBody,
-            headers: $this->buildHeaderArray($headers),
-            files: !empty($files) ? $files : null,
-            remoteIp: $peerIp,
-        );
 
         // Populate PHP superglobals so user code that reads $_COOKIE, $_GET,
         // $_POST, $_SERVER, or calls header() works correctly under the built-in
         // socket server (stream_socket_server bypasses the PHP SAPI layer).
+        // FIRST, before the Request is built: this process outlives every
+        // request, so until this runs the superglobals still describe the
+        // PREVIOUS request, and anything the Request falls back to would
+        // belong to someone else.
         self::populateSuperglobals(
             $method,
             $rawPath,
@@ -1513,6 +1511,21 @@ class Server
             $this->host,
             $this->port,
             $peerIp
+        );
+
+        // Build the Request from THIS request's bytes alone: the query string
+        // and the raw body are passed explicitly, so neither is ever read from
+        // $_SERVER or php://input (always empty under this server).
+        $request = new Request(
+            method: strtoupper($method),
+            path: $path,
+            query: $queryParams,
+            body: $parsedBody,
+            headers: $this->buildHeaderArray($headers),
+            files: $parsedFiles ?? [],
+            remoteIp: $peerIp,
+            queryString: $queryString,
+            rawBody: $body,
         );
 
         // Recycle bookkeeping. Counted here, at the top, so EVERY request the
@@ -2339,9 +2352,16 @@ class Server
 
         // Create WebSocketConnection object and persist it for callback reuse.
         // The verified JWT payload (or null on a public route) is exposed as
-        // $connection->auth — mirrors Python's connection.auth.
-        $connection = new WebSocketConnection($connectionId, $path, $client, $this, '', $headers, $wsParams, $authPayload);
+        // $connection->auth — mirrors Python's connection.auth. Its ip is the
+        // raw TCP peer captured at accept(), the same source HTTP requests use.
+        $peerIp = $this->peerNames[(int)$client] ?? '';
+        $connection = new WebSocketConnection($connectionId, $path, $client, $this, $peerIp, $headers, $wsParams, $authPayload);
         $this->wsClients[$connectionId]['connection'] = $connection;
+
+        // The upgrade returned before handleHttp() fills the superglobals, so
+        // without this the handler would read the PREVIOUS HTTP request's
+        // $_COOKIE / $_SERVER - another client's.
+        $this->bindWebSocketGlobals($connection);
 
         // Fire the handler with 'open' message
         try {
@@ -2443,6 +2463,38 @@ class Server
     }
 
     /**
+     * Point the superglobals at one WebSocket connection's upgrade request.
+     *
+     * $_COOKIE, $_GET and $_SERVER (headers, REQUEST_URI, REMOTE_ADDR) then
+     * describe the client this handler is serving, exactly as they would for
+     * an HTTP request. Called from the event loop before an `open` or
+     * `message` handler runs, never from inside an HTTP request.
+     *
+     * @param WebSocketConnection $connection The connection about to be handled
+     * @return void
+     */
+    private function bindWebSocketGlobals(WebSocketConnection $connection): void
+    {
+        $rawPath = (string)($connection->headers['_path'] ?? $connection->path);
+        [, $queryString] = WebSocket::splitPathQuery($rawPath);
+        $queryParams = [];
+        if ($queryString !== '') {
+            parse_str($queryString, $queryParams);
+        }
+        self::populateSuperglobals(
+            (string)($connection->headers['_method'] ?? 'GET'),
+            $rawPath,
+            $queryString,
+            $queryParams,
+            null,
+            $connection->headers,
+            $this->host,
+            $this->port,
+            $connection->ip
+        );
+    }
+
+    /**
      * Dispatch a fully-assembled WebSocket message (single-frame OR reassembled
      * from continuation fragments) to its route handler.
      */
@@ -2455,6 +2507,9 @@ class Server
         // Reuse the persisted connection so route-style callbacks survive.
         $connection = $wsClient['connection']
             ?? new WebSocketConnection($connectionId, $wsClient['path'], $socket, $this);
+        // HTTP requests from other clients have refilled the superglobals since
+        // this connection opened; point them back at its own upgrade request.
+        $this->bindWebSocketGlobals($connection);
         try {
             ($wsClient['handler'])($connection, $payload, 'message');
         } catch (\Throwable $e) {
@@ -2875,17 +2930,10 @@ class Server
         $_POST = is_array($parsedBody) && in_array($method, ['POST', 'PUT', 'PATCH', 'DELETE'], true)
             ? $parsedBody
             : [];
-        $_COOKIE = [];
-        if (isset($headers['cookie'])) {
-            foreach (explode(';', $headers['cookie']) as $cookiePair) {
-                $cookiePair = trim($cookiePair);
-                if ($cookiePair === '') continue;
-                $eqPos = strpos($cookiePair, '=');
-                if ($eqPos !== false) {
-                    $_COOKIE[urldecode(substr($cookiePair, 0, $eqPos))] = urldecode(substr($cookiePair, $eqPos + 1));
-                }
-            }
-        }
+        // The same parser as Request::$cookies, so both agree on every name.
+        // Names are literal (never decoded) and the first of a repeated name
+        // wins; values are url-decoded, as PHP's own $_COOKIE does.
+        $_COOKIE = Request::parseCookieHeader((string)($headers['cookie'] ?? ''), decodeValues: true);
 
         $_SERVER['REQUEST_METHOD'] = $method;
         $_SERVER['REQUEST_URI'] = $rawPath;
