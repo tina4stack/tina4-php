@@ -1876,12 +1876,19 @@ class Server
         $this->workerPids = [];
         $this->requestsServed = 0;
 
-        // Default signal disposition: the parent decides when the pool stops,
-        // and forwards the signal. A worker inheriting the parent's handler
-        // would try to supervise a pool it does not own.
+        // The parent decides when the pool stops, forwards SIGTERM, and kills
+        // a worker still running at the TINA4_SHUTDOWN_TIMEOUT deadline. A
+        // worker inheriting the parent's handler would try to supervise a pool
+        // it does not own; one left on the default SIGINT died mid-request on
+        // a signal to the whole process group (a terminal's Ctrl+C), with no
+        // drain. Either signal now stops this worker accepting and lets it
+        // finish the request it is serving (see stopAcceptingAsWorker).
         if (defined('SIGTERM')) {
-            pcntl_signal(SIGTERM, function () { $this->running = false; });
-            pcntl_signal(SIGINT, SIG_DFL);
+            $stopAccepting = function (): void {
+                $this->stopAcceptingAsWorker();
+            };
+            pcntl_signal(SIGTERM, $stopAccepting);
+            pcntl_signal(SIGINT, $stopAccepting);
             if (defined('SIGCHLD')) {
                 pcntl_signal(SIGCHLD, SIG_DFL);
             }
@@ -1907,7 +1914,9 @@ class Server
             @posix_kill($pid, SIGTERM);
         }
 
-        $deadline = microtime(true) + $this->shutdownTimeout;
+        $deadline = $this->shutdownDeadline > 0.0
+            ? $this->shutdownDeadline
+            : microtime(true) + $this->shutdownTimeout;
         while ($this->workerPids !== [] && microtime(true) < $deadline) {
             while (($pid = pcntl_waitpid(-1, $status, WNOHANG)) > 0) {
                 unset($this->workerPids[$pid]);
@@ -1915,12 +1924,45 @@ class Server
             usleep(50000);
         }
 
+        $this->killPoolWorkers();
+    }
+
+    /**
+     * SIGKILL every pool worker still running, then reap it.
+     *
+     * Called by stopWorkers() at the drain deadline and by cleanup(), which
+     * the SIGALRM fuse reaches first when it fires at that same deadline: the
+     * fuse exits the process, so without this a worker still serving was left
+     * running as an orphan with no bound at all.
+     */
+    private function killPoolWorkers(): void
+    {
         foreach (array_keys($this->workerPids) as $pid) {
+            if (pcntl_waitpid($pid, $status, WNOHANG) !== 0) {
+                unset($this->workerPids[$pid]);   // already gone (or not ours)
+                continue;
+            }
             Log::warning(sprintf('Worker %d did not stop within %ds - killing it', $pid, $this->shutdownTimeout));
             @posix_kill($pid, SIGKILL);
             pcntl_waitpid($pid, $status);
             unset($this->workerPids[$pid]);
         }
+    }
+
+    /**
+     * A pool worker's SIGTERM/SIGINT: stop accepting, finish what it holds.
+     *
+     * The workers share the listening socket, so the parent closing its copy
+     * does not stop the kernel accepting: a worker still serving a request
+     * kept its copy open, and a connection arriving meanwhile was accepted
+     * into the backlog and then reset when that worker exited. Closing this
+     * worker's copies too makes a late connection a clean refusal (ADR-0017).
+     * The request being served runs on; the accept loop ends after it.
+     */
+    private function stopAcceptingAsWorker(): void
+    {
+        $this->running = false;
+        $this->closeListeners();
     }
 
     /**
@@ -3318,9 +3360,11 @@ class Server
         }
         $this->cleanedUp = true;
 
-        // Request children still running past the drain go first, so none
-        // outlives the server or uses the database it is about to close.
+        // Request children and pool workers still running past the drain go
+        // first, so none outlives the server or uses the database it is about
+        // to close.
         $this->killRequestChildren();
+        $this->killPoolWorkers();
 
         // Tell every live WebSocket it is going away (RFC 6455 close code 1001)
         // before its socket disappears. A half-closed socket can throw mid-send
