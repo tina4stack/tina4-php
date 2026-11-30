@@ -800,6 +800,40 @@ class GracefulShutdownTest extends TestCase
         $this->assertStringNotContainsString('slow-finished', $this->readState(), 'the overrunning handler was cut short');
     }
 
+    /**
+     * Pool mode: SIGTERM stops every worker accepting, not just the server.
+     *
+     * The workers share the listening socket. The server closing its own copy
+     * is not enough: while a worker that is still serving holds its copy open,
+     * a new connection is accepted into the kernel backlog and then reset when
+     * that worker exits. It must be refused, as in the other modes.
+     */
+    public function testPoolModeSigtermStopsAcceptingNewConnections(): void
+    {
+        $this->startPoolServer(slowSeconds: self::VERY_SLOW_SECONDS, flags: ['own-group']);
+        $inFlight = $this->beginSlowRequest();
+        $this->requestProcessPid();
+        usleep((int)(self::SIGNAL_DELAY_SECONDS * 1_000_000));
+
+        $this->signalServer(SIGTERM);
+        usleep(300000);
+        $verdict = $this->probeNewConnection();
+        $stateAtVerdict = $this->readState();
+        $response = $this->readResponse($inFlight);
+
+        $this->assertStringStartsWith(
+            'refused',
+            $verdict,
+            "a connection arriving after the signal must get a clean CONNECTION REFUSED; got: {$verdict}"
+        );
+        $this->assertStringNotContainsString(
+            'slow-finished',
+            $stateAtVerdict,
+            'the refusal must arrive WHILE the in-flight request is still draining'
+        );
+        $this->assertStringContainsString('slow-done', $response, 'the in-flight request still gets its whole response');
+    }
+
     /** @return array<string, array{string, bool}> */
     public static function poolDeadlineSignals(): array
     {
