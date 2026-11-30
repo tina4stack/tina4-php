@@ -65,6 +65,13 @@ class Api
     private const KEEP_ON_CROSS_ORIGIN = ['user-agent', 'accept', 'accept-encoding', 'accept-language', 'content-type', 'content-length'];
 
     /**
+     * An RFC 9110 token: what a header field name and a request method must be.
+     * Anything else (a space, a colon, CR/LF, non-ASCII) could end the line early
+     * and start a header or a whole request the caller never wrote.
+     */
+    private const TOKEN_PATTERN = '/^[!#$%&\'*+.^_`|~0-9A-Za-z-]+\z/';
+
+    /**
      * Message returned (and logged at boot) when PHP cannot open https:// URLs.
      *
      * THE IMPLICIT DEPENDENCY: this client is built on the stream wrapper, and
@@ -390,6 +397,10 @@ class Api
             $url .= '?' . http_build_query($params);
         }
         $headers = $this->baseHeaders($url);
+        $refusal = self::headerInjectionError('GET', $headers);
+        if ($refusal !== null) {
+            return ['http_code' => null, 'headers' => [], 'error' => $refusal, 'path' => null];
+        }
 
         // An injected transport can't stream (it returns a buffered result), so
         // write its body out; only the real path streams chunk-by-chunk.
@@ -537,6 +548,10 @@ class Api
      */
     private function dispatch(string $method, string $url, array $headers, ?string $content): array
     {
+        $refusal = self::headerInjectionError($method, $headers);
+        if ($refusal !== null) {
+            return ['http_code' => null, 'body' => null, 'headers' => [], 'error' => $refusal];
+        }
         if (!$this->sameOrigin($url, $this->baseUrl)) {
             $headers = $this->stripHeaders($headers, self::STRIP_ON_CROSS_ORIGIN);
         }
@@ -858,6 +873,51 @@ class Api
             $lines[] = "{$name}: {$value}";
         }
         return implode("\r\n", $lines);
+    }
+
+    /**
+     * Why a request must not be sent, or null when its method and headers are
+     * safe to write onto the wire.
+     *
+     * Every send path (request, upload, download, stream) runs this on the
+     * fully merged headers - configured, per-call, Authorization, Content-Type -
+     * before a byte is written. A header name or the method must be an RFC 9110
+     * token, and a header value must not contain CR, LF or NUL: any of those
+     * would let the caller's data start a new header line or a whole second
+     * request. The message never echoes the offending value (it may be a token).
+     *
+     * @param array<string,mixed> $headers
+     */
+    private static function headerInjectionError(string $method, array $headers): ?string
+    {
+        if (!preg_match(self::TOKEN_PATTERN, $method)) {
+            return 'Blocked request: the HTTP method is not a valid token';
+        }
+        foreach ($headers as $name => $value) {
+            if (!preg_match(self::TOKEN_PATTERN, (string)$name)) {
+                return 'Blocked request: a header name is not a valid token';
+            }
+            $text = is_scalar($value) || $value instanceof \Stringable ? (string)$value : '';
+            if (strpbrk($text, "\r\n\0") !== false) {
+                return "Blocked request: the {$name} header value contains CR, LF or NUL";
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The streaming path's form of {@see headerInjectionError()}: it raises the
+     * refusal as an ApiStreamError, the way that path reports every failure.
+     *
+     * @param array<string,mixed> $headers
+     * @throws ApiStreamError when the method or a header is unsafe to send
+     */
+    private static function refuseUnsafeStreamRequest(string $method, array $headers): void
+    {
+        $refusal = self::headerInjectionError($method, $headers);
+        if ($refusal !== null) {
+            throw new ApiStreamError($refusal);
+        }
     }
 
     /**
@@ -1201,6 +1261,7 @@ class Api
         if (!is_array($parts) || empty($parts['host'])) {
             throw new ApiStreamError('Api stream: invalid URL');
         }
+        self::refuseUnsafeStreamRequest($method, $headers);
         $scheme = strtolower($parts['scheme'] ?? 'http');
         $host = $parts['host'];
         $port = $parts['port'] ?? ($scheme === 'https' ? 443 : 80);
