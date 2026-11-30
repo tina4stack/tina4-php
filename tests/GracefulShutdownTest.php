@@ -735,6 +735,80 @@ class GracefulShutdownTest extends TestCase
         return ['SIGTERM' => ['SIGTERM'], 'SIGINT' => ['SIGINT']];
     }
 
+
+    // ── worker pool (TINA4_SERVE_WORKERS above 1) ──────────────────────────
+    //
+    // The same contract with the pool: the slow request is served by a
+    // pre-forked worker, the supervisor owns the shutdown, and every worker
+    // is bounded by TINA4_SHUTDOWN_TIMEOUT.
+
+    /**
+     * Pool mode: a signal to the whole process group drains the in-flight request.
+     *
+     * Ctrl+C in a terminal reaches every worker as well as the supervisor. A
+     * worker must finish the request it is serving, not die on the spot.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('groupSignals')]
+    public function testPoolModeProcessGroupSignalDrainsTheInFlightRequest(string $name): void
+    {
+        $this->startPoolServer(flags: ['own-group']);
+        $signal = (int)constant($name);
+        $inFlight = $this->beginSlowRequest();
+        $this->requestProcessPid();
+        usleep((int)(self::SIGNAL_DELAY_SECONDS * 1_000_000));
+
+        $this->signalGroup($signal);
+        $response = $this->readResponse($inFlight);
+        $status = $this->awaitExit();
+
+        $this->assertStringContainsString(
+            'slow-done',
+            $response,
+            "{$name} to the process group must not kill the pool worker mid-request; got: "
+            . substr($response, 0, 200)
+        );
+        $this->assertStringContainsString('slow-finished', $this->readState(), 'the handler must run to completion');
+        $this->assertFalse((bool)$status['signaled'], "the server must handle {$name}, not die of it");
+        $this->assertSame(0, $status['exitcode'], 'a drained shutdown exits 0; log: ' . $this->readLog());
+    }
+
+    /**
+     * Pool mode: a worker still busy at TINA4_SHUTDOWN_TIMEOUT is killed.
+     *
+     * A 5s handler, a 1s budget. Whether the signal reaches the whole group
+     * or the supervisor alone, the server must exit 0 inside the budget and
+     * take the worker with it, never leave it running as an orphan.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('poolDeadlineSignals')]
+    public function testPoolModeShutdownTimeoutKillsAWorkerStillServing(string $name, bool $toGroup): void
+    {
+        $this->startPoolServer(slowSeconds: 5.0, flags: ['own-group'], env: ['TINA4_SHUTDOWN_TIMEOUT' => '1']);
+        $signal = (int)constant($name);
+        $inFlight = $this->beginSlowRequest();
+        $worker = $this->requestProcessPid();
+        usleep((int)(self::SIGNAL_DELAY_SECONDS * 1_000_000));
+
+        $started = microtime(true);
+        $toGroup ? $this->signalGroup($signal) : $this->signalServer($signal);
+        $status = $this->awaitExit();
+        $elapsed = microtime(true) - $started;
+        @fclose($inFlight);
+
+        $this->assertLessThan(3.0, $elapsed, "TINA4_SHUTDOWN_TIMEOUT=1 must bound the drain; it took {$elapsed}s");
+        $this->assertSame(0, $status['exitcode'], 'a bounded shutdown still exits 0; log: ' . $this->readLog());
+        $this->assertProcessGone($worker, 'a worker still serving past TINA4_SHUTDOWN_TIMEOUT must be killed, not orphaned');
+        $this->assertStringNotContainsString('slow-finished', $this->readState(), 'the overrunning handler was cut short');
+    }
+
+    /** @return array<string, array{string, bool}> */
+    public static function poolDeadlineSignals(): array
+    {
+        return [
+            'SIGINT to the group' => ['SIGINT', true],
+            'SIGTERM to the server alone' => ['SIGTERM', false],
+        ];
+    }
+
     // ── shared assertions ──────────────────────────────────────────────────
 
     /**
@@ -805,6 +879,22 @@ class GracefulShutdownTest extends TestCase
     // ── fork-mode plumbing ─────────────────────────────────────────────────
 
     /**
+     * Spawn the real server as a pool of TINA4_SERVE_WORKERS=2 pre-forked workers.
+     *
+     * @param float                 $slowSeconds How long /slow really blocks.
+     * @param list<string>          $flags       Fixture flags (own-group, ...).
+     * @param array<string, string> $env         Extra environment for the child.
+     */
+    private function startPoolServer(float $slowSeconds = self::SLOW_SECONDS, array $flags = [], array $env = []): void
+    {
+        if (self::isWindows() || !function_exists('pcntl_fork')) {
+            self::markTestSkipped('[needs:os=posix] the worker pool needs pcntl_fork(), which Windows does not have');
+        }
+        $this->ownGroup = in_array('own-group', $flags, true);
+        $this->startServer($slowSeconds, $flags, $env + ['TINA4_SERVE_WORKERS' => '2']);
+    }
+
+    /**
      * Spawn the real server with fork-per-request pinned ON.
      *
      * @param float                 $slowSeconds How long /slow really blocks.
@@ -834,7 +924,7 @@ class GracefulShutdownTest extends TestCase
         $this->assertNotSame(
             $this->serverPid,
             $this->requestPid,
-            'fork-per-request must serve /slow in a forked child, not in the server process'
+            '/slow must be served by a forked child (a request process or a pool worker), not the server process'
         );
 
         return $this->requestPid;
