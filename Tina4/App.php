@@ -1731,6 +1731,9 @@ HTML;
                 // CLI SAPI, where $_SERVER['REMOTE_ADDR'] is never set, so without
                 // this the peer read as '' (ADR-0079 s4).
                 remoteIp: (string)($request->server['remote_addr'] ?? ''),
+                // A Swoole worker serves many requests in one process; the
+                // query string comes from THIS request, never $_SERVER.
+                queryString: (string)($request->server['query_string'] ?? ''),
             );
         } elseif (is_object($request) && method_exists($request, 'getUri') && method_exists($request, 'getMethod')) {
             // PSR-7 ServerRequestInterface. Probed structurally rather than with
@@ -1745,6 +1748,7 @@ HTML;
                 ip: $request->getServerParams()['REMOTE_ADDR'] ?? '127.0.0.1',
                 // The PSR-7 runtime's socket peer (RoadRunner, FrankenPHP worker).
                 remoteIp: (string)($request->getServerParams()['REMOTE_ADDR'] ?? ''),
+                queryString: $request->getUri()->getQuery(),
             );
         } else {
             // Read from PHP globals (php -S, PHP-FPM, Apache)

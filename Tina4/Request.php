@@ -149,6 +149,13 @@ class Request
      * @param array|null $headers Headers override
      * @param string|null $ip IP override
      * @param array|null $files Files override
+     * @param string|null $remoteIp Raw socket peer override
+     * @param string|null $queryString Raw query string (no leading "?"). When
+     *        given, the path is taken verbatim (never split on "?") and
+     *        $_SERVER['QUERY_STRING'] is never read
+     * @param string|null $rawBody Raw request body bytes. When given, it is
+     *        used as $rawBody even when $body is already parsed, and
+     *        php://input is never read
      */
     public function __construct(
         ?string $method = null,
@@ -159,6 +166,8 @@ class Request
         ?string $ip = null,
         ?array $files = null,
         ?string $remoteIp = null,
+        ?string $queryString = null,
+        ?string $rawBody = null,
     ) {
         $this->method = strtoupper($method ?? ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
 
@@ -209,16 +218,11 @@ class Request
             );
         }
 
-        // Parse path
-        $uri = $path ?? ($_SERVER['REQUEST_URI'] ?? '/');
-        $questionMark = strpos($uri, '?');
-        $this->path = $questionMark !== false ? substr($uri, 0, $questionMark) : $uri;
-
-        // Resolve the raw query string before $this->query is parsed —
-        // both the parsed dict and the original string are useful to apps.
-        $this->queryString = $questionMark !== false
-            ? substr($uri, $questionMark + 1)
-            : ($_SERVER['QUERY_STRING'] ?? '');
+        // Parse path and resolve the raw query string before $this->query is
+        // parsed - both the parsed dict and the original string are useful to
+        // apps. See resolvePathAndQuery() for why only a request read from the
+        // superglobals may take its query string from $_SERVER.
+        [$this->path, $this->queryString] = self::resolvePathAndQuery($path, $queryString);
 
         // Reconstruct the full absolute URL (scheme://host[:port]/path[?query]).
         // Honours x-forwarded-proto / x-forwarded-host so apps behind a proxy
@@ -245,8 +249,12 @@ class Request
             $this->query = $parsed;
         }
 
-        // Parse body
-        $this->rawBody = ($body !== null && is_string($body)) ? $body : (string)(file_get_contents('php://input') ?: '');
+        // Parse body. An explicit raw body wins: a transport that has already
+        // parsed JSON or form data into $body still holds the exact bytes it
+        // read (webhook signatures are computed over those bytes), and under
+        // the socket server php://input is always empty.
+        $this->rawBody = $rawBody
+            ?? (($body !== null && is_string($body)) ? $body : (string)(file_get_contents('php://input') ?: ''));
 
         if ($body !== null && !is_string($body)) {
             $this->body = $body;
@@ -282,7 +290,47 @@ class Request
     }
 
     /**
+     * Split the request target into its path and raw query string.
+     *
+     * Only a request read from the superglobals ($path null) takes its query
+     * string from $_SERVER['QUERY_STRING']. A caller that names the path is a
+     * transport describing ONE request (the socket server, a worker runtime,
+     * TestClient), and in a long-lived process $_SERVER still holds an
+     * EARLIER request: reading it there handed request B request A's query.
+     * An explicit $queryString is used as given and the path is then taken
+     * verbatim, so a decoded "?" inside the path can never start a query.
+     *
+     * @param string|null $path        Explicit request target, or null for the superglobals
+     * @param string|null $queryString Explicit raw query string, or null to derive it
+     * @return array{0: string, 1: string} The path and the raw query string
+     */
+    private static function resolvePathAndQuery(?string $path, ?string $queryString): array
+    {
+        $uri = $path ?? ($_SERVER['REQUEST_URI'] ?? '/');
+        if ($queryString !== null) {
+            return [$uri, $queryString];
+        }
+        $questionMark = strpos($uri, '?');
+        if ($questionMark !== false) {
+            return [substr($uri, 0, $questionMark), substr($uri, $questionMark + 1)];
+        }
+        return [$uri, $path === null ? (string)($_SERVER['QUERY_STRING'] ?? '') : ''];
+    }
+
+    /**
      * Create a Request for testing with explicit parameters.
+     *
+     * @param string      $method      HTTP method
+     * @param string      $path        Request path, optionally with "?query"
+     * @param array|null  $query       Parsed query parameters
+     * @param mixed       $body        Raw or parsed body
+     * @param array       $headers     Request headers
+     * @param string      $ip          Client IP
+     * @param array       $files       Uploaded files
+     * @param string|null $remoteIp    Raw socket peer
+     * @param string|null $queryString Raw query string; the path is then taken verbatim
+     * @param string|null $rawBody     Raw body bytes, kept beside a parsed body
+     * @return self The request
      */
     public static function create(
         string $method = 'GET',
@@ -293,6 +341,8 @@ class Request
         string $ip = '127.0.0.1',
         array $files = [],
         ?string $remoteIp = null,
+        ?string $queryString = null,
+        ?string $rawBody = null,
     ): self {
         return new self(
             method: $method,
@@ -303,6 +353,8 @@ class Request
             ip: $ip,
             files: $files,
             remoteIp: $remoteIp,
+            queryString: $queryString,
+            rawBody: $rawBody,
         );
     }
 

@@ -1483,26 +1483,19 @@ class Server
             $parsedFiles = $parsed['files'];
         }
 
-        // Build Request object
-        $files = $parsedFiles ?? [];
         // Raw TCP peer captured at accept() — the only trustworthy client
         // address under the socket SAPI. Feeds Request::$remoteIp (and the
         // MCP loopback/remote gate) so a remote caller can't be mistaken for
         // localhost on a 0.0.0.0 bind.
         $peerIp = $this->peerNames[(int)$client] ?? '';
-        $request = new Request(
-            method: strtoupper($method),
-            path: $path,
-            query: $queryParams,
-            body: $parsedBody,
-            headers: $this->buildHeaderArray($headers),
-            files: !empty($files) ? $files : null,
-            remoteIp: $peerIp,
-        );
 
         // Populate PHP superglobals so user code that reads $_COOKIE, $_GET,
         // $_POST, $_SERVER, or calls header() works correctly under the built-in
         // socket server (stream_socket_server bypasses the PHP SAPI layer).
+        // FIRST, before the Request is built: this process outlives every
+        // request, so until this runs the superglobals still describe the
+        // PREVIOUS request, and anything the Request falls back to would
+        // belong to someone else.
         self::populateSuperglobals(
             $method,
             $rawPath,
@@ -1513,6 +1506,21 @@ class Server
             $this->host,
             $this->port,
             $peerIp
+        );
+
+        // Build the Request from THIS request's bytes alone: the query string
+        // and the raw body are passed explicitly, so neither is ever read from
+        // $_SERVER or php://input (always empty under this server).
+        $request = new Request(
+            method: strtoupper($method),
+            path: $path,
+            query: $queryParams,
+            body: $parsedBody,
+            headers: $this->buildHeaderArray($headers),
+            files: $parsedFiles ?? [],
+            remoteIp: $peerIp,
+            queryString: $queryString,
+            rawBody: $body,
         );
 
         // Recycle bookkeeping. Counted here, at the top, so EVERY request the

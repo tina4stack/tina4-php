@@ -115,6 +115,7 @@ require __DIR__ . '/PgTestEnv.php';
 require __DIR__ . '/AppTestSupport.php';
 require __DIR__ . '/FreePort.php';
 require __DIR__ . '/TestServer.php';
+require __DIR__ . '/SocketServerApp.php';
 require __DIR__ . '/PhpChild.php';
 require __DIR__ . '/MissingExtensionCase.php';
 require __DIR__ . '/TempPath.php';

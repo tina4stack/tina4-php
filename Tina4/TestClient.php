@@ -143,6 +143,7 @@ class TestClient
         // Split path and query string
         $query = null;
         $cleanPath = $path;
+        $queryString = '';
         if (str_contains($path, '?')) {
             [$cleanPath, $queryString] = explode('?', $path, 2);
             parse_str($queryString, $query);
@@ -159,6 +160,7 @@ class TestClient
             // The in-process client is a local caller and says so explicitly;
             // an unknown peer is not loopback (ADR-0079 s4).
             remoteIp: '127.0.0.1',
+            queryString: $queryString,
         );
 
         // Dispatch through the router. testing: true marks the Response as
