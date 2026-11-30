@@ -659,7 +659,7 @@ class Api
                     'status' => null,
                     'headers' => [],
                     'rawHeaders' => [],
-                    'error' => self::HTTPS_UNAVAILABLE . ' (requested ' . DatabaseUrl::redact($currentUrl) . ')',
+                    'error' => self::HTTPS_UNAVAILABLE . ' (requested ' . self::urlOrigin($currentUrl) . ')',
                 ];
             }
 
@@ -691,7 +691,7 @@ class Api
                     'status' => null,
                     'headers' => [],
                     'rawHeaders' => [],
-                    'error' => "Request failed: unable to connect to {$currentUrl}",
+                    'error' => 'Request failed: unable to connect to ' . self::urlOrigin($currentUrl),
                 ];
             }
 
@@ -773,6 +773,26 @@ class Api
     public static function httpsAvailable(): bool
     {
         return in_array('https', stream_get_wrappers(), true);
+    }
+
+    /**
+     * The scheme://host[:port] of a URL - all an error message may name.
+     *
+     * A request URL can carry credentials in its userinfo and in its query
+     * string (api_key=, token=, ...), and an error ends up in logs. Naming only
+     * the origin says which endpoint failed without repeating any of them.
+     *
+     * @param string $url The request URL
+     * @return string The origin, or "(invalid URL)" when it has no host
+     */
+    private static function urlOrigin(#[\SensitiveParameter] string $url): string
+    {
+        $parts = parse_url($url);
+        if (!is_array($parts) || empty($parts['host'])) {
+            return '(invalid URL)';
+        }
+        $port = isset($parts['port']) ? ':' . $parts['port'] : '';
+        return strtolower($parts['scheme'] ?? 'http') . '://' . $parts['host'] . $port;
     }
 
     /**
@@ -1302,7 +1322,7 @@ class Api
         $port = $parts['port'] ?? ($scheme === 'https' ? 443 : 80);
 
         if ($scheme === 'https' && !self::httpsAvailable()) {
-            throw new ApiStreamError(self::HTTPS_UNAVAILABLE . ' (requested ' . DatabaseUrl::redact($url) . ')');
+            throw new ApiStreamError(self::HTTPS_UNAVAILABLE . ' (requested ' . self::urlOrigin($url) . ')');
         }
 
         // SSRF guard (ADR-0084): refuse a private/internal target before connect.
