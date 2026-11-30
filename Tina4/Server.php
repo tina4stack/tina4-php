@@ -110,6 +110,12 @@ class Server
      * stops entirely, no longer holds a slot forever. It also closes idle
      * keep-alive connections, which is normal and what every other HTTP server
      * does (nginx keepalive_timeout defaults to 75s).
+     *
+     * It times the CLIENT only (ADR-0068). It is not a limit on how long a
+     * route handler may run: a handler that is still working is never cut off
+     * by it, in this or any other Tina4 server. How long a shutdown waits for
+     * running work is a separate setting, TINA4_SHUTDOWN_TIMEOUT (ADR-0017;
+     * see stop()).
      */
     private const DEFAULT_REQUEST_TIMEOUT = 30;
 

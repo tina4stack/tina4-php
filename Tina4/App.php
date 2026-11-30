@@ -232,19 +232,15 @@ class App
         // are caught by try/catch blocks. Notices and deprecations are logged
         // but don't crash the application — this prevents autoloaded files with
         // minor issues from killing the entire server on startup.
-        set_error_handler(static function (int $severity, string $message, string $file, int $line): bool {
-            if (!(error_reporting() & $severity)) {
-                return false; // Respect @ suppression operator
+        //
+        // It CHAINS onto the handler the application installed before building
+        // the App (see handlePhpError): replacing it silently cut that handler
+        // off from every error until shutdown.
+        $previous = set_error_handler(
+            static function (int $severity, string $message, string $file, int $line) use (&$previous): bool {
+                return self::handlePhpError($previous, $severity, $message, $file, $line);
             }
-            // Throw for errors and warnings — these indicate real problems
-            $throwable = E_ERROR | E_WARNING | E_USER_ERROR | E_USER_WARNING | E_RECOVERABLE_ERROR;
-            if ($severity & $throwable) {
-                throw new \ErrorException($message, 0, $severity, $file, $line);
-            }
-            // Log notices and deprecations without crashing
-            Log::warning("[PHP] {$message} in {$file}:{$line}");
-            return true;
-        });
+        );
 
         // Note: set_exception_handler() and register_shutdown_function()
         // are NOT installed here — they live in start() instead.
@@ -753,6 +749,41 @@ class App
             });
             self::$shutdownHandlerRegistered = true;
         }
+    }
+
+    /**
+     * The body of the error handler the constructor installs.
+     *
+     * The handler that was active before the App was built sees every error
+     * first, exactly as it did before. If it returns true it has handled the
+     * error and nothing more happens. Anything else (false, or a logging-only
+     * handler that returns nothing) leaves the framework's own behaviour in
+     * charge: an error silenced by @ or by error_reporting() is passed back to
+     * PHP, warnings and user errors become ErrorException (a route's
+     * try/catch sees them, an unhandled one is a 500), and notices and
+     * deprecations are logged.
+     *
+     * PHP does not say which error levels the previous handler registered for,
+     * so it is offered every level.
+     *
+     * @param callable|null $previous The handler set_error_handler() replaced.
+     */
+    private static function handlePhpError(?callable $previous, int $severity, string $message, string $file, int $line): bool
+    {
+        if ($previous !== null && $previous($severity, $message, $file, $line) === true) {
+            return true;
+        }
+        if (!(error_reporting() & $severity)) {
+            return false; // Respect @ suppression operator
+        }
+        // Throw for errors and warnings — these indicate real problems
+        $throwable = E_ERROR | E_WARNING | E_USER_ERROR | E_USER_WARNING | E_RECOVERABLE_ERROR;
+        if ($severity & $throwable) {
+            throw new \ErrorException($message, 0, $severity, $file, $line);
+        }
+        // Log notices and deprecations without crashing
+        Log::warning("[PHP] {$message} in {$file}:{$line}");
+        return true;
     }
 
     /**
