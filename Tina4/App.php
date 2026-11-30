@@ -448,12 +448,19 @@ class App
      */
     public function getHealthData(): array
     {
-        return [
+        $data = [
             'status' => 'ok',
-            'version' => self::$VERSION,
             'uptime' => round(microtime(true) - $this->startTime, 2),
             'framework' => 'tina4-php',
         ];
+        // tina4: ADR-0078 - the exact release version is a debug-only
+        // diagnostic. In production it only helps match the instance to known
+        // vulnerabilities; a liveness probe reads the status code, and the
+        // image publish gate reads the version from App::$VERSION directly.
+        if ($this->isDevelopment()) {
+            $data['version'] = self::$VERSION;
+        }
+        return $data;
     }
 
     /**

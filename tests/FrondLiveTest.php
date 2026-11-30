@@ -177,4 +177,33 @@ class FrondLiveTest extends TestCase
     {
         $this->assertNull(Frond::pushLive('ghost', []));
     }
+
+    /**
+     * GET /__frond/live/{name} is always on, production included, so its 404
+     * must not reflect the URL-decoded name as markup. Real App, real Router
+     * dispatch, debug off. Ruby and Node answered this 404 as text/html.
+     */
+    public function testAnUnknownLiveNameIsEchoedAsPlainTextNeverAsHtml(): void
+    {
+        $savedDebug = getenv('TINA4_DEBUG');
+        putenv('TINA4_DEBUG=false');
+        $_ENV['TINA4_DEBUG'] = 'false';
+        $dir = sys_get_temp_dir() . '/tina4_frond_live_' . bin2hex(random_bytes(8));
+        mkdir($dir, 0700, true);
+        \Tina4\Router::clear();
+        $app = new \Tina4\App(basePath: $dir);
+        try {
+            $request = Request::create(method: 'GET', path: '/__frond/live/%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E', remoteIp: '203.0.113.9');
+            $resp = \Tina4\Router::dispatch($request, new Response(true));
+            $this->assertSame(404, $resp->getStatusCode());
+            $contentType = (string) ($resp->getHeaders()['Content-Type'] ?? '');
+            $this->assertStringStartsWith('text/plain', $contentType);
+        } finally {
+            AppTestSupport::releaseHandlers($app);
+            \Tina4\Router::clear();
+            @rmdir($dir);
+            $savedDebug === false ? putenv('TINA4_DEBUG') : putenv('TINA4_DEBUG=' . $savedDebug);
+            unset($_ENV['TINA4_DEBUG']);
+        }
+    }
 }

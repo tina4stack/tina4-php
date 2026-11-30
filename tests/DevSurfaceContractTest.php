@@ -366,9 +366,9 @@ class DevSurfaceContractTest extends TestCase
         }
     }
 
-    // ── Health retains the release version in production ───────
+    // ── Health discloses the release version in debug only (ADR-0078) ───────
 
-    public function testHealthRetainsTheVersionOutsideDebug(): void
+    public function testHealthOmitsTheVersionOutsideDebug(): void
     {
         $this->env('TINA4_DEBUG', 'false');
         $app = new App(basePath: $this->projectDir);
@@ -377,7 +377,7 @@ class DevSurfaceContractTest extends TestCase
             $this->assertSame(200, $resp->getStatusCode());
             $keys = array_keys($resp->getJsonBody());
             sort($keys);
-            $this->assertSame(['framework', 'status', 'uptime', 'version'], $keys);
+            $this->assertSame(['framework', 'status', 'uptime'], $keys);
         }
         AppTestSupport::releaseHandlers($app);
     }
