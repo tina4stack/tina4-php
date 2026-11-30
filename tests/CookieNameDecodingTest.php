@@ -54,17 +54,22 @@ PHP;
 
     private static ?SocketServerApp $server = null;
 
-    /** @var array<string, mixed> */
-    private array $savedCookie = [];
+    /**
+     * populateSuperglobals() rewrites $_SERVER, $_GET, $_POST, $_COOKIE and
+     * $_FILES; all of them are put back so nothing leaks into later tests.
+     *
+     * @var array<int, array<mixed>>
+     */
+    private array $savedGlobals = [];
 
     protected function setUp(): void
     {
-        $this->savedCookie = $_COOKIE;
+        $this->savedGlobals = [$_SERVER, $_GET, $_POST, $_COOKIE, $_FILES];
     }
 
     protected function tearDown(): void
     {
-        $_COOKIE = $this->savedCookie;
+        [$_SERVER, $_GET, $_POST, $_COOKIE, $_FILES] = $this->savedGlobals;
         putenv('TINA4_SESSION_NAME');
         putenv('TINA4_SESSION_PATH');
         Router::clear();
