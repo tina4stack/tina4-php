@@ -126,6 +126,12 @@ class Middleware
         ?callable $renderForbidden = null
     ): array {
         foreach ($middlewareClasses as $class) {
+            // Fail CLOSED: a registered middleware that cannot be found was
+            // meant to guard this request, so the request stops here.
+            if (!class_exists($class)) {
+                $response = self::missing500($response, $class, $request);
+                return [$request, $response, $response];
+            }
             $methods = self::discoverMethods($class, 'before');
 
             foreach ($methods as $method) {
@@ -309,6 +315,29 @@ class Middleware
     }
 
     /**
+     * Build the 500 for a middleware that is attached but cannot be found.
+     *
+     * Middleware is attached to guard a request (authentication, CSRF, rate
+     * limiting), so a name that resolves to nothing must never let the request
+     * through unguarded: the failure is logged as an error and the handler is
+     * not run. Same generic body as {@see middleware500()} (CWE-209).
+     *
+     * @param Response     $response The response to build the 500 on
+     * @param string       $name     The middleware name or type that was not found
+     * @param Request|null $request  The request, for HTML/JSON negotiation
+     * @return Response The 500 response
+     */
+    public static function missing500(Response $response, string $name, ?Request $request = null): Response
+    {
+        try {
+            Log::error("Middleware not found: {$name}. The request was refused; fix the name or load the class.");
+        } catch (\Throwable) {
+            // Logging must never block the 500 we owe the client.
+        }
+        return Router::negotiatedError($response, 500, 'Internal Server Error', $request, ['error_message' => '']);
+    }
+
+    /**
      * Get all globally registered middleware class names.
      *
      * @return array<string>
@@ -340,7 +369,8 @@ class Middleware
     {
         return array_values(array_filter(
             self::$globalMiddleware,
-            static fn($c) => (bool) (new \ReflectionClass($c))->getStaticPropertyValue('preMatch', false)
+            static fn($c) => class_exists($c)
+                && (bool) (new \ReflectionClass($c))->getStaticPropertyValue('preMatch', false)
         ));
     }
 
@@ -351,9 +381,12 @@ class Middleware
      */
     public static function getPostMatch(): array
     {
+        // A class that cannot be found stays in this (default) group, where
+        // runBefore() refuses the request rather than skipping it.
         return array_values(array_filter(
             self::$globalMiddleware,
-            static fn($c) => !(bool) (new \ReflectionClass($c))->getStaticPropertyValue('preMatch', false)
+            static fn($c) => !class_exists($c)
+                || !(bool) (new \ReflectionClass($c))->getStaticPropertyValue('preMatch', false)
         ));
     }
 

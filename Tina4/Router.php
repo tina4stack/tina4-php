@@ -1149,8 +1149,9 @@ class Router
      *
      *   - a resolvable class name runs its `before*` hooks;
      *   - a callable is invoked directly;
-     *   - a string that is neither is logged and skipped, because a typo in a
-     *     middleware name should be visible without taking the request down.
+     *   - anything else (a misspelt or unloaded name, a non-callable value)
+     *     fails CLOSED: it is logged as an error and answered with a 500, and
+     *     the handler it was guarding never runs.
      *
      * @param Request  $request         Rebound when a middleware returns a new pair
      * @param Response $response        Rebound when a middleware returns a new pair
@@ -1177,11 +1178,10 @@ class Router
                 return self::runClassMiddlewareHooks($request, $response, $className);
             }
             if (!is_callable($mw)) {
-                Log::warning("Middleware not found: {$mw}");
-                return null;
+                return Middleware::missing500($response, $mw, $request);
             }
         } elseif (!is_callable($mw)) {
-            return null;
+            return Middleware::missing500($response, get_debug_type($mw), $request);
         }
 
         $mwResult = self::runCallableMiddleware($request, $response, $mw, $short);
