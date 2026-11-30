@@ -23,6 +23,18 @@ class HealthTest extends TestCase
 {
     private string $tempDir;
     private ?App $app = null;
+    /** @var string|false|null TINA4_DEBUG before withDebug() changed it; null when untouched. */
+    private string|false|null $savedDebug = null;
+
+    /** Pin TINA4_DEBUG for one test; tearDown restores it. */
+    private function withDebug(string $value): void
+    {
+        if ($this->savedDebug === null) {
+            $this->savedDebug = getenv('TINA4_DEBUG');
+        }
+        putenv('TINA4_DEBUG=' . $value);
+        $_ENV['TINA4_DEBUG'] = $value;
+    }
 
     protected function setUp(): void
     {
@@ -33,6 +45,16 @@ class HealthTest extends TestCase
 
     protected function tearDown(): void
     {
+        if ($this->savedDebug !== null) {
+            if ($this->savedDebug === false) {
+                putenv('TINA4_DEBUG');
+                unset($_ENV['TINA4_DEBUG']);
+            } else {
+                putenv('TINA4_DEBUG=' . $this->savedDebug);
+                $_ENV['TINA4_DEBUG'] = $this->savedDebug;
+            }
+            $this->savedDebug = null;
+        }
         if ($this->app !== null) {
             // Release the App's global error/exception handlers inside this test's
             // boundary and neutralise its __destruct so the Router-reachable App
@@ -71,13 +93,16 @@ class HealthTest extends TestCase
 
     public function testHealthDataStructure(): void
     {
+        $this->withDebug('false');
         $this->app = new App(basePath: $this->tempDir);
 
         $health = $this->app->getHealthData();
 
         $this->assertArrayHasKey('status', $health);
-        $this->assertArrayHasKey('version', $health);
         $this->assertArrayHasKey('uptime', $health);
+        $this->assertArrayHasKey('framework', $health);
+        // ADR-0078: the version is disclosed in debug mode only.
+        $this->assertArrayNotHasKey('version', $health);
     }
 
     public function testHealthStatusIsOk(): void
@@ -91,6 +116,7 @@ class HealthTest extends TestCase
 
     public function testHealthVersionIs3(): void
     {
+        $this->withDebug('true');
         $this->app = new App(basePath: $this->tempDir);
 
         $health = $this->app->getHealthData();
@@ -120,6 +146,7 @@ class HealthTest extends TestCase
 
     public function testHealthRouteHandlerReturnsCorrectData(): void
     {
+        $this->withDebug('true');
         $this->app = new App(basePath: $this->tempDir);
 
         $routes = $this->app->getRoutes();
@@ -209,6 +236,7 @@ class HealthTest extends TestCase
 
     public function testHealthJsonOutput(): void
     {
+        $this->withDebug('true');
         $this->app = new App(basePath: $this->tempDir);
 
         $health = $this->app->getHealthData();

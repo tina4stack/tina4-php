@@ -47,7 +47,7 @@ class HealthCharacterisationTest extends TestCase
      * Boot a real `php -S` running a real Tina4 App, optionally with
      * TINA4_HEALTH_PATH set, and wait until it accepts connections.
      */
-    private function boot(?string $healthPath = null): void
+    private function boot(?string $healthPath = null, bool $debug = false): void
     {
         $autoload = realpath(__DIR__ . '/../vendor/autoload.php');
         if ($autoload === false) {
@@ -61,12 +61,14 @@ class HealthCharacterisationTest extends TestCase
             ? ''
             : "putenv('TINA4_HEALTH_PATH=" . $healthPath . "');";
 
+        $debugValue = $debug ? 'true' : 'false';
+
         $this->router = $this->projectDir . '/router.php';
         file_put_contents($this->router, <<<PHP
         <?php
         require '{$autoload}';
         putenv('TINA4_SUPPRESS=true');
-        putenv('TINA4_DEBUG=false');
+        putenv('TINA4_DEBUG={$debugValue}');
         putenv('TINA4_AUTO_MIGRATE=false');
         {$healthLine}
         \$app = new \\Tina4\\App(basePath: '{$this->projectDir}');
@@ -76,10 +78,13 @@ class HealthCharacterisationTest extends TestCase
         // A port derived from the pid keeps parallel PHPUnit runs off each other;
         // the uniqid-suffixed project dir keeps their data separate.
         $this->port = 7900 + (getmypid() % 400);
+        // The null device is spelled NUL on Windows; '/dev/null' made proc_open
+        // fail there, so every case in this file silently skipped.
+        $nullDevice = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
         $descriptors = [
             0 => ['pipe', 'r'],
-            1 => ['file', '/dev/null', 'w'],
-            2 => ['file', '/dev/null', 'w'],
+            1 => ['file', $nullDevice, 'w'],
+            2 => ['file', $nullDevice, 'w'],
         ];
         $this->proc = @proc_open(
             [PHP_BINARY, '-S', "127.0.0.1:{$this->port}", $this->router],
@@ -208,10 +213,33 @@ class HealthCharacterisationTest extends TestCase
         $this->assertSame('ok', $this->json('/health')['status']);
     }
 
-    public function testTheBodyReportsTheFrameworkVersion(): void
+    /**
+     * ADR-0078: outside debug the body is exactly {status, uptime, framework}.
+     * The exact release version is not disclosed to anyone who can reach the
+     * probe - it only helps an attacker match the instance to known
+     * vulnerabilities, and an orchestrator reads the status code, not the body.
+     */
+    public function testTheProductionBodyIsExactlyStatusUptimeAndFramework(): void
     {
         $this->boot();
-        $this->assertSame(\Tina4\App::$VERSION, $this->json('/health')['version']);
+        foreach (['/health', '/__health'] as $path) {
+            $keys = array_keys($this->json($path));
+            sort($keys);
+            $this->assertSame(['framework', 'status', 'uptime'], $keys, "{$path} body keys outside debug");
+        }
+    }
+
+    /** ADR-0078: in debug the body adds the exact release version. */
+    public function testTheDebugBodyAlsoCarriesTheVersion(): void
+    {
+        $this->boot(null, true);
+        foreach (['/health', '/__health'] as $path) {
+            $body = $this->json($path);
+            $keys = array_keys($body);
+            sort($keys);
+            $this->assertSame(['framework', 'status', 'uptime', 'version'], $keys, "{$path} body keys in debug");
+            $this->assertSame(\Tina4\App::$VERSION, $body['version']);
+        }
     }
 
     public function testTheBodyNamesTheFramework(): void
