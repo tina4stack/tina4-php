@@ -700,18 +700,13 @@ class Api
             [$status, $responseHeaders, $location] = $this->parseResponseHeaders($rawHeaders);
 
             $isRedirect = $status !== null && $status >= 300 && $status < 400 && $location !== null;
-            if ($isRedirect && $hop < self::MAX_REDIRECTS) {
+            $newUrl = $isRedirect && $hop < self::MAX_REDIRECTS ? $this->resolveLocation($currentUrl, $location) : null;
+            if ($newUrl !== null && $this->mayFollowRedirect($currentUrl, $newUrl, $status, $currentContent)) {
                 fclose($handle);
-                $newUrl = $this->resolveLocation($currentUrl, $location);
                 if (!$this->sameOrigin($currentUrl, $newUrl)) {
                     $headers = $this->keepCrossOriginHeaders($headers);
                 }
-                // 303, and 301/302 on a POST, downgrade to a bodyless GET (per HTTP
-                // semantics / urllib); 307/308 preserve method and body.
-                if ($status === 303 || (($status === 301 || $status === 302) && $currentMethod === 'POST')) {
-                    $currentMethod = 'GET';
-                    $currentContent = null;
-                }
+                [$currentMethod, $currentContent, $headers] = $this->redirectedRequest($status, $currentMethod, $currentContent, $headers);
                 $currentUrl = $newUrl;
                 continue;
             }
@@ -724,6 +719,46 @@ class Api
                 'error' => null,
             ];
         }
+    }
+
+    /**
+     * Whether a redirect hop may be followed. When it may not, the caller gets
+     * the 3xx response itself and decides what to do with it.
+     *
+     *  - Never from https to plain http: the rest of the exchange (and anything
+     *    resent on it) would cross the network in clear text.
+     *  - Never a 307/308 that carries a body to a different origin: those codes
+     *    preserve method and body, and the body was written for the origin the
+     *    caller addressed, not for whatever host the Location names.
+     *
+     * The per-hop SSRF guard and the cross-origin header allowlist still apply
+     * to every hop that is followed.
+     */
+    private function mayFollowRedirect(string $fromUrl, string $toUrl, int $status, ?string $content): bool
+    {
+        if (self::isHttpsUrl($fromUrl) && !self::isHttpsUrl($toUrl)) {
+            return false;
+        }
+        $carriesBody = $content !== null && $content !== '';
+        return !($carriesBody && ($status === 307 || $status === 308) && !$this->sameOrigin($fromUrl, $toUrl));
+    }
+
+    /**
+     * The method, body and headers for the next hop of a followed redirect.
+     *
+     * 301, 302 and 303 turn any method other than GET/HEAD into a bodyless GET
+     * (matching the Ruby and Node clients, and what browsers do), and drop the
+     * headers that described the dropped body. 307/308 keep method and body.
+     *
+     * @param array<string,string> $headers
+     * @return array{0: string, 1: ?string, 2: array<string,string>}
+     */
+    private function redirectedRequest(int $status, string $method, ?string $content, array $headers): array
+    {
+        if (in_array($status, [301, 302, 303], true) && $method !== 'GET' && $method !== 'HEAD') {
+            return ['GET', null, $this->stripHeaders($headers, ['content-type', 'content-length'])];
+        }
+        return [$method, $content, $headers];
     }
 
     /**
