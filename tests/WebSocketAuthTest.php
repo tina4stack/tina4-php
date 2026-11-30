@@ -35,8 +35,18 @@ class WebSocketAuthTest extends TestCase
 {
     private string $secret = 'ws-auth-test-secret-0123456789-0';
 
+    /**
+     * The superglobals as they were before the test. A real upgrade fills
+     * them from the upgrade request (as the server does for every request),
+     * so they are put back afterwards instead of leaking into later tests.
+     *
+     * @var array<int, array<mixed>>
+     */
+    private array $savedGlobals = [];
+
     protected function setUp(): void
     {
+        $this->savedGlobals = [$_SERVER, $_GET, $_POST, $_COOKIE, $_FILES];
         Router::clear();
         putenv("TINA4_SECRET={$this->secret}");
         $_ENV['TINA4_SECRET'] = $this->secret;
@@ -47,6 +57,7 @@ class WebSocketAuthTest extends TestCase
 
     protected function tearDown(): void
     {
+        [$_SERVER, $_GET, $_POST, $_COOKIE, $_FILES] = $this->savedGlobals;
         Router::clear();
         putenv('TINA4_SECRET');
         unset($_ENV['TINA4_SECRET']);

@@ -62,8 +62,18 @@ class DevReloadWsTest extends TestCase
         }
     }
 
+    /**
+     * The superglobals as they were before the test. A real upgrade fills
+     * them from the upgrade request (as the server does for every request),
+     * so they are put back afterwards instead of leaking into later tests.
+     *
+     * @var array<int, array<mixed>>
+     */
+    private array $savedGlobals = [];
+
     protected function setUp(): void
     {
+        $this->savedGlobals = [$_SERVER, $_GET, $_POST, $_COOKIE, $_FILES];
         Router::clear();
         $this->resetServerInstance(null);
         $this->resetReloadState();
@@ -71,6 +81,7 @@ class DevReloadWsTest extends TestCase
 
     protected function tearDown(): void
     {
+        [$_SERVER, $_GET, $_POST, $_COOKIE, $_FILES] = $this->savedGlobals;
         Router::clear();
         $this->resetServerInstance(null);
     }
