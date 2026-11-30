@@ -21,6 +21,7 @@ use Tina4\Auth;
 use Tina4\Middleware;
 use Tina4\Request;
 use Tina4\Response;
+use Tina4\Session;
 
 /**
  * CSRF middleware — validates form tokens on state-changing requests.
@@ -48,7 +49,9 @@ use Tina4\Response;
  *   - Validates token with Auth::validToken using the resolved SECRET, and
  *     enforces that the token's `type` claim is `form` — a non-form JWT
  *     presented in the formToken slot is rejected.
- *   - If token payload has session_id, verifies it matches current session.
+ *   - Session binding fails closed: a token carrying session_id passes only
+ *     on that session (read via Session::getSessionId()); an unbound token
+ *     passes only when the request carries no session at all.
  *   - Returns 403 with response->error("CSRF_INVALID", ...) on failure.
  */
 class CsrfMiddleware
@@ -179,34 +182,61 @@ class CsrfMiddleware
             )];
         }
 
-        // Session binding — if token has session_id, verify it matches
-        $tokenSessionId = $payload['session_id'] ?? null;
-        if ($tokenSessionId !== null) {
-            $currentSessionId = null;
-            $session = $request->session ?? null;
-            if ($session !== null) {
-                if (is_object($session) && method_exists($session, 'get')) {
-                    $currentSessionId = $session->get('session_id')
-                        ?? (property_exists($session, 'session_id') ? $session->session_id : null);
-                } elseif (is_array($session)) {
-                    $currentSessionId = $session['session_id'] ?? null;
-                }
-            }
-            // Fall back to PHP's native session ID
-            if ($currentSessionId === null && session_status() === PHP_SESSION_ACTIVE) {
-                $currentSessionId = session_id();
-            }
-
-            if ($currentSessionId !== null && $tokenSessionId !== $currentSessionId) {
-                return [$request, $response->error(
-                    'CSRF_INVALID',
-                    'Invalid or missing form token',
-                    403
-                )];
-            }
+        // Session binding, fail closed: see sessionBindingHolds().
+        if (!self::sessionBindingHolds($payload['session_id'] ?? null, self::currentSessionId($request))) {
+            return [$request, $response->error(
+                'CSRF_INVALID',
+                'Invalid or missing form token',
+                403
+            )];
         }
 
         return [$request, $response];
+    }
+
+    /**
+     * The id of the session this request carries, or null when none resolves.
+     *
+     * Read through Session::getSessionId(), the id Frond's form_token() binds
+     * to. Never $session->get('session_id'): that is a DATA key nothing sets,
+     * so it could only ever stand in for the real id. PHP's native session is
+     * the fallback only when the request has no Tina4 session id, which is
+     * also Frond's own fallback order.
+     */
+    private static function currentSessionId(Request $request): ?string
+    {
+        $session = $request->session ?? null;
+        $sessionId = $session instanceof Session ? $session->getSessionId() : '';
+        if ($sessionId === '' && session_status() === PHP_SESSION_ACTIVE) {
+            $sessionId = (string)session_id();
+        }
+        return $sessionId !== '' ? $sessionId : null;
+    }
+
+    /**
+     * Whether a form token's session binding admits this request.
+     *
+     * A bound token (a non-empty session_id claim) passes only on the session
+     * it was rendered for: a different session, or none that resolves, is
+     * refused.
+     *
+     * An unbound token passes only when the request carries no session at all.
+     * Every dispatched request has a session before a template renders, and
+     * form_token() binds to it (keeping a fresh session alive), so the normal
+     * form flow never produces an unbound token. One comes only from a render
+     * outside any request or a hand-minted Auth::getToken(['type' => 'form']),
+     * and accepting it on a request that has a session would let one visitor's
+     * token be replayed against any other. With no session (the session layer
+     * is down and degraded, ADR-0021) form_token() itself renders unbound
+     * tokens, so forms keep working, and there is no session-borne credential
+     * to forge.
+     */
+    private static function sessionBindingHolds(mixed $tokenSessionId, ?string $currentSessionId): bool
+    {
+        if ($tokenSessionId === null || $tokenSessionId === '') {
+            return $currentSessionId === null;
+        }
+        return $currentSessionId !== null && $tokenSessionId === $currentSessionId;
     }
 
     /**

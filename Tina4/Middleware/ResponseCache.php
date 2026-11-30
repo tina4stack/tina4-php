@@ -790,6 +790,14 @@ class ResponseCache
         if ($this->headerValue($response, 'Set-Cookie') !== null) {
             return $this->sharedCacheAllowed($response);
         }
+        // The session cookie is added after this check, so a response that is
+        // about to install one carries no Set-Cookie yet: a request that came
+        // without a cookie and leaves its session holding data (a form token
+        // bound to it marks it) is that case. Parity with Python and Ruby.
+        $session = $request->session ?? null;
+        if ($session instanceof \Tina4\Session && !$session->isFresh()) {
+            return $this->sharedCacheAllowed($response);
+        }
         return true;
     }
 
