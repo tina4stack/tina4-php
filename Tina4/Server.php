@@ -66,6 +66,13 @@
  * SIGCHLD is reaped with a WNOHANG waitpid loop so a long-running dev session
  * cannot accumulate zombies (measured: 0 after the pair above).
  *
+ * SHUTDOWN follows ADR-0017 in this mode too. The parent keeps the pid of every
+ * request child; on SIGTERM/SIGINT it stops accepting, waits for those children
+ * to finish, and kills whatever is still running at the TINA4_SHUTDOWN_TIMEOUT
+ * deadline before it exits 0. A child catches SIGTERM/SIGINT and carries on, so
+ * a signal to the whole process group (a terminal's Ctrl+C) drains it instead
+ * of dropping the request mid-write.
+ *
  * TINA4_SERVE_FORK=false restores the old serial behaviour. It is an escape
  * hatch, not a mode: reach for it when a debugger, a profiler or an xdebug
  * session needs every request in one pid. Where pcntl or posix is absent
@@ -178,6 +185,18 @@ class Server
 
     /** True inside a forked request child, so it exits instead of looping. */
     private bool $inRequestChild = false;
+
+    /**
+     * @var array<int, true> Forked request children still serving, pid => true.
+     *
+     * The shutdown drain waits for these and kills what is left at the
+     * TINA4_SHUTDOWN_TIMEOUT deadline (ADR-0017). Untracked, a SIGTERM to the
+     * server alone let it exit at once while each child ran on with no bound.
+     */
+    private array $requestChildren = [];
+
+    /** Wall-clock time the current drain must end by; 0 until stop() runs. */
+    private float $shutdownDeadline = 0.0;
 
     /** True in the pool supervisor, which serves nothing. */
     private bool $isPoolParent = false;
@@ -569,9 +588,9 @@ class Server
             // of proc_open()/exec() children an APPLICATION starts, which would
             // silently break any code that reads their return code.
             if (defined('SIGCHLD')) {
-                pcntl_signal(SIGCHLD, static function () {
-                    while (pcntl_waitpid(-1, $status, WNOHANG) > 0) {
-                        // drain
+                pcntl_signal(SIGCHLD, function () {
+                    while (($pid = pcntl_waitpid(-1, $status, WNOHANG)) > 0) {
+                        unset($this->requestChildren[$pid]);
                     }
                 });
             }
@@ -599,6 +618,7 @@ class Server
         }
 
         $this->acceptLoop();
+        $this->drainRequestChildren();
         $this->cleanup();
     }
 
@@ -962,6 +982,7 @@ class Server
         } catch (\Throwable $e) {
             self::console('Graceful shutdown step failed (continuing to drain): ' . $e->getMessage() . "\n");
         }
+        $this->shutdownDeadline = microtime(true) + $this->shutdownTimeout;
 
         // Never arm a fuse we have no handler for. The SIGALRM handler is
         // installed by start(); without it the default action terminates the
@@ -1560,23 +1581,14 @@ class Server
                 // Parent: the child owns this connection now. Closing our
                 // descriptor does NOT close the connection - the child holds
                 // its own copy - it just stops us reading a socket somebody
-                // else is answering on.
+                // else is answering on. The pid is kept so a shutdown can
+                // drain this child and bound it (drainRequestChildren).
+                $this->requestChildren[$pid] = true;
                 $this->removeClient($client);
                 return;
             }
             if ($pid === 0) {
-                $this->inRequestChild = true;
-                // Children must not run the parent's signal handlers: a SIGINT
-                // to the process group would otherwise have every in-flight
-                // child try to run stop() on the parent's socket list.
-                if (function_exists('pcntl_signal') && defined('SIGTERM')) {
-                    pcntl_signal(SIGTERM, SIG_DFL);
-                    pcntl_signal(SIGINT, SIG_DFL);
-                    if (defined('SIGCHLD')) {
-                        pcntl_signal(SIGCHLD, SIG_DFL);
-                    }
-                }
-                $this->dropInheritedSockets($client);
+                $this->becomeRequestChild($client);
             }
             // $pid === -1 (fork failed, e.g. process limit): fall through and
             // serve it in the parent. A slow response beats a dropped one.
@@ -2115,6 +2127,99 @@ class Server
             return;
         }
         posix_kill(posix_getpid(), SIGKILL);
+    }
+
+    /**
+     * Turn a freshly forked process into a request child.
+     *
+     * Children must not run the parent's signal handlers: a SIGINT to the
+     * process group would otherwise have every in-flight child try to run
+     * stop() on the parent's socket list. Nor may they die of the signal,
+     * because the PARENT owns the shutdown: a terminal's Ctrl+C or a
+     * supervisor signalling the whole group reaches the children too, and the
+     * default disposition dropped the request on the spot with no drain. The
+     * signal is caught and nothing more; the parent waits for this child and
+     * kills it at the TINA4_SHUTDOWN_TIMEOUT deadline. Caught rather than
+     * SIG_IGN on purpose: an ignored signal stays ignored across exec(), so a
+     * program the handler starts would inherit it, while a caught one is
+     * reset to the default there.
+     *
+     * @param resource $client The connection this child now owns.
+     */
+    private function becomeRequestChild($client): void
+    {
+        $this->inRequestChild = true;
+        $this->requestChildren = [];
+        if (function_exists('pcntl_signal') && defined('SIGTERM')) {
+            $parentOwnsShutdown = static function (): void {
+            };
+            pcntl_signal(SIGTERM, $parentOwnsShutdown);
+            pcntl_signal(SIGINT, $parentOwnsShutdown);
+            if (defined('SIGCHLD')) {
+                pcntl_signal(SIGCHLD, SIG_DFL);
+            }
+        }
+        $this->dropInheritedSockets($client);
+    }
+
+    /**
+     * Wait for the forked request children to finish, up to the drain deadline.
+     *
+     * The fork-per-request half of ADR-0017's drain: the accept loop has
+     * stopped, but the in-flight requests run in children, so the server stays
+     * up until they have written their responses. Whatever is still running at
+     * the deadline is killed by cleanup() (killRequestChildren).
+     */
+    private function drainRequestChildren(): void
+    {
+        $deadline = $this->shutdownDeadline > 0.0
+            ? $this->shutdownDeadline
+            : microtime(true) + $this->shutdownTimeout;
+        while ($this->collectRequestChildren() && microtime(true) < $deadline) {
+            usleep(20000);
+        }
+    }
+
+    /**
+     * Forget every request child that has exited; true while any still runs.
+     *
+     * waitpid() on the exact pid, never a blind kill: it answers 0 only for a
+     * child of THIS process that is still running, so a pid the SIGCHLD
+     * handler already collected (and the kernel may since have reused) is
+     * dropped rather than signalled.
+     */
+    private function collectRequestChildren(): bool
+    {
+        foreach (array_keys($this->requestChildren) as $pid) {
+            if (pcntl_waitpid($pid, $status, WNOHANG) !== 0) {
+                unset($this->requestChildren[$pid]);
+            }
+        }
+
+        return $this->requestChildren !== [];
+    }
+
+    /**
+     * Kill the request children still running when the drain is over.
+     *
+     * Their clients lose the response, which is what the deadline means: an
+     * orchestrator would SIGKILL them a moment later anyway, with no log line.
+     */
+    private function killRequestChildren(): void
+    {
+        if (!$this->collectRequestChildren()) {
+            return;
+        }
+        Log::warning(sprintf(
+            'Graceful shutdown exceeded TINA4_SHUTDOWN_TIMEOUT=%ds — killing %d request process(es) still running',
+            $this->shutdownTimeout,
+            count($this->requestChildren)
+        ));
+        foreach (array_keys($this->requestChildren) as $pid) {
+            @posix_kill($pid, SIGKILL);
+            pcntl_waitpid($pid, $status);
+        }
+        $this->requestChildren = [];
     }
 
     /**
@@ -3208,6 +3313,10 @@ class Server
             return;
         }
         $this->cleanedUp = true;
+
+        // Request children still running past the drain go first, so none
+        // outlives the server or uses the database it is about to close.
+        $this->killRequestChildren();
 
         // Tell every live WebSocket it is going away (RFC 6455 close code 1001)
         // before its socket disappears. A half-closed socket can throw mid-send
