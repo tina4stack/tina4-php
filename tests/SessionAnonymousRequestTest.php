@@ -155,26 +155,24 @@ class SessionAnonymousRequestTest extends TestCase
     }
 
     #[DataProvider('servers')]
-    public function testAFormTokenBoundToTheNativeSessionKeepsThatSession(string $mode): void
+    public function testAFormTokenBoundToTheRequestSessionKeepsThatSession(string $mode): void
     {
-        // form_token() binds the token to session_id() when a native session is
-        // active, and CsrfMiddleware refuses a post from any other id. A page
-        // that renders a form writes nothing to $_SESSION, but its session must
-        // be kept and its cookie sent, or the form can never be posted.
+        // form_token() binds the token to the request's Tina4 session, and
+        // CsrfMiddleware refuses a post from any other session. A page that
+        // renders a form stores nothing in the session itself, but the session
+        // must be kept and its cookie sent, or the form can never be posted.
+        // Under both servers: the native session does not start once headers
+        // are sent, so it is no longer what a token is bound to.
         $server = $this->boot($mode);
         $reply = $this->rawRequest($server->port, '/form');
         $payload = json_decode(base64_decode(strtr(explode('.', trim($reply['body']))[1] ?? '', '-_', '+/')), true);
         $bound = $payload['session_id'] ?? null;
-        $cookie = $this->cookieNamed($reply['setCookies'], 'PHPSESSID');
-        if ($bound === null) {
-            // No native session under this server (none starts once headers are
-            // sent): nothing is bound, so nothing needs keeping.
-            $this->assertNull($cookie);
-            $this->assertSame(0, $this->files($this->nativeStore));
-            return;
-        }
-        $this->assertSame('PHPSESSID=' . $bound, $cookie, 'the session the token is bound to must be sent; got: ' . implode(' | ', $reply['setCookies']));
-        $this->assertSame(1, $this->files($this->nativeStore), 'and kept');
+        $this->assertNotNull($bound, 'a form rendered during a request is bound to its session');
+        $cookie = $this->cookieNamed($reply['setCookies'], 'tina4_session');
+        $this->assertSame('tina4_session=' . $bound, $cookie, 'the session the token is bound to must be sent; got: ' . implode(' | ', $reply['setCookies']));
+        $this->assertSame(1, $this->files($this->tina4Store), 'and kept');
+        $this->assertNull($this->cookieNamed($reply['setCookies'], 'PHPSESSID'), 'the native session is not touched');
+        $this->assertSame(0, $this->files($this->nativeStore));
     }
 
     #[DataProvider('servers')]

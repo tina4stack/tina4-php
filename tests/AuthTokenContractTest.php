@@ -217,9 +217,14 @@ class AuthTokenContractTest extends TestCase
         Router::post('/contract/csrf', function (Request $request, Response $response) {
             return $response(['user' => $request->user]);
         })->middleware([CsrfMiddleware::class]);
+        // The form is rendered on the user's own session, as a real page is: a
+        // form token is bound to the session that rendered it (CSRF binding).
+        Router::get('/contract/form', fn (Request $request, Response $response)
+            => $response((new Frond())->renderString('{{ form_token_value() }}')))->noAuth();
 
         $cookie = $this->sessionCookie(['token' => Auth::getToken(['user_id' => 11])]);
-        $passed = $this->call('POST', '/contract/csrf', ['formToken' => $this->formToken()], ['Cookie' => $cookie]);
+        $rendered = trim((string)$this->call('GET', '/contract/form', [], ['Cookie' => $cookie])->getBody());
+        $passed = $this->call('POST', '/contract/csrf', ['formToken' => $rendered], ['Cookie' => $cookie]);
         $this->assertSame(200, $passed->getStatusCode(), (string)$passed->getBody());
         $this->assertSame(11, $this->user($passed)['user_id'] ?? null);
         $this->assertSame(403, $this->call('POST', '/contract/csrf', ['x' => 1], ['Cookie' => $cookie])->getStatusCode());

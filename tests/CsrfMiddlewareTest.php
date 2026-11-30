@@ -63,6 +63,11 @@ class CsrfMiddlewareTest extends TestCase
         $_ENV['TINA4_SECRET'] = $this->secret;
         // CSRF enabled by default for every test (kill-switch tests flip it).
         putenv('TINA4_CSRF=true');
+        // A native session left open by another test would be a session for
+        // every request here; the binding cases below are about $request->session.
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
+        }
     }
 
     protected function tearDown(): void
@@ -207,14 +212,21 @@ class CsrfMiddlewareTest extends TestCase
         return "{$header}.{$payload}.{$sig}";
     }
 
-    /** A REAL file-backed Session started with a known id. */
-    private function startedSession(string $sessionId): Session
+    /** A REAL file-backed Session, started: it mints its own id. */
+    private function startedSession(): Session
     {
         $session = new Session('file', [
             'path' => sys_get_temp_dir() . '/tina4-csrf-test-sessions',
         ]);
-        $session->set('session_id', $sessionId);
+        $session->start();
+        $this->assertNotSame('', $session->getSessionId());
         return $session;
+    }
+
+    /** A form token bound to $session, as Frond binds one: to its real id. */
+    private function boundToken(Session $session): string
+    {
+        return $this->formToken(['session_id' => $session->getSessionId()]);
     }
 
     // ── Interface contract (rename guard) ─────────────────────────
@@ -462,11 +474,11 @@ class CsrfMiddlewareTest extends TestCase
 
     public function testTokenSessionIdMismatchIsRejected403(): void
     {
-        $token = $this->formToken(['session_id' => 'session-abc']);
+        $token = $this->boundToken($this->startedSession());
         [, $res, $passed] = $this->dispatchCsrf($this->makeRequest(
             'POST',
             body: ['formToken' => $token],
-            session: $this->startedSession('session-xyz'),
+            session: $this->startedSession(),
         ));
         $this->assertFalse($passed);
         $this->assertRejected($res);
@@ -474,26 +486,58 @@ class CsrfMiddlewareTest extends TestCase
 
     public function testTokenSessionIdMatchPasses(): void
     {
-        $token = $this->formToken(['session_id' => 'session-match-123']);
+        $session = $this->startedSession();
         [, $res] = $this->dispatchCsrf($this->makeRequest(
             'POST',
-            body: ['formToken' => $token],
-            session: $this->startedSession('session-match-123'),
+            body: ['formToken' => $this->boundToken($session)],
+            session: $session,
         ));
         $this->assertPassed($res);
     }
 
-    public function testTokenWithoutSessionIdSkipsBindingCheck(): void
+    public function testTokenWithoutSessionIdIsRejectedWhenTheRequestHasASession(): void
     {
-        // No session_id claim → binding check does not run, so a mismatched
-        // request session is irrelevant and the request passes.
-        $token = $this->formToken();
-        [, $res] = $this->dispatchCsrf($this->makeRequest(
+        // The normal form flow always binds (form_token() binds to the request
+        // session), so an unbound token on a request that carries a session is
+        // one rendered outside any request or minted by hand: refused.
+        [, $res, $passed] = $this->dispatchCsrf($this->makeRequest(
             'POST',
-            body: ['formToken' => $token],
-            session: $this->startedSession('some-other-session'),
+            body: ['formToken' => $this->formToken()],
+            session: $this->startedSession(),
         ));
+        $this->assertFalse($passed);
+        $this->assertRejected($res);
+    }
+
+    public function testTokenWithoutSessionIdPassesWhenTheRequestHasNoSession(): void
+    {
+        // No session at all (the session layer is down and degraded):
+        // form_token() renders unbound tokens then, so they keep working.
+        [, $res] = $this->dispatchCsrf($this->makeRequest('POST', body: ['formToken' => $this->formToken()]));
         $this->assertPassed($res);
+    }
+
+    public function testABoundTokenIsRejectedWhenNoSessionResolves(): void
+    {
+        $token = $this->boundToken($this->startedSession());
+        [, $res, $passed] = $this->dispatchCsrf($this->makeRequest('POST', body: ['formToken' => $token]));
+        $this->assertFalse($passed);
+        $this->assertRejected($res);
+    }
+
+    public function testASessionIdDataKeyIsNotTheSessionId(): void
+    {
+        // The id is read through Session::getSessionId(). A 'session_id' DATA
+        // key (which nothing in the framework sets) must not stand in for it.
+        $session = $this->startedSession();
+        $session->set('session_id', 'chosen-by-the-app');
+        [, $res, $passed] = $this->dispatchCsrf($this->makeRequest(
+            'POST',
+            body: ['formToken' => $this->formToken(['session_id' => 'chosen-by-the-app'])],
+            session: $session,
+        ));
+        $this->assertFalse($passed);
+        $this->assertRejected($res);
     }
 
     // ── Token rotation / refresh ───────────────────────────────────
@@ -511,7 +555,8 @@ class CsrfMiddlewareTest extends TestCase
 
     public function testRefreshedTokenPreservesSessionBinding(): void
     {
-        $original = $this->formToken(['session_id' => 'sess-1']);
+        $session = $this->startedSession();
+        $original = $this->boundToken($session);
         $rotated = Auth::refreshToken($original);
         $this->assertNotNull($rotated);
 
@@ -519,7 +564,7 @@ class CsrfMiddlewareTest extends TestCase
         [, $okRes] = $this->dispatchCsrf($this->makeRequest(
             'POST',
             body: ['formToken' => $rotated],
-            session: $this->startedSession('sess-1'),
+            session: $session,
         ));
         $this->assertPassed($okRes);
 
@@ -527,7 +572,7 @@ class CsrfMiddlewareTest extends TestCase
         [, $badRes, $passed] = $this->dispatchCsrf($this->makeRequest(
             'POST',
             body: ['formToken' => $rotated],
-            session: $this->startedSession('sess-2'),
+            session: $this->startedSession(),
         ));
         $this->assertFalse($passed);
         $this->assertRejected($badRes);
@@ -686,12 +731,12 @@ class CsrfMiddlewareTest extends TestCase
     // csrf-session-binding
     public function testATokenBoundToAForeignSessionIsRejected(): void
     {
-        // A token minted for session-A cannot be replayed against session-B.
-        $token = $this->formToken(['session_id' => 'session-A']);
+        // A token minted for session A cannot be replayed against session B.
+        $token = $this->boundToken($this->startedSession());
         [, $res] = $this->dispatchCsrf($this->makeRequest(
             'POST',
             body: ['formToken' => $token],
-            session: $this->startedSession('session-B'),
+            session: $this->startedSession(),
         ));
         $this->assertRejected($res);
     }

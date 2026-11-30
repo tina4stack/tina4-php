@@ -141,6 +141,45 @@ class Frond
         self::$formTokenSessionId = $sessionId;
     }
 
+    /**
+     * The Tina4 Session of the request being dispatched. Router::dispatch
+     * publishes it for the length of the dispatch, so form_token() binds each
+     * token to the session that rendered it, the session CsrfMiddleware
+     * compares with (parity with Python, Ruby and Node).
+     */
+    private static ?Session $requestSession = null;
+
+    /**
+     * Publish the current request's session to form_token(). Returns the
+     * session it replaces, which the caller hands back when its dispatch ends,
+     * so a dispatch nested inside another restores the outer one.
+     *
+     * @internal Called by Router::dispatch.
+     */
+    public static function setRequestSession(?Session $session): ?Session
+    {
+        $previous = self::$requestSession;
+        self::$requestSession = $session;
+        return $previous;
+    }
+
+    /**
+     * The current request's session id, or '' outside a request.
+     *
+     * A session that holds nothing is sent no cookie, so the form's own POST
+     * would arrive under a newly minted id and fail its own token. Rendering a
+     * bound token therefore stores a marker, which makes the session persist.
+     */
+    private static function requestSessionId(): string
+    {
+        $session = self::$requestSession;
+        $sessionId = $session?->getSessionId() ?? '';
+        if ($sessionId !== '' && $session->isFresh()) {
+            $session->set('_tina4_csrf', true);
+        }
+        return $sessionId;
+    }
+
     // Sentinel for "raw" (no auto-escape)
     private const RAW_MARKER = "\x00FROND_RAW\x00";
 
@@ -3892,8 +3931,13 @@ class Frond
                 }
             }
 
-            // Include session_id for CSRF session binding
-            $sessionId = self::$formTokenSessionId;
+            // Include session_id for CSRF session binding: the request's own
+            // Tina4 session first (the id CsrfMiddleware compares with), then
+            // an id the app set, then PHP's native session.
+            $sessionId = self::requestSessionId();
+            if ($sessionId === '') {
+                $sessionId = self::$formTokenSessionId;
+            }
             if ($sessionId === '' && session_status() === PHP_SESSION_ACTIVE) {
                 $sessionId = session_id();
                 // The token is now bound to this native session, so the session

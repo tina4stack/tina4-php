@@ -880,7 +880,7 @@ class Router
         }
         $request->session = $session;
 
-        $result = self::withSecurityHeaders($request, self::dispatchInner($request, $response));
+        $result = self::dispatchWithFormTokenSession($request, $response, $session);
 
         self::finishNativeSession($result);
 
@@ -1693,6 +1693,23 @@ class Router
         $sid = $session->getSessionId();
         if ($sid && $sid !== $sessionCookie && !$session->isFresh()) {
             self::emitSessionCookie($sid, $sessionCookieName, $result);
+        }
+    }
+
+    /**
+     * Run the request with its session published to Frond, so form_token()
+     * binds each token to the session that rendered it (CSRF). The outer
+     * session is handed back afterwards: a dispatch nested inside another
+     * (TestClient from a handler) restores it, and a render after the request
+     * is over belongs to no session.
+     */
+    private static function dispatchWithFormTokenSession(Request $request, Response $response, ?Session $session): Response
+    {
+        $outer = Frond::setRequestSession($session);
+        try {
+            return self::withSecurityHeaders($request, self::dispatchInner($request, $response));
+        } finally {
+            Frond::setRequestSession($outer);
         }
     }
 
