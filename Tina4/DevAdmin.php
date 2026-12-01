@@ -2756,6 +2756,12 @@ class DevAdmin
      */
     private static function devAdminSafePath(string $input): ?string
     {
+        // A NUL never names a file. Refused before trim(), which strips a
+        // trailing NUL and would hand back the file it names; PHP 8.6 also
+        // throws ValueError from file_exists() on a path holding one.
+        if (str_contains($input, "\0")) {
+            return null;
+        }
         $input = trim($input);
         if ($input === '') {
             $input = '.';
