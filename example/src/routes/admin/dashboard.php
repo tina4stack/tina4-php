@@ -33,7 +33,7 @@
             "total_sales" => $totalSales,
             "low_stock_count" => count($lowStock),
         ],
-        "low_stock" => array_map(fn($p) => $p->toDict(), $lowStock),
+        "low_stock" => array_map(fn($p) => $p->toDict(), $lowStock->toArray()),
         "recent_orders" => $recentResult ? $recentResult->records : [],
     ], $request));
 })->middleware(["adminAuth"]);

@@ -33,8 +33,8 @@
     $totalPages = (int) ceil($total / $perPage);
 
     return $response(storeRender("storefront/products.twig", [
-        "products" => array_map(fn($p) => $p->toDict(), $products),
-        "categories" => array_map(fn($c) => $c->toDict(), $categories),
+        "products" => array_map(fn($p) => $p->toDict(), $products->toArray()),
+        "categories" => array_map(fn($c) => $c->toDict(), $categories->toArray()),
         "current_category" => $category,
         "page" => $page,
         "total_pages" => $totalPages,
@@ -43,7 +43,7 @@
 
 \Tina4\Router::get("/products/{slug}", function ($request, $response) {
     $products = (new Product())->where("slug = ?", [$request->params['slug']], 1);
-    if (empty($products)) {
+    if (count($products) === 0) {
         return $response(storeRender("storefront/home.twig", ["error" => "Product not found"], $request), 404);
     }
     $product = $products[0];

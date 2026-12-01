@@ -40,7 +40,7 @@ function getGraphQL(): \Tina4\GraphQL
                 "price between ? and ? and is_active = 1",
                 [$minPrice, $maxPrice], 50
             );
-            return array_map(fn($p) => $p->toDict(), $products);
+            return array_map(fn($p) => $p->toDict(), $products->toArray());
         }
     );
 
@@ -59,7 +59,7 @@ function getGraphQL(): \Tina4\GraphQL
                 "(name like ? or description like ?) and is_active = 1",
                 [$like, $like], $limit
             );
-            return array_map(fn($p) => $p->toDict(), $products);
+            return array_map(fn($p) => $p->toDict(), $products->toArray());
         }
     );
 

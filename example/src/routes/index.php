@@ -34,7 +34,7 @@ $CATEGORY_STYLES = [
         $catList[] = $d;
     }
     return $response(storeRender("storefront/home.twig", [
-        "featured_products" => array_map(fn($p) => $p->toDict(), $products),
+        "featured_products" => array_map(fn($p) => $p->toDict(), $products->toArray()),
         "categories" => $catList,
     ], $request));
 });
