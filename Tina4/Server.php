@@ -1488,10 +1488,7 @@ class Server
         $queryString = $parts[1] ?? '';
 
         // Parse query parameters
-        $queryParams = [];
-        if ($queryString !== '') {
-            parse_str($queryString, $queryParams);
-        }
+        $queryParams = $queryString !== '' ? Request::parseQueryString($queryString) : [];
 
         // Extract body
         $headerEnd = strpos($rawRequest, "\r\n\r\n");
@@ -1506,9 +1503,7 @@ class Server
                 $parsedBody = $decoded;
             }
         } elseif (str_contains($contentType, 'application/x-www-form-urlencoded') && $body !== '') {
-            $formData = [];
-            parse_str($body, $formData);
-            $parsedBody = $formData;
+            $parsedBody = Request::parseQueryString($body);
         } elseif (str_contains($contentType, 'multipart/form-data') && $body !== '') {
             // PHP's SAPI layer doesn't run under stream_socket_server,
             // so $_FILES is always empty. Parse multipart manually.
@@ -2634,10 +2629,7 @@ class Server
     {
         $rawPath = (string)($connection->headers['_path'] ?? $connection->path);
         [, $queryString] = WebSocket::splitPathQuery($rawPath);
-        $queryParams = [];
-        if ($queryString !== '') {
-            parse_str($queryString, $queryParams);
-        }
+        $queryParams = $queryString !== '' ? Request::parseQueryString($queryString) : [];
         self::populateSuperglobals(
             (string)($connection->headers['_method'] ?? 'GET'),
             $rawPath,

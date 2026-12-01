@@ -146,7 +146,7 @@ class TestClient
         $queryString = '';
         if (str_contains($path, '?')) {
             [$cleanPath, $queryString] = explode('?', $path, 2);
-            parse_str($queryString, $query);
+            $query = Request::parseQueryString($queryString);
         }
 
         // Create the Request

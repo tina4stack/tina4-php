@@ -236,8 +236,7 @@ class Request
         if ($query !== null) {
             $this->query = $query;
         } else {
-            parse_str($this->queryString, $parsed);
-            $this->query = $parsed;
+            $this->query = self::parseQueryString($this->queryString);
         }
 
         // Parse body. An explicit raw body wins: a transport that has already
@@ -278,6 +277,24 @@ class Request
 
         // IP address
         $this->ip = $ip ?? $this->resolveIp($this->remoteIp);
+    }
+
+    /**
+     * Parse a query string or an application/x-www-form-urlencoded body the
+     * way parse_str() does, the same on every supported PHP version.
+     *
+     * A raw NUL byte is parsed like its percent-encoded form %00: the value
+     * keeps the byte and the pairs after it are kept. parse_str() throws
+     * ValueError on a raw NUL from PHP 8.6, and PHP 8.2-8.5 cut the string at
+     * it. Python's parse_qsl() returns the same pairs for the same bytes.
+     *
+     * @param string $encoded The raw query string or form body
+     * @return array<string|int, mixed> The parsed fields
+     */
+    public static function parseQueryString(string $encoded): array
+    {
+        parse_str(str_replace("\0", '%00', $encoded), $parsed);
+        return $parsed;
     }
 
     /**
@@ -698,8 +715,7 @@ class Request
 
         // Form-encoded body
         if (str_contains($this->contentType, 'application/x-www-form-urlencoded')) {
-            parse_str($this->rawBody, $parsed);
-            return $parsed;
+            return self::parseQueryString($this->rawBody);
         }
 
         // Multipart form data (XHR FormData or standard form POST).
