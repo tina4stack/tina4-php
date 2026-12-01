@@ -11,6 +11,7 @@ https://tina4.com/php/36-releases
 ### Security
 
 - One request can no longer stop `tina4 serve` (GHSA-q36h-qvr9-vgj4, high). The socket server parses a request in its own process before it hands it off, and an exception raised while parsing one connection's request unwound out of the accept loop and ended the server for every client. The official `tina4stack/tina4-php` image runs this server, so rebuild images based on it. A per-connection safety net now logs the failure without the request body, answers that connection 500, closes it and keeps serving; in a forked request child it ends the child. PHP-FPM, Apache and `php -S` were not affected (#392).
+- A query string or form body with more fields than php.ini's `max_input_vars` keeps the first `max_input_vars` fields, logs PHP's "Input variables exceeded" warning through `Tina4\Log`, and the request runs, as under PHP-FPM. Raise `max_input_vars` in php.ini to accept more (#395).
 - A raw NUL byte in a query string or `application/x-www-form-urlencoded` body parses like `%00` on every PHP version, through the new `Request::parseQueryString()`, which the socket server, `Request`, `TestClient` and `WebSocket::wsToken()` all use. PHP 8.6 makes `parse_str()` throw on one, and PHP 8.2-8.5 silently dropped everything after it (#392).
 - The dev-admin file endpoints refuse a path holding a NUL byte. On PHP 8.2-8.5 a trailing NUL was trimmed and the endpoint read, served or deleted the file it named; on PHP 8.6 it answered 500 (#392).
 
