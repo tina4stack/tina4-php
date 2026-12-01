@@ -810,12 +810,49 @@ class WebSocket
     }
 
     /**
+     * Refuse a declared frame length before the payload is waited for.
+     *
+     * unpack('J') reads the 64-bit length signed, so a set most significant bit
+     * (which RFC 6455 section 5.2 forbids) comes back negative. Refused, it can
+     * no longer yield a frame of zero or negative length that leaves the buffer
+     * unchanged and the caller's decode loop spinning on it.
+     *
+     * @throws \LengthException
+     */
+    private static function assertFrameLength(int $payloadLen, ?int $maxPayload): void
+    {
+        if ($payloadLen < 0) {
+            throw new \LengthException('WebSocket frame length has its most significant bit set');
+        }
+        if ($maxPayload !== null && $payloadLen > $maxPayload) {
+            throw new \LengthException("WebSocket frame payload of {$payloadLen} bytes is past the {$maxPayload}-byte limit");
+        }
+    }
+
+    /** Default for TINA4_WS_MAX_FRAME_SIZE, the same 1 MiB as tina4-python. */
+    public const DEFAULT_MAX_FRAME_SIZE = 1048576;
+
+    /**
+     * The largest frame payload a server accepts, TINA4_WS_MAX_FRAME_SIZE bytes.
+     * A value that is not a positive whole number uses the default.
+     */
+    public static function maxFrameSize(): int
+    {
+        $raw = trim((string)($_ENV['TINA4_WS_MAX_FRAME_SIZE'] ?? getenv('TINA4_WS_MAX_FRAME_SIZE') ?: ''));
+        return ctype_digit($raw) && (int)$raw > 0 ? (int)$raw : self::DEFAULT_MAX_FRAME_SIZE;
+    }
+
+    /**
      * Decode a WebSocket frame. Handles masking from client frames.
      *
-     * @param string $data Raw frame data
+     * @param string   $data       Raw frame data
+     * @param int|null $maxPayload Refuse a declared payload past this many bytes,
+     *                             before waiting for it to arrive (null: no limit)
      * @return array|null [fin, opcode, payload] or null on insufficient data
+     * @throws \LengthException when the declared length has its most significant
+     *         bit set (RFC 6455 section 5.2) or is past $maxPayload
      */
-    public static function decodeFrame(string $data): ?array
+    public static function decodeFrame(string $data, ?int $maxPayload = null): ?array
     {
         $len = strlen($data);
         if ($len < 2) {
@@ -845,6 +882,8 @@ class WebSocket
             $payloadLen = unpack('J', substr($data, 2, 8))[1];
             $offset = 10;
         }
+
+        self::assertFrameLength($payloadLen, $maxPayload);
 
         $maskKey = null;
         if ($masked) {
@@ -985,7 +1024,7 @@ class WebSocket
         $client['lastActivity'] = microtime(true); // mark activity for the idle reaper
 
         while (true) {
-            $frame = self::decodeFrame($client['buffer']);
+            $frame = $this->nextClientFrame($clientId, $client['buffer']);
             if ($frame === null) {
                 break;
             }
@@ -1033,6 +1072,21 @@ class WebSocket
                     $this->disconnectClient($clientId);
                     return;
             }
+        }
+    }
+
+    /**
+     * The next complete frame in a client's buffer, or null when there is none
+     * yet - or when the declared length was refused, which closes the client.
+     */
+    private function nextClientFrame(string $clientId, string $buffer): ?array
+    {
+        try {
+            return self::decodeFrame($buffer, self::maxFrameSize());
+        } catch (\LengthException $e) {
+            Log::warning('WebSocket connection closed: ' . $e->getMessage());
+            $this->disconnectClient($clientId);
+            return null;
         }
     }
 
