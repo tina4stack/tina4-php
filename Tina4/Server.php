@@ -187,6 +187,13 @@ class Server
     private bool $inRequestChild = false;
 
     /**
+     * @var array<int, true> Connections that have had response bytes written
+     *      for the request in hand, so the safety net never writes a 500 into
+     *      the middle of a response (see failConnection()).
+     */
+    private array $responseStarted = [];
+
+    /**
      * @var array<int, true> Forked request children still serving, pid => true.
      *
      * The shutdown drain waits for these and kills what is left at the
@@ -907,8 +914,13 @@ class Server
                             $this->httpActivity[$resourceId] = microtime(true);
                         }
                     } elseif ($this->isWebSocketClient($socket)) {
-                        // WebSocket data
-                        $this->handleWebSocketFrame($socket);
+                        // WebSocket data. A message handler's own throw is caught
+                        // in dispatchWebSocketMessage(); this nets the rest.
+                        try {
+                            $this->handleWebSocketFrame($socket);
+                        } catch (\Throwable $e) {
+                            $this->failConnection($socket, $e, false);
+                        }
                     } elseif (isset($this->draining[(int)$socket])) {
                         // Already answered with a transport rejection; discard
                         // whatever the client is still sending.
@@ -1237,7 +1249,52 @@ class Server
         [, $rawRequest, $consumed] = $frame;
         $this->buffers[$resourceId] = substr($this->buffers[$resourceId], $consumed);
 
-        $this->handleHttp($client, $rawRequest);
+        unset($this->responseStarted[$resourceId]);
+        try {
+            $this->handleHttp($client, $rawRequest);
+        } catch (\Throwable $e) {
+            $this->failConnection($client, $e, true);
+        }
+    }
+
+    /**
+     * The per-connection safety net: one connection's failure ends that
+     * connection, never the server.
+     *
+     * handleHttp() parses a request in this process before it forks, and a
+     * WebSocket frame is always handled here, so a throw from either used to
+     * unwind into acceptLoop() and end the process for every client. The
+     * framework already turns a throwing route handler into a 500; this
+     * catches what fails around it. Logged without the request body or the
+     * trace (its arguments can hold request data). An HTTP connection gets a
+     * 500 unless response bytes already went out, then it is closed. In a
+     * forked request child, endRequestChild() ends the child here, so it never
+     * returns to the accept loop.
+     *
+     * @param resource $client
+     */
+    private function failConnection($client, \Throwable $e, bool $http): void
+    {
+        try {
+            Log::error(sprintf(
+                'Connection closed after an unhandled %s: %s (%s:%d)',
+                $e::class,
+                $e->getMessage(),
+                $e->getFile(),
+                $e->getLine()
+            ));
+        } catch (\Throwable) {
+            self::console('Connection closed after an unhandled ' . $e::class . "\n");
+        }
+        if ($http && is_resource($client) && !isset($this->responseStarted[(int)$client])) {
+            try {
+                $this->writeFully($client, $this->transportRejection(500, 'Internal Server Error'));
+            } catch (\Throwable) {
+                // The net must never throw: closing the connection is enough.
+            }
+        }
+        $this->removeClient($client);
+        $this->endRequestChild();
     }
 
     /**
@@ -2377,6 +2434,7 @@ class Server
      */
     private function writeFully($client, string $data): int
     {
+        $this->responseStarted[(int)$client] = true;
         $total = strlen($data);
         $written = 0;
         $chunkSize = 524288; // 512KB
@@ -3002,6 +3060,7 @@ class Server
         unset($this->peerNames[$resourceId]);
         unset($this->httpActivity[$resourceId]);
         unset($this->draining[$resourceId]);
+        unset($this->responseStarted[$resourceId]);
         // Idempotent: in PHP 8 fclose() on an already-closed resource throws a
         // TypeError that @ does not suppress.
         if (is_resource($socket)) {
