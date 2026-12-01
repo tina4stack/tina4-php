@@ -850,3 +850,166 @@ jobs:
 
       - name: Run the Swoole transport tests
         run: vendor/bin/phpunit --colors=never tests/AppInvokeSwooleTest.php
+
+  # PHP version compatibility: the floor (8.2), 8.5 and 8.6, with a PHP
+  # deprecation on ANY of them failing the build. Every other job here pins 8.2,
+  # so nothing else would notice a release that deprecates or breaks something
+  # the framework relies on (PHP 8.6 made parse_str() throw on a NUL byte, which
+  # ended `tina4 serve`).
+  #
+  # Official php images, not setup-php: the pinned setup-php (and its latest
+  # release, 2.40.0) still treats 8.6 as a nightly and would install an 8.6 dev
+  # build. The container is the released interpreter. From 8.6 the official
+  # php:8.6-cli tag is a thread-safe (ZTS) build and the non-thread-safe build
+  # most deployments run moved to php:8.6-nts, so 8.6 runs as both.
+  #
+  # Service-free apart from PostgreSQL and MySQL, which SessionDatabaseEnginesTest
+  # requires on every build. Two tests are excluded here and run in `test`:
+  #   - PortTakeoverContractTest: inside a container the framework skips port
+  #     takeover by design (PortTakeover::SKIPPED_CONTAINER), so the takeover
+  #     assertions cannot hold in this job.
+  #   - DatabaseDriversTest::testFirebirdThrowsWithoutExtension: needs
+  #     ext-interbase, which only the `test` job builds.
+  #
+  # Deprecations are caught on both channels: PHPUnit's own count
+  # (--fail-on-deprecation), and raw "Deprecated:" lines, which PHPUnit never
+  # sees when the framework's error handler or a subprocess reports them.
+  php-compat:
+    name: php-compat (PHP ${{ matrix.php }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - php: '8.2'
+            image: php:8.2-cli
+          - php: '8.5'
+            image: php:8.5-cli
+          - php: '8.6'
+            image: php:8.6-nts
+          - php: '8.6 ZTS'
+            image: php:8.6-zts
+    container: ${{ matrix.image }}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: tina4
+          POSTGRES_PASSWORD: tina4
+          POSTGRES_DB: tina4_php
+        options: >-
+          --health-cmd "pg_isready -U tina4 -d tina4_php"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_DATABASE: tina4_test
+          MYSQL_USER: tina4
+          MYSQL_PASSWORD: tina4
+          MYSQL_ROOT_PASSWORD: tina4
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -ptina4"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      TINA4_NO_BROWSER: 'true'
+      TINA4_TEST_PG_URL: postgres://tina4:tina4@postgres:5432/tina4_php
+      TINA4_TEST_PG_HOST: postgres
+      TINA4_TEST_PG_PORT: '5432'
+      TINA4_TEST_PG_USERNAME: tina4
+      TINA4_TEST_PG_PASSWORD: tina4
+      TINA4_TEST_PG_DB: tina4_php
+      TINA4_TEST_MYSQL_HOST: mysql
+      TINA4_TEST_MYSQL_PORT: '3306'
+      TINA4_TEST_MYSQL_USERNAME: tina4
+      TINA4_TEST_MYSQL_PASSWORD: tina4
+      TINA4_TEST_MYSQL_DB: tina4_test
+      TINA4_TEST_MYSQL_URL: mysql://tina4:tina4@mysql:3306/tina4_test
+    steps:
+      # The same extension set on every version. The 8.6 images no longer
+      # bundle mbstring (8.2 and 8.5 do), and PHPUnit requires it. mongodb is
+      # built from a checksum-pinned PECL tarball because the 8.6 images ship
+      # no pecl command. No redis extension: phpredis 6.3.0, the latest stable,
+      # does not compile against PHP 8.6, and the Redis tests need a Redis
+      # server this job does not run.
+      - name: Install PHP extensions
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends git unzip curl procps \
+            libicu-dev libzip-dev libpng-dev libjpeg-dev libfreetype6-dev libpq-dev libonig-dev libssl-dev >/dev/null
+          php -m | grep -qx mbstring || docker-php-ext-install -j"$(nproc)" mbstring >/dev/null
+          docker-php-ext-configure gd --with-jpeg --with-freetype >/dev/null
+          docker-php-ext-install -j"$(nproc)" sockets pcntl intl gd zip bcmath mysqli pdo_mysql pdo_pgsql pgsql >/dev/null
+          build_pecl() {
+            local name="$1" sum="$2" dir
+            dir="$(mktemp -d)"
+            curl -fsSLo "$dir/ext.tgz" "https://pecl.php.net/get/$name"
+            echo "$sum  $dir/ext.tgz" | sha256sum -c -
+            tar xzf "$dir/ext.tgz" -C "$dir" --strip-components=1
+            (cd "$dir" && phpize >/dev/null && ./configure >/dev/null && make -j"$(nproc)" >/dev/null && make install >/dev/null)
+            docker-php-ext-enable "${name%%-*}"
+            rm -rf "$dir"
+          }
+          build_pecl mongodb-2.5.9 9ecf4f6005e1adbb0e5c59c55ff2e9c8347983060aac472043ee3b8570e816f3
+          printf 'memory_limit=-1\nerror_reporting=E_ALL\ndisplay_errors=On\n' > "$PHP_INI_DIR/conf.d/zz-ci.ini"
+          php -v
+          php -m
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Composer 2.11.3 and the native Tina4 CLI 3.8.98
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSLo /usr/local/bin/composer https://getcomposer.org/download/2.11.3/composer.phar
+          echo "04f8b003da4e3a2459056591fbfebd02b4dc3e5adeb158616b90cf55a65113ec  /usr/local/bin/composer" | sha256sum -c -
+          chmod 0755 /usr/local/bin/composer
+          cli_dir="$(mktemp -d)"
+          curl -fsSLo "$cli_dir/tina4-linux-amd64" https://github.com/tina4stack/tina4/releases/download/v3.8.98/tina4-linux-amd64
+          curl -fsSLo "$cli_dir/SHA256SUMS" https://github.com/tina4stack/tina4/releases/download/v3.8.98/SHA256SUMS
+          (cd "$cli_dir" && grep ' tina4-linux-amd64$' SHA256SUMS | sha256sum -c -)
+          install -m 0755 "$cli_dir/tina4-linux-amd64" /usr/local/bin/tina4
+          rm -rf "$cli_dir"
+          tina4 --version
+
+      # As in `test`: the two-database routing test needs tina4_rb and the
+      # UUID-PK tests connect to tina4. No psql in this image, so PHP does it.
+      - name: Create extra PostgreSQL databases
+        run: |
+          php -r '
+            $pdo = new PDO("pgsql:host=postgres;port=5432;dbname=tina4_php", "tina4", "tina4", [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+            foreach (["tina4_rb", "tina4"] as $db) {
+                $exists = $pdo->query("SELECT 1 FROM pg_database WHERE datname = " . $pdo->quote($db))->fetchColumn();
+                if (!$exists) { $pdo->exec("CREATE DATABASE \"$db\""); }
+                echo "$db ready\n";
+            }'
+
+      # No --ignore-platform-reqs: the locked dev tools must install as-is on
+      # every version in the matrix.
+      - name: Install dependencies
+        run: composer install --prefer-dist --no-progress --no-interaction
+
+      - name: Run the suite (a deprecation fails the build)
+        shell: bash
+        run: |
+          # Not -e: the deprecation scan below must run when PHPUnit fails too.
+          set +e -uo pipefail
+          # The checkout belongs to the runner user, the container runs as root;
+          # NoSymlinksGuardTest runs git against the workspace.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          vendor/bin/phpunit --colors=never \
+            --display-deprecations --display-notices --display-warnings --fail-on-deprecation \
+            --exclude-filter 'PortTakeoverContractTest::|DatabaseDriversTest::testFirebirdThrowsWithoutExtension' \
+            2>&1 | tee "$RUNNER_TEMP/phpunit.log"
+          status=${PIPESTATUS[0]}
+          if grep -aE '(^|PHP )Deprecated: ' "$RUNNER_TEMP/phpunit.log" | sort | uniq -c | sort -rn > "$RUNNER_TEMP/deprecated.txt"; then
+            echo "::error::PHP ${{ matrix.php }} raised deprecations PHPUnit did not count:"
+            cat "$RUNNER_TEMP/deprecated.txt"
+            status=1
+          fi
+          exit "$status"
