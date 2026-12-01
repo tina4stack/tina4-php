@@ -12,7 +12,7 @@
 \Tina4\Router::get("/admin/categories", function ($request, $response) {
     $categories = (new Category())->all(100, 0);
     return $response(storeRender("admin/categories.twig", [
-        "categories" => array_map(fn($c) => $c->toDict(), $categories),
+        "categories" => array_map(fn($c) => $c->toDict(), $categories->toArray()),
     ], $request));
 })->middleware(["adminAuth"]);
 

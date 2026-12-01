@@ -12,7 +12,7 @@
 \Tina4\Router::get("/api/orders", function ($request, $response) {
     $customerId = $request->session->get("customer_id");
     $orders = (new Order())->where("customer_id = ?", [$customerId]);
-    return $response(array_map(fn($o) => $o->toDict(), $orders));
+    return $response(array_map(fn($o) => $o->toDict(), $orders->toArray()));
 })->secure();
 
 \Tina4\Router::get("/api/orders/{id}", function ($request, $response) {
@@ -20,7 +20,7 @@
     $orderId = (int) $request->params['id'];
 
     $orders = (new Order())->where("id = ? and customer_id = ?", [$orderId, $customerId]);
-    if (empty($orders)) {
+    if (count($orders) === 0) {
         return $response(["error" => "Order not found"], 404);
     }
 

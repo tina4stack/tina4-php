@@ -128,6 +128,31 @@ jobs:
             exit 1
           fi
 
+      # /health proves the server; it says nothing about the app on top of it.
+      # This image ships the demo app (example/) so it runs out of the box, and
+      # that app answered 500 on "/" for months while /health stayed green: its
+      # services and middleware were only ever loaded by the example's OWN
+      # composer autoloader, which the image does not carry, and its routes
+      # passed a ModelCollection to array_map(). So the demo's pages must answer
+      # 200 too (an unauthenticated /admin redirects to /login), and a route
+      # error anywhere in the log fails the gate.
+      - name: Require the bundled demo app to serve its pages
+        run: |
+          fail=0
+          for path in / /products /cart /contact /login /api/categories /api/products /api/cart/count /api/forex/rates; do
+            code=$(curl -sS -m 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:8080${path}")
+            echo "${path} -> ${code}"
+            [ "$code" = "200" ] || { echo "::error::${path} answered ${code}, not 200"; fail=1; }
+          done
+          code=$(curl -sS -m 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:8080/admin")
+          echo "/admin -> ${code}"
+          [ "$code" = "302" ] || { echo "::error::/admin answered ${code}, not a 302 to /login"; fail=1; }
+          if docker logs gate 2>&1 | grep -E 'Route error|Middleware not found'; then
+            echo "::error::the demo app logged route errors"
+            fail=1
+          fi
+          exit "$fail"
+
       # THE TAG MUST NOT LIE ABOUT THE VERSION.
       #
       # The image tags mirror the framework release (tina4-php:3.13.92), so a tag is

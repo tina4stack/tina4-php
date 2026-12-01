@@ -39,6 +39,20 @@ ORM::bindDatabase($db);
 $migration = new \Tina4\Migration($db, './migrations');
 $migration->migrate();
 
+// ── Services ───────────────────────────────────────────────────
+// Required explicitly: composer.json lists them under autoload "files", but the
+// base image runs this app on the FRAMEWORK's vendor tree (see the **/vendor
+// note in .dockerignore), whose autoloader has never heard of them. Without
+// these lines every page that shows the cart badge died with
+// "Call to undefined function cartCount()", and /admin was refused because its
+// middleware class was never loaded.
+require_once __DIR__ . '/src/app/constants.php';
+require_once __DIR__ . '/src/app/services/cart_service.php';
+require_once __DIR__ . '/src/app/services/forex_service.php';
+require_once __DIR__ . '/src/app/services/order_service.php';
+require_once __DIR__ . '/src/middleware/AdminAuth.php';
+require_once __DIR__ . '/src/middleware/RequestLogger.php';
+
 // ── Register Event Handlers ────────────────────────────────────
 require_once __DIR__ . '/src/app/services/notification_service.php';
 

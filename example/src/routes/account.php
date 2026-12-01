@@ -14,7 +14,7 @@
     $orders = (new Order())->where("customer_id = ?", [$customerId]);
     return $response(storeRender("storefront/account.twig", [
         "customer_name" => $request->session->get("customer_name"),
-        "orders" => array_map(fn($o) => $o->toDict(), $orders),
+        "orders" => array_map(fn($o) => $o->toDict(), $orders->toArray()),
     ], $request));
 })->secure();
 
@@ -23,7 +23,7 @@
     $customerId = $request->session->get("customer_id");
 
     $orders = (new Order())->where("id = ? and customer_id = ?", [$id, $customerId]);
-    if (empty($orders)) {
+    if (count($orders) === 0) {
         return $response(storeRender("storefront/account.twig", ["error" => "Order not found"], $request), 404);
     }
 

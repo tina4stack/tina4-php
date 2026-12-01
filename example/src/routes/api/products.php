@@ -30,7 +30,7 @@
     }
 
     return $response([
-        "products" => array_map(fn($p) => $p->toDict(), $products),
+        "products" => array_map(fn($p) => $p->toDict(), $products->toArray()),
         "page" => $page,
         "total_pages" => (int) ceil($total / $perPage),
     ]);

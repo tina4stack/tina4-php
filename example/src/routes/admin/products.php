@@ -13,8 +13,8 @@
     $products = (new Product())->all(500, 0);
     $categories = (new Category())->all(100, 0);
     return $response(storeRender("admin/products.twig", [
-        "products" => array_map(fn($p) => $p->toDict(), $products),
-        "categories" => array_map(fn($c) => $c->toDict(), $categories),
+        "products" => array_map(fn($p) => $p->toDict(), $products->toArray()),
+        "categories" => array_map(fn($c) => $c->toDict(), $categories->toArray()),
     ], $request));
 })->middleware(["adminAuth"]);
 
@@ -47,7 +47,7 @@
     $categories = (new Category())->all(100, 0);
     return $response(storeRender("admin/product_edit.twig", [
         "product" => $product->toDict(),
-        "categories" => array_map(fn($c) => $c->toDict(), $categories),
+        "categories" => array_map(fn($c) => $c->toDict(), $categories->toArray()),
     ], $request));
 })->middleware(["adminAuth"]);
 
