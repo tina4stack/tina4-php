@@ -371,7 +371,9 @@ class RabbitMQBackend implements QueueBackend
 
         // Read frame-end byte (0xCE)
         $frameEnd = fread($this->socket, 1);
-        if (ord($frameEnd) !== 0xCE) {
+        // Compared as a byte: at EOF fread() returns '', and ord('') is
+        // deprecated from PHP 8.5.
+        if ($frameEnd !== "\xCE") {
             throw new \RuntimeException('Invalid AMQP frame end marker');
         }
 

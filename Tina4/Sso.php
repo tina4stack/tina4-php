@@ -124,7 +124,8 @@ class Sso
             'content' => $content, 'timeout' => 10, 'ignore_errors' => true,
         ]]);
         $raw = @file_get_contents($url, false, $context);
-        $status = $http_response_header[0] ?? '';
+        // PHP 8.4+ API; the predefined local is deprecated from 8.5 (read only on 8.2/8.3).
+        $status = (function_exists('http_get_last_response_headers') ? (http_get_last_response_headers() ?? []) : ($http_response_header ?? []))[0] ?? '';
         if ($raw === false || !preg_match('/\s2\d\d\s/', $status)) {
             throw new SsoError('OIDC provider request failed');
         }

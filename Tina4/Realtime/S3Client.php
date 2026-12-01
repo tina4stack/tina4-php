@@ -273,9 +273,9 @@ class S3Client
             'follow_location' => 0,
         ]]);
         $url = "{$this->scheme}://{$this->host}{$canonicalUri}";
-        $http_response_header = [];
         $response = @file_get_contents($url, false, $context);
-        $headers = $http_response_header ?? [];
+        // PHP 8.4+ API; the predefined local is deprecated from 8.5 (read only on 8.2/8.3).
+        $headers = (function_exists('http_get_last_response_headers') ? (http_get_last_response_headers() ?? []) : ($http_response_header ?? []));
         $status = $this->statusFromHeaders($headers);
         // No status line AND no body => the connection failed (refused, reset,
         // timed out): nothing was answered. Report it as status 0 so the retry

@@ -160,7 +160,8 @@ class AITools
                 if ($data !== false) {
                     return $data;
                 }
-                $code = self::statusCodeFromResponseHeaders($http_response_header ?? []);
+                // PHP 8.4+ API; the predefined local is deprecated from 8.5 (read only on 8.2/8.3).
+                $code = self::statusCodeFromResponseHeaders((function_exists('http_get_last_response_headers') ? (http_get_last_response_headers() ?? []) : ($http_response_header ?? [])));
                 $transportFailed = ($code === null);
             }
 

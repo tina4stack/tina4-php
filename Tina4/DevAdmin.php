@@ -190,7 +190,8 @@ class DevAdmin
         $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $ct = (string) (curl_getinfo($ch, CURLINFO_CONTENT_TYPE) ?: '');
         $err = $ok === false ? (curl_error($ch) ?: 'curl failed') : '';
-        curl_close($ch);
+        // No curl_close(): a no-op since PHP 8.0 and deprecated in 8.5. The
+        // CurlHandle is freed when $ch goes out of scope.
 
         // Buffered fallback: cURL has already consumed the full upstream
         // response by the time we get here, so we yield it as one chunk.
