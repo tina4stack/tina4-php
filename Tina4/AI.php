@@ -724,7 +724,14 @@ final class AI
                 if ($line === '') {
                     continue;
                 }
-                $size = hexdec(explode(';', $line, 2)[0]);
+                // 1-15 hex digits, as the socket server requires of a request:
+                // hexdec() skips non-hex characters and goes float past
+                // PHP_INT_MAX (a notice from PHP 8.6).
+                $sizeField = trim(explode(';', $line, 2)[0]);
+                if (preg_match('/^[0-9A-Fa-f]{1,15}$/D', $sizeField) !== 1) {
+                    throw new AIHTTPError('AI stream has an invalid chunk size');
+                }
+                $size = (int)hexdec($sizeField);
                 if ($size === 0) {
                     return;
                 }
