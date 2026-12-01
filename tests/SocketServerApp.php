@@ -52,9 +52,11 @@ final class SocketServerApp
      * @param array<string, string> $env    extra environment for the server
      * @param string                $bind   address the server listens on; "0.0.0.0"
      *                                      lets a test reach it over a non-loopback IP
+     * @param array<string, string> $phpIni php.ini settings for the server process,
+     *                                      passed as `php -d name=value`
      * @throws \RuntimeException when the server never accepts
      */
-    public static function boot(string $routes, array $env = [], string $bind = '127.0.0.1'): self
+    public static function boot(string $routes, array $env = [], string $bind = '127.0.0.1', array $phpIni = []): self
     {
         if (self::$started === []) {
             register_shutdown_function(static fn () => self::stopAll());
@@ -83,8 +85,14 @@ PHP);
         ], $env);
 
         $log = $dir . '/server.log';
+        $command = [PHP_BINARY];
+        foreach ($phpIni as $name => $value) {
+            $command[] = '-d';
+            $command[] = "{$name}={$value}";
+        }
+        $command[] = 'index.php';
         $proc = proc_open(
-            [PHP_BINARY, 'index.php'],
+            $command,
             [1 => ['file', $log, 'w'], 2 => ['file', $log, 'a']],
             $pipes,
             $dir,

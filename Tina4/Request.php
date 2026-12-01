@@ -293,7 +293,25 @@ class Request
      */
     public static function parseQueryString(string $encoded): array
     {
-        parse_str(str_replace("\0", '%00', $encoded), $parsed);
+        // php.ini's max_input_vars governs the field count, as under PHP-FPM:
+        // parse_str() keeps the first max_input_vars fields and warns, and the
+        // request runs. The warning is logged (PHP's own message, which holds
+        // no request data) instead of reaching the application's error handler,
+        // which under `tina4 serve` turns warnings into exceptions. Anything
+        // else goes to the handler that was installed before this one.
+        $previous = null;
+        $previous = set_error_handler(static function (int $errno, string $message, string $file = '', int $line = 0) use (&$previous): bool {
+            if ($errno === E_WARNING && preg_match('/Input variables exceeded \d+\. To increase the limit change max_input_vars in php\.ini\./', $message) === 1) {
+                Log::warning(preg_replace('/^parse_str\(\): /', '', $message));
+                return true;
+            }
+            return $previous !== null && $previous($errno, $message, $file, $line) !== false;
+        });
+        try {
+            parse_str(str_replace("\0", '%00', $encoded), $parsed);
+        } finally {
+            restore_error_handler();
+        }
         return $parsed;
     }
 
