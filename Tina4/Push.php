@@ -127,8 +127,7 @@ final class Push
         ]]);
         $responseBody = @file_get_contents($endpoint, false, $context);
         $status = 0;
-        // PHP 8.4+ API; the predefined local is deprecated from 8.5 (read only on 8.2/8.3).
-        foreach ((function_exists('http_get_last_response_headers') ? (http_get_last_response_headers() ?? []) : ($http_response_header ?? [])) as $line) {
+        foreach (HttpResponseHeaders::last($http_response_header ?? null) as $line) {
             if (preg_match('/^HTTP\/\S+\s+(\d+)/', $line, $match)) {
                 $status = (int)$match[1];
                 break;
