@@ -190,7 +190,8 @@ class DevAdmin
         $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $ct = (string) (curl_getinfo($ch, CURLINFO_CONTENT_TYPE) ?: '');
         $err = $ok === false ? (curl_error($ch) ?: 'curl failed') : '';
-        curl_close($ch);
+        // No curl_close(): a no-op since PHP 8.0 and deprecated in 8.5. The
+        // CurlHandle is freed when $ch goes out of scope.
 
         // Buffered fallback: cURL has already consumed the full upstream
         // response by the time we get here, so we yield it as one chunk.
@@ -2755,6 +2756,12 @@ class DevAdmin
      */
     private static function devAdminSafePath(string $input): ?string
     {
+        // A NUL never names a file. Refused before trim(), which strips a
+        // trailing NUL and would hand back the file it names; PHP 8.6 also
+        // throws ValueError from file_exists() on a path holding one.
+        if (str_contains($input, "\0")) {
+            return null;
+        }
         $input = trim($input);
         if ($input === '') {
             $input = '.';

@@ -238,6 +238,45 @@ class DevAdminConformanceTest extends TestCase
         $this->assertStringNotContainsString(self::SECRET, $resp->getBody());
     }
 
+    /**
+     * A NUL byte never names a file, so every dev-admin path holding one is
+     * refused, the same on every PHP version. PHP 8.6 throws ValueError from
+     * file_exists()/is_dir() on such a path (a 500 here), and PHP 8.2-8.5
+     * trimmed a trailing NUL and served or deleted the file it named.
+     */
+    public function testADevAdminPathHoldingANulByteIsRefused(): void
+    {
+        $this->env('TINA4_DEBUG', 'true');
+        DevAdmin::register();
+
+        foreach (['readme.txt%00', 'read%00me.txt', '%00'] as $path) {
+            $read = $this->dispatch('GET', "/__dev/api/file?path={$path}");
+            $this->assertSame(404, $read->getStatusCode(), "file?path={$path}");
+            $this->assertStringNotContainsString('public', $read->getBody(), "file?path={$path} served the file");
+
+            $this->assertSame(404, $this->dispatch('GET', "/__dev/api/file/raw?path={$path}")->getStatusCode(), "file/raw?path={$path}");
+            $this->assertSame(403, $this->dispatch('GET', "/__dev/api/metrics/file?path={$path}")->getStatusCode(), "metrics/file?path={$path}");
+
+            $listing = $this->dispatch('GET', "/__dev/api/files?path={$path}");
+            $this->assertSame(200, $listing->getStatusCode(), "files?path={$path}");
+            $this->assertSame([], $listing->getJsonBody()['entries'] ?? null, "files?path={$path} listed a directory");
+        }
+
+        foreach (["readme.txt\0", "read\0me.txt", "new\0.txt"] as $path) {
+            $label = str_replace("\0", '<NUL>', $path);
+            $save = $this->dispatch('POST', '/__dev/api/file/save', [], '127.0.0.1', ['path' => $path, 'content' => 'overwritten']);
+            $this->assertSame(403, $save->getStatusCode(), "save {$label}");
+            $delete = $this->dispatch('POST', '/__dev/api/file/delete', [], '127.0.0.1', ['path' => $path]);
+            $this->assertSame(403, $delete->getStatusCode(), "delete {$label}");
+        }
+        $this->assertSame("public\n", file_get_contents($this->projectDir . '/readme.txt'), 'readme.txt was changed or deleted');
+        $written = array_values(preg_grep('/^(new|read)/', scandir($this->projectDir)));
+        $this->assertSame(['readme.txt'], $written, 'a save wrote a file');
+
+        // Positive control: the same endpoints still serve a clean path.
+        $this->assertSame(200, $this->dispatch('GET', '/__dev/api/file?path=readme.txt')->getStatusCode());
+    }
+
     // ── DEVADMIN-DEC-02: loopback-only mutations ─────────────────
 
     public function testANonLoopbackPeerCannotMutate(): void

@@ -275,7 +275,7 @@ class S3Client
         $url = "{$this->scheme}://{$this->host}{$canonicalUri}";
         $http_response_header = [];
         $response = @file_get_contents($url, false, $context);
-        $headers = $http_response_header ?? [];
+        $headers = \Tina4\HttpResponseHeaders::last($http_response_header ?? null);
         $status = $this->statusFromHeaders($headers);
         // No status line AND no body => the connection failed (refused, reset,
         // timed out): nothing was answered. Report it as status 0 so the retry

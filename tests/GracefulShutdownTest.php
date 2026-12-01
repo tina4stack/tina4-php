@@ -133,7 +133,7 @@ class GracefulShutdownTest extends TestCase
     protected function tearDown(): void
     {
         $this->reapServer();
-        foreach ([$this->stateFile, $this->logFile, $this->stateFile . '.sqlite'] as $file) {
+        foreach ([$this->stateFile, $this->logFile, $this->stateFile . '.sqlite', $this->stateFile . '.release'] as $file) {
             if ($file !== '' && file_exists($file)) {
                 @unlink($file);
             }
@@ -622,22 +622,22 @@ class GracefulShutdownTest extends TestCase
      */
     public function testForkModeSigtermToTheServerWaitsForTheInFlightRequest(): void
     {
-        $this->startForkServer();
+        $this->startForkServer(flags: ['gated']);
         $inFlight = $this->beginSlowRequest();
         $child = $this->requestProcessPid();
-        usleep((int)(self::SIGNAL_DELAY_SECONDS * 1_000_000));
 
         $started = microtime(true);
         $this->signalServer(SIGTERM);
+        $this->releaseSlowRequest();
         $status = $this->awaitExit();
         $elapsed = microtime(true) - $started;
         $response = $this->readResponse($inFlight);
 
         $this->assertGreaterThan(
-            self::SLOW_SECONDS - self::SIGNAL_DELAY_SECONDS - 0.3,
+            self::SLOW_SECONDS - 0.1,
             $elapsed,
             "the server must drain the in-flight request process before it exits; it exited after {$elapsed}s "
-            . 'while the request still had about ' . (self::SLOW_SECONDS - self::SIGNAL_DELAY_SECONDS) . 's to run'
+            . 'while the request still had ' . self::SLOW_SECONDS . 's to run'
         );
         $this->assertStringContainsString('slow-finished', $this->readState(), 'the handler must run to completion');
         $this->assertStringContainsString('slow-done', $response, 'the in-flight request must get its whole response');
@@ -852,12 +852,12 @@ class GracefulShutdownTest extends TestCase
      */
     private function assertInFlightRequestSurvives(?int $signal = null): void
     {
-        $this->startServer();
+        $this->startServer(flags: ['gated']);
         $inFlight = $this->beginSlowRequest();
-        usleep((int)(self::SIGNAL_DELAY_SECONDS * 1_000_000));
 
         $started = microtime(true);
         $this->deliver($signal);
+        $this->releaseSlowRequest();
         $response = $this->readResponse($inFlight);
         $elapsed = microtime(true) - $started;
 
@@ -878,10 +878,22 @@ class GracefulShutdownTest extends TestCase
             'the handler itself must run to completion — a signal must not truncate it (EINTR)'
         );
         $this->assertGreaterThan(
-            self::SLOW_SECONDS - self::SIGNAL_DELAY_SECONDS - 0.3,
+            self::SLOW_SECONDS - 0.1,
             $elapsed,
             'the response must arrive only after the handler really finished'
         );
+    }
+
+    /**
+     * Let a `gated` /slow handler run its SLOW_SECONDS. Called only after the
+     * signal has been sent, so the request is provably still in flight when
+     * the signal lands: a fixed sleep before signalling could overshoot on a
+     * loaded machine until the handler had already finished.
+     */
+    private function releaseSlowRequest(): void
+    {
+        $this->assertStringNotContainsString('slow-released', $this->readState(), 'the handler ran before the signal');
+        file_put_contents($this->stateFile . '.release', '1');
     }
 
     /**

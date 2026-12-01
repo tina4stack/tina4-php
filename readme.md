@@ -504,7 +504,7 @@ SMTP_PASSWORD=secret                    # Mail password
 
 ## Zero-Dependency Philosophy
 
-Tina4 PHP is built from the ground up with no third-party runtime dependencies in core. The framework requires only PHP 8.2+ with `openssl` and `json` extensions. Database drivers are optional and installed separately. This keeps the full deployment under 8 MB and minimizes your project's carbon footprint.
+Tina4 PHP is built from the ground up with no third-party runtime dependencies in core. The framework requires only PHP 8.2+ with `openssl` and `json` extensions; CI runs the suite on PHP 8.2, 8.5 and 8.6. Database drivers are optional and installed separately. This keeps the full deployment under 8 MB and minimizes your project's carbon footprint.
 
 ---
 

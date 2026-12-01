@@ -124,7 +124,7 @@ class Sso
             'content' => $content, 'timeout' => 10, 'ignore_errors' => true,
         ]]);
         $raw = @file_get_contents($url, false, $context);
-        $status = $http_response_header[0] ?? '';
+        $status = HttpResponseHeaders::last($http_response_header ?? null)[0] ?? '';
         if ($raw === false || !preg_match('/\s2\d\d\s/', $status)) {
             throw new SsoError('OIDC provider request failed');
         }

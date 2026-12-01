@@ -160,7 +160,7 @@ class AITools
                 if ($data !== false) {
                     return $data;
                 }
-                $code = self::statusCodeFromResponseHeaders($http_response_header ?? []);
+                $code = self::statusCodeFromResponseHeaders(HttpResponseHeaders::last($http_response_header ?? null));
                 $transportFailed = ($code === null);
             }
 

@@ -127,7 +127,7 @@ final class Push
         ]]);
         $responseBody = @file_get_contents($endpoint, false, $context);
         $status = 0;
-        foreach (($http_response_header ?? []) as $line) {
+        foreach (HttpResponseHeaders::last($http_response_header ?? null) as $line) {
             if (preg_match('/^HTTP\/\S+\s+(\d+)/', $line, $match)) {
                 $status = (int)$match[1];
                 break;

@@ -113,7 +113,6 @@ class SessionTtlUnitsTest extends TestCase
     private function storedKey(string $sessionId): string
     {
         $method = new \ReflectionMethod(MemcachedSessionHandler::class, 'key');
-        $method->setAccessible(true);
         return $method->invoke($this->handler, $sessionId);
     }
 

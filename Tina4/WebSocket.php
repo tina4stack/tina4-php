@@ -619,7 +619,7 @@ class WebSocket
         }
 
         if ($queryString !== '') {
-            parse_str($queryString, $query);
+            $query = Request::parseQueryString($queryString);
             $token = $query['token'] ?? null;
             if (is_string($token) && $token !== '') {
                 return $token;

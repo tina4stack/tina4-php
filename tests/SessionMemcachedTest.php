@@ -193,9 +193,7 @@ class SessionMemcachedTest extends TestCase
     {
         $rc = new ReflectionClass(\Tina4\Session::class);
         $method = $rc->getMethod('handlerLabel');
-        $method->setAccessible(true);
         $backend = $rc->getProperty('backend');
-        $backend->setAccessible(true);
 
         foreach (['memcached', 'memcache'] as $spelling) {
             $session = $rc->newInstanceWithoutConstructor();

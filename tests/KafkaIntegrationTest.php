@@ -279,11 +279,9 @@ class KafkaIntegrationTest extends TestCase
         $producer = new \Tina4\Queue\KafkaBackend(['brokers' => $url]);
         foreach (['ensureConnected' => [], 'ensureTopicMetadata' => [$this->topic]] as $name => $args) {
             $call = new \ReflectionMethod($producer, $name);
-            $call->setAccessible(true);
             $call->invoke($producer, ...$args);
         }
         $produce = new \ReflectionMethod($producer, 'sendProduce');
-        $produce->setAccessible(true);
 
         $child = pcntl_fork();
         $this->assertNotSame(-1, $child, 'fork failed');
@@ -306,7 +304,6 @@ class KafkaIntegrationTest extends TestCase
         $this->assertSame("{$this->topic}:0:3", $job['id'] ?? null);
         $this->assertLessThan(1.6, $took, sprintf('pop() took %.1fs (deadline ~1s)', $took));
         $offsets = new \ReflectionProperty($backend, 'offsets');
-        $offsets->setAccessible(true);
         $this->assertSame(4, $offsets->getValue($backend)[$this->topic]);
     }
 
@@ -324,11 +321,9 @@ class KafkaIntegrationTest extends TestCase
         $producer = new \Tina4\Queue\KafkaBackend(['brokers' => $url]);
         foreach (['ensureConnected' => [], 'ensureTopicMetadata' => [$this->topic]] as $name => $args) {
             $call = new \ReflectionMethod($producer, $name);
-            $call->setAccessible(true);
             $call->invoke($producer, ...$args);
         }
         $produce = new \ReflectionMethod($producer, 'sendProduce');
-        $produce->setAccessible(true);
         $total = 9000;
         for ($i = 0; $i < $total; $i++) {
             $produce->invoke($producer, $this->topic, 'k', '');
@@ -342,7 +337,6 @@ class KafkaIntegrationTest extends TestCase
         $took = microtime(true) - $started;
         $this->assertLessThan(1.6, $took, sprintf('pop() took %.1fs on a backlog (deadline ~1s)', $took));
         $offsets = new \ReflectionProperty($backend, 'offsets');
-        $offsets->setAccessible(true);
         $this->assertLessThan($total, $offsets->getValue($backend)[$this->topic], 'one pop() walked the whole backlog');
     }
 
@@ -424,10 +418,8 @@ class KafkaIntegrationTest extends TestCase
         $committed = function () use ($url, $group): int {
             $probe = new \Tina4\Queue\KafkaBackend(['brokers' => $url, 'group_id' => $group]);
             $connect = new \ReflectionMethod($probe, 'ensureConnected');
-            $connect->setAccessible(true);
             $connect->invoke($probe);
             $read = new \ReflectionMethod($probe, 'fetchCommittedOffset');
-            $read->setAccessible(true);
             return $read->invoke($probe, $this->topic, 0);
         };
 
