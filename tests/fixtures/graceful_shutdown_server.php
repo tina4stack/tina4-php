@@ -36,6 +36,10 @@
  *   own-group  — lead a new process group, so the test can signal the whole
  *                group (the server AND its forked request children) the way a
  *                terminal's Ctrl+C does, without signalling PHPUnit itself
+ *   gated      — /slow holds after `slow-started` until <stateFile>.release
+ *                exists, then runs its slowSeconds. The test writes the release
+ *                only AFTER it has signalled, so the request is in flight when
+ *                the signal lands however loaded the machine is
  */
 
 require_once __DIR__ . '/../../vendor/autoload.php';
@@ -103,11 +107,21 @@ Router::get('/ping', static function (Request $request, Response $response) {
     return $response('pong');
 });
 
-Router::get('/slow', static function (Request $request, Response $response) use ($stateFile, $slowSeconds) {
+$gated = in_array('gated', $flags, true);
+
+Router::get('/slow', static function (Request $request, Response $response) use ($stateFile, $slowSeconds, $gated) {
     // The pid names the process really serving the request: a forked request
     // child under fork-per-request, the server itself otherwise.
     recordState($stateFile, 'slow-started ' . round(microtime(true), 3) . ' pid '
         . (function_exists('posix_getpid') ? posix_getpid() : getmypid()));
+    if ($gated) {
+        // Wall-clock bounded like the loop below; 30s is far past any test.
+        $releaseBy = microtime(true) + 30.0;
+        while (!file_exists($stateFile . '.release') && microtime(true) < $releaseBy) {
+            usleep(20000);
+        }
+        recordState($stateFile, 'slow-released ' . round(microtime(true), 3));
+    }
     // Wall-clock bounded — a signal must not be able to cut this short and
     // make an interrupted handler look like a drained one.
     $end = microtime(true) + $slowSeconds;
