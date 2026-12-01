@@ -2608,7 +2608,13 @@ class Server
         $wsClient['lastActivity'] = microtime(true); // mark activity for the idle reaper
 
         while (true) {
-            $frame = WebSocket::decodeFrame($wsClient['buffer']);
+            try {
+                $frame = WebSocket::decodeFrame($wsClient['buffer'], WebSocket::maxFrameSize());
+            } catch (\LengthException $e) {
+                Log::warning('WebSocket connection closed: ' . $e->getMessage());
+                $this->removeWebSocketClient($connectionId);
+                return;
+            }
             if ($frame === null) {
                 break;
             }
