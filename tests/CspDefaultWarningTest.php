@@ -93,7 +93,6 @@ class CspDefaultWarningTest extends TestCase
     private function resetLedger(): void
     {
         $prop = new \ReflectionProperty(SecurityHeadersMiddleware::class, 'cspDefaultWarned');
-        $prop->setAccessible(true);
         $prop->setValue(null, false);
     }
 

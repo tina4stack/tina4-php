@@ -73,7 +73,6 @@ class DbAdapterDedupCharacterizationTest extends TestCase
     private function parse(object $adapter, string $input): array
     {
         $method = new \ReflectionMethod($adapter, 'parseConnection');
-        $method->setAccessible(true);
         return $method->invoke($adapter, $input);
     }
 
@@ -267,7 +266,6 @@ class DbAdapterDedupCharacterizationTest extends TestCase
     private function rawAdapter(string $url): DatabaseAdapter
     {
         $create = new \ReflectionMethod(Database::class, 'createAdapter');
-        $create->setAccessible(true);
         return $create->invoke(null, $url);
     }
 

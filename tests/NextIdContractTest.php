@@ -271,7 +271,6 @@ class NextIdContractTest extends TestCase
     private static function invokeSequenceNext(Database $db, string $seq): int
     {
         $method = new \ReflectionMethod($db, 'sequenceNext');
-        $method->setAccessible(true);
         return (int) $method->invoke($db, $seq, null, 'id', $db->getAdapter());
     }
 

@@ -219,7 +219,6 @@ PHP);
         // stop both hit the live loop.
         $server = new Server('127.0.0.1', 0);
         $serverProperty = new \ReflectionProperty(App::class, 'server');
-        $serverProperty->setAccessible(true);
         $serverProperty->setValue($app, $server);
         $server->onTick($callback, 0.0);
 
