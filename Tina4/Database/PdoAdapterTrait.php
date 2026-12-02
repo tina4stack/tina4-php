@@ -592,13 +592,23 @@ trait PdoAdapterTrait
         } finally {
             // Clear the transaction gate even if COMMIT raised, so the next
             // statement can reconnect after a dropped link (#245).
-            $this->inExplicitTransaction = false;
-            if ($this->transactionsNeedAutocommitToggle()) {
-                $this->pdo->setAttribute(\PDO::ATTR_AUTOCOMMIT, true);
-            }
-            if ($lost) {
-                $this->forgetLostConnection();
-            }
+            $this->endTransaction($lost);
+        }
+    }
+
+    /**
+     * The end of COMMIT or ROLLBACK, success or failure: clear the transaction
+     * gate, restore autocommit where the driver needs it, and forget a
+     * connection the server dropped under the transaction.
+     */
+    private function endTransaction(bool $lost): void
+    {
+        $this->inExplicitTransaction = false;
+        if ($this->transactionsNeedAutocommitToggle()) {
+            $this->pdo->setAttribute(\PDO::ATTR_AUTOCOMMIT, true);
+        }
+        if ($lost) {
+            $this->forgetLostConnection();
         }
     }
 
@@ -631,13 +641,7 @@ trait PdoAdapterTrait
         } finally {
             // Clear the transaction gate even when ROLLBACK failed on a dead
             // link, so the next statement reconnects and recovers (#245).
-            $this->inExplicitTransaction = false;
-            if ($this->transactionsNeedAutocommitToggle()) {
-                $this->pdo->setAttribute(\PDO::ATTR_AUTOCOMMIT, true);
-            }
-            if ($lost) {
-                $this->forgetLostConnection();
-            }
+            $this->endTransaction($lost);
         }
     }
 

@@ -106,7 +106,9 @@ class ModelDiscoveryTest extends TestCase
         PHP);
 
         // A model file that RAISES at include time must not stop the others
-        // from loading, and must not take the server down.
+        // from loading. Outside debug that now stops the boot (ADR-0109,
+        // DiscoveryFailsClosedTest); this app opts out with
+        // TINA4_STRICT_DISCOVER=false so the other models' discovery is tested.
         file_put_contents(self::$appDir . '/src/orm/Broken.php', <<<'PHP'
         <?php
 
@@ -237,6 +239,8 @@ class ModelDiscoveryTest extends TestCase
                 'TINA4_SECRET' => 'tina4-php-test-suite-secret-0123456789abcdef',
                 'TINA4_AUTO_MIGRATE' => 'false',
                 'TINA4_NO_BROWSER' => 'true',
+                // The explicit opt-out (ADR-0109): serve without Broken.php.
+                'TINA4_STRICT_DISCOVER' => 'false',
             ]
         );
         if (!is_resource($process)) {
@@ -370,9 +374,10 @@ class ModelDiscoveryTest extends TestCase
     }
 
     /**
-     * A model file that raises at include time is logged LOUD and skipped: the
-     * other models still load and the server still serves. Silent swallowing
-     * (or a dead boot) would both be wrong.
+     * With TINA4_STRICT_DISCOVER=false, a model file that raises at include
+     * time is logged LOUD and skipped: the other models still load and the
+     * server still serves. (Without the opt-out a production boot refuses to
+     * start - ADR-0109, DiscoveryFailsClosedTest.)
      */
     public function testBrokenModelFileIsLoggedAndDoesNotStopDiscovery(): void
     {

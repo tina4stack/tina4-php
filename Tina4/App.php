@@ -895,6 +895,23 @@ class App
     }
 
     /**
+     * start() for a long-running server: a file that failed to load at boot
+     * (ADR-0109) means the port is never opened - the refusal goes to stderr
+     * and the process exits 1. Under a web SAPI the same error is a 500 on
+     * every request instead, through the handler the constructor installed.
+     */
+    private function startOrRefuse(): void
+    {
+        try {
+            $this->start();
+        } catch (DiscoveryError $e) {
+            $stderr = defined('STDERR') ? \STDERR : fopen('php://stderr', 'wb');
+            fwrite($stderr, "\n  " . $e->getMessage() . "\n\n");
+            exit(1);
+        }
+    }
+
+    /**
      * Whether the BOOT discovery pass stops on the first file that fails to
      * load (ADR-0109): strict outside debug, lenient in debug, and
      * TINA4_STRICT_DISCOVER set to any value overrides that either way.
@@ -1592,19 +1609,7 @@ HTML;
             return;
         }
 
-        try {
-            $this->start();
-        } catch (DiscoveryError $e) {
-            // A long-running server never opens its port without a file that
-            // failed to load (ADR-0109). Under a web SAPI the same error is a
-            // 500 on every request instead - see handle().
-            $stderr = defined("STDERR") ? \STDERR : fopen("php://stderr", "wb");
-            fwrite($stderr, "
-  " . $e->getMessage() . "
-
-");
-            exit(1);
-        }
+        $this->startOrRefuse();
 
         // When called from the CLI serve command, skip starting another server
         if (defined('TINA4_CLI_SERVE') && TINA4_CLI_SERVE) {

@@ -148,14 +148,7 @@ class ModelDiscovery
             try {
                 require_once $file;
             } catch (\Throwable $e) {
-                Log::error("Failed to load model file {$file}: " . $e->getMessage());
-                RouteDiscovery::recordBrokenImport($file, $e);
-                if ($strict) {
-                    throw new DiscoveryError($file, $e);
-                }
-                // Mark it seen so a boot loop doesn't retry it every rescan.
-                self::$seenFiles[$file] = true;
-                self::$lastMtimes[$file] = $mtime;
+                self::failedToLoad($file, $e, $mtime, $strict);
                 continue;
             }
 
@@ -219,5 +212,23 @@ class ModelDiscovery
     {
         $mtime = @filemtime($file);
         return $mtime === false ? 0 : $mtime;
+    }
+
+    /**
+     * Log a model file that failed to load and write its marker. In a strict
+     * pass (the boot pass outside debug, ADR-0109) also stop the boot;
+     * otherwise mark it seen so a boot loop doesn't retry it every rescan.
+     *
+     * @throws DiscoveryError in a strict pass
+     */
+    private static function failedToLoad(string $file, \Throwable $e, int|float $mtime, bool $strict): void
+    {
+        Log::error("Failed to load model file {$file}: " . $e->getMessage());
+        RouteDiscovery::recordBrokenImport($file, $e);
+        if ($strict) {
+            throw new DiscoveryError($file, $e);
+        }
+        self::$seenFiles[$file] = true;
+        self::$lastMtimes[$file] = $mtime;
     }
 }
