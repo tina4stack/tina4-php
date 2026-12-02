@@ -113,6 +113,148 @@ $INPUT_TYPE_MAP = [
 
 // ── Helper functions ──
 
+// ── Transactional writes (#232) ──
+//
+// Everything the CURRENT generate run put on disk, so a generator that fails
+// part-way can undo it: a route half-scaffolded is worse than no route. Every
+// generator write goes through tina4WriteFile()/tina4Mkdirs(), which record here
+// and throw (never print "Created" after a failed write).
+$GLOBALS['TINA4_WRITTEN'] = ['files' => [], 'dirs' => []];
+
+/** Record paths this run created ('files' or 'dirs'); safe before tina4BeginWrites(). */
+function tina4Track(string $kind, string ...$paths): void
+{
+    $GLOBALS['TINA4_WRITTEN'] ??= ['files' => [], 'dirs' => []];
+    array_push($GLOBALS['TINA4_WRITTEN'][$kind], ...$paths);
+}
+
+function tina4BeginWrites(): void
+{
+    $GLOBALS['TINA4_WRITTEN'] = ['files' => [], 'dirs' => []];
+}
+
+/** Undo this run's writes: files first, then the folders it created (deepest first). */
+function tina4RollbackWrites(): void
+{
+    foreach (array_reverse($GLOBALS['TINA4_WRITTEN']['files']) as $file) {
+        @unlink($file);
+    }
+    $dirs = $GLOBALS['TINA4_WRITTEN']['dirs'];
+    usort($dirs, fn($a, $b) => strlen($b) <=> strlen($a));
+    foreach ($dirs as $dir) {
+        @rmdir($dir);
+    }
+    $GLOBALS['TINA4_WRITTEN'] = ['files' => [], 'dirs' => []];
+}
+
+/** Every missing folder from $dir up to the first that exists, deepest first. */
+function tina4MissingDirs(string $dir): array
+{
+    $missing = [];
+    $d = $dir;
+    while ($d !== '' && !file_exists($d)) {
+        $missing[] = $d;
+        $parent = dirname($d);
+        if ($parent === $d) {
+            break;
+        }
+        $d = $parent;
+    }
+    return $missing;
+}
+
+/**
+ * Refuse a target that cannot be written, BEFORE anything is written: a path
+ * that leaves the project, or one whose nearest existing ancestor is a file.
+ */
+function tina4AssertWritable(string $path, ?string $root = null): void
+{
+    $root = realpath($root ?? getcwd()) ?: ($root ?? getcwd());
+    $abs = str_starts_with($path, '/') || preg_match('#^[A-Za-z]:[\\\\/]#', $path) ? $path : $root . '/' . $path;
+    $parts = [];
+    foreach (explode('/', str_replace('\\', '/', $abs)) as $seg) {
+        if ($seg === '..') {
+            array_pop($parts);
+        } elseif ($seg !== '.') {
+            $parts[] = $seg;
+        }
+    }
+    $norm = implode('/', $parts);
+    $rootNorm = rtrim(str_replace('\\', '/', $root), '/');
+    if ($norm !== $rootNorm && !str_starts_with($norm, $rootNorm . '/')) {
+        throw new \RuntimeException("refusing to write outside the project: {$path}");
+    }
+    $anchor = dirname($norm);
+    while ($anchor !== '' && !file_exists($anchor)) {
+        $parent = dirname($anchor);
+        if ($parent === $anchor) {
+            break;
+        }
+        $anchor = $parent;
+    }
+    if (file_exists($anchor) && !is_dir($anchor)) {
+        throw new \RuntimeException("cannot create {$path}: {$anchor} is a file, not a folder");
+    }
+}
+
+function tina4Mkdirs(string $dir): void
+{
+    $missing = tina4MissingDirs($dir);
+    if ($missing === []) {
+        return;
+    }
+    if (!@mkdir($dir, 0755, true) && !is_dir($dir)) {
+        throw new \RuntimeException("cannot create folder {$dir}");
+    }
+    tina4Track('dirs', ...$missing);
+}
+
+function tina4WriteFile(string $path, string $content): void
+{
+    tina4AssertWritable($path);
+    tina4Mkdirs(dirname($path));
+    if (@file_put_contents($path, $content) === false) {
+        throw new \RuntimeException("cannot write {$path}");
+    }
+    tina4Track('files', $path);
+}
+
+/** Generators whose name may nest (`reports/sales`): the name IS a URL path. */
+const TINA4_NESTED_NAME_GENERATORS = ['route'];
+/** Generators that already turn any name into a flat slug, so a `/` is harmless. */
+const TINA4_SLUGGING_GENERATORS = ['queue', 'websocket', 'listener'];
+
+/**
+ * Why $name can't be used for `generate <what>`, or null when it can. Checked
+ * BEFORE anything is written. A model/middleware/service/... name becomes a class
+ * or function identifier, so a nested name has no valid spelling there; a route
+ * name is a URL path and nests.
+ */
+function tina4NameProblem(string $what, string $name): ?string
+{
+    if ($name === '' || in_array($what, TINA4_SLUGGING_GENERATORS, true)) {
+        return null;
+    }
+    $nested = in_array($what, TINA4_NESTED_NAME_GENERATORS, true);
+    $body = $nested ? preg_replace('#^/#', '', $name) : $name;
+    if (preg_match('#[\\\\:]#', $body)) {
+        return "'{$name}' has a backslash or colon; use '/' to nest (route only)";
+    }
+    if (!str_contains($body, '/')) {
+        return null;
+    }
+    if (!$nested) {
+        return "nested names ('{$name}') are not supported for 'generate {$what}': use a flat name. "
+            . "Only 'generate route' takes a nested name (reports/sales -> /reports/sales)";
+    }
+    foreach (explode('/', $body) as $seg) {
+        if ($seg === '' || $seg === '.' || $seg === '..') {
+            return "'{$name}' has an empty, '.' or '..' segment";
+        }
+    }
+    return null;
+}
+
 /**
  * CamelCase to snake_case (singular table name).
  * ProductCategory -> product_category
@@ -700,7 +842,7 @@ function resolveGeneration(string $what, string $name, array $flags): array
             if ($singular === $routePath) {
                 $singular = $routePath;
             }
-            $className = str_replace(' ', '', ucwords(str_replace('_', ' ', $routePath)));
+            $className = str_replace(' ', '', ucwords(str_replace(['_', '/'], ' ', $routePath)));
             // route --model co-emits a CRUD gate test named {Class}Test.php,
             // while a bare route emits {ClassPascal}Test.php via emitRouteStubTest.
             // Both live under tests/, so paths converge.
@@ -1074,12 +1216,17 @@ function captureEditHintsInDryRun(string $what, string $name, array $flags, arra
     ob_start();
     try {
         @chdir($tempDir);
+        $GLOBALS['TINA4_DRYRUN'] = ['error' => null, 'files' => []];
+        tina4BeginWrites();
         try {
             dispatchGeneratorByName($what, $name, $flags, $fieldTypeMap, $extras);
-        } catch (\Throwable) {
-            // A generator throw during capture must never sink the CLI.
-            // The envelope stays consistent; edit_hints degrades to [].
+        } catch (\Throwable $e) {
+            // Never sinks the CLI here; the caller reports it via
+            // tina4DryRunPreflight() so a preview can't promise a failing write.
+            $GLOBALS['TINA4_DRYRUN']['error'] = $e->getMessage();
         }
+        $GLOBALS['TINA4_DRYRUN']['files'] = $GLOBALS['TINA4_WRITTEN']['files'];
+        tina4BeginWrites();
     } finally {
         @chdir($prevCwd !== false ? $prevCwd : sys_get_temp_dir());
         ob_end_clean();
@@ -1094,6 +1241,26 @@ function captureEditHintsInDryRun(string $what, string $name, array $flags, arra
  * temp cwd we ran the generator into is disposable. Best-effort: a leftover
  * file/dir under sys_get_temp_dir() is not a fatal for the CLI.
  */
+function tina4DryRunPreflight(string $what): void
+{
+    $dry = $GLOBALS['TINA4_DRYRUN'] ?? ['error' => null, 'files' => []];
+    $problem = $dry['error'];
+    if ($problem === null) {
+        try {
+            foreach ($dry['files'] as $file) {
+                tina4AssertWritable($file);   // against the REAL project tree
+            }
+        } catch (\RuntimeException $e) {
+            $problem = $e->getMessage();
+        }
+    }
+    if ($problem !== null) {
+        fwrite(STDERR, "  Cannot generate {$what}: {$problem}. Nothing was written.
+");
+        exit(1);
+    }
+}
+
 function tina4ReapDir(string $dir): void
 {
     if (!is_dir($dir)) {
@@ -1255,6 +1422,7 @@ function runResolvedGenerator(
                 $fieldTypeMap,
                 $extras
             );
+            tina4DryRunPreflight($what);
         }
         // Bare form (no --json): print a human resolution block to STDERR
         // BEFORE the writes, so the operator sees the mapping even when
@@ -1270,6 +1438,7 @@ function runResolvedGenerator(
                 $fieldTypeMap,
                 $extras
             );
+            tina4DryRunPreflight($what);
             fwrite(STDERR, renderHumanResolution($what, $resolution, $dryRun));
             if ($dryRun) {
                 exit(0);
@@ -1291,7 +1460,20 @@ function runResolvedGenerator(
     $skipWrites = $wantsJson && $dryRun;
 
     if (!$skipWrites) {
-        dispatchGeneratorByName($what, $genName, $genFlags, $fieldTypeMap, $extras);
+        tina4BeginWrites();
+        try {
+            dispatchGeneratorByName($what, $genName, $genFlags, $fieldTypeMap, $extras);
+        } catch (\Throwable $e) {
+            // A generator that fails part-way leaves NOTHING behind.
+            tina4RollbackWrites();
+            while (ob_get_level() > 0) {
+                ob_end_clean();
+            }
+            fwrite(STDERR, "  Generate {$what} failed: {$e->getMessage()}
+  Nothing was written.
+");
+            exit(1);
+        }
     }
 
     // JSON envelope on STDOUT — the ONE and ONLY thing on stdout when
@@ -2842,6 +3024,13 @@ DOCKERFILE;
             exit(1);
         }
 
+        $nameProblem = tina4NameProblem($what, $genName);
+        if ($nameProblem !== null) {
+            fwrite(STDERR, "  Cannot generate {$what}: {$nameProblem}. Nothing was written.
+");
+            exit(1);
+        }
+
         // Delegate to the shared resolvable-generator flow — resolution,
         // edit_hints capture, human block, dispatch, and the --json envelope
         // emission. `migrate:create` also delegates here (with
@@ -2984,7 +3173,7 @@ function generateModel(string $name, array $flags, array $fieldTypeMap, bool $sk
 
     // Write model file
     $dir = 'src/orm';
-    @mkdir($dir, 0755, true);
+    tina4Mkdirs($dir);
     $path = "{$dir}/{$name}.php";
     if (file_exists($path)) {
         echo "  File already exists: {$path}\n";
@@ -3005,7 +3194,7 @@ class {$name} extends \\Tina4\\ORM
 
 PHP;
 
-    file_put_contents($path, $content);
+    tina4WriteFile($path, $content);
     echo "  Created {$path}\n";
 
     // Generate matching migration (unless --no-migration or caller skipped).
@@ -3055,7 +3244,7 @@ function generateRoute(string $name, array $flags, bool $emitTest = true): void
         : 'Secure-by-default: requires a Bearer token (use --public to open).';
 
     $dir = 'src/routes';
-    @mkdir($dir, 0755, true);
+    tina4Mkdirs($dir);
     $path = "{$dir}/{$routePath}.php";
     if (file_exists($path)) {
         echo "  File already exists: {$path}\n";
@@ -3280,7 +3469,7 @@ PHP;
 PHP;
     }
 
-    file_put_contents($path, $content);
+    tina4WriteFile($path, $content);
     echo "  Created {$path}\n";
 
     // Co-emit a real test. A --model route is working code -> the secure-gate
@@ -3353,7 +3542,7 @@ function generateCrud(string $name, array $flags, array $fieldTypeMap): void
 function generateCrudAdminRoute(string $model, string $table, bool $isPublic): void
 {
     $dir = 'src/routes';
-    @mkdir($dir, 0755, true);
+    tina4Mkdirs($dir);
     $path = "{$dir}/{$table}.php";
     if (file_exists($path)) {
         echo "  File already exists: {$path}\n";
@@ -3395,7 +3584,7 @@ function generateCrudAdminRoute(string $model, string $table, bool $isPublic): v
 
 PHP;
 
-    file_put_contents($path, $content);
+    tina4WriteFile($path, $content);
     echo "  Created {$path}\n";
 }
 
@@ -3411,14 +3600,17 @@ function copyCrudTemplates(): void
 {
     $sourceDir = dirname((new \ReflectionClass(\Tina4\Crud::class))->getFileName()) . '/templates/crud';
     $targetDir = 'src/templates/crud';
-    @mkdir($targetDir, 0755, true);
+    tina4Mkdirs($targetDir);
     foreach (glob($sourceDir . '/*.twig') ?: [] as $src) {
         $dest = $targetDir . '/' . basename($src);
         if (file_exists($dest)) {
             echo "  File already exists: {$dest}\n";
             continue;
         }
-        copy($src, $dest);
+        if (!@copy($src, $dest)) {
+            throw new \RuntimeException("cannot write {$dest}");
+        }
+        tina4Track('files', $dest);
         echo "  Created {$dest}\n";
     }
 }
@@ -3436,7 +3628,7 @@ function emitCrudGateTest(string $model, string $table, bool $isPublic): void
 {
     $className = str_replace(' ', '', ucwords(str_replace('_', ' ', $table)));
     $dir = 'tests';
-    @mkdir($dir, 0755, true);
+    tina4Mkdirs($dir);
     $path = "{$dir}/{$className}CrudTest.php";
     if (file_exists($path)) {
         echo "  File already exists: {$path}\n";
@@ -3542,7 +3734,7 @@ class {$className}CrudTest extends TestCase
 
 PHP;
 
-    file_put_contents($path, $content);
+    tina4WriteFile($path, $content);
     echo "  Created {$path}\n";
 }
 
@@ -3564,7 +3756,7 @@ function generateMigration(
     $now = new DateTime();
     $timestamp = $now->format('YmdHis');
     $dir = 'migrations';
-    @mkdir($dir, 0755, true);
+    tina4Mkdirs($dir);
 
     // Determine table name
     if ($tableOverride) {
@@ -3642,7 +3834,7 @@ function generateMigration(
 
 SQL;
 
-    file_put_contents($path, $content);
+    tina4WriteFile($path, $content);
     echo "  Created {$path}\n";
 
     // Also create .down.sql for the migration runner (rollback path).
@@ -3656,7 +3848,7 @@ SQL;
 
 SQL;
 
-    file_put_contents($downPath, $downContent);
+    tina4WriteFile($downPath, $downContent);
     echo "  Created {$downPath}\n";
 
     // Co-emit a real apply-UP / rollback-DOWN test — only for CREATE TABLE
@@ -3678,7 +3870,7 @@ function generateMiddleware(string $name, array $flags): void
 {
     $snake = tableNameFromClass($name);
     $dir = 'src/middleware';
-    @mkdir($dir, 0755, true);
+    tina4Mkdirs($dir);
     $path = "{$dir}/{$name}.php";
     if (file_exists($path)) {
         echo "  File already exists: {$path}\n";
@@ -3725,7 +3917,7 @@ class {$name}
 
 PHP;
 
-    file_put_contents($path, $content);
+    tina4WriteFile($path, $content);
     echo "  Created {$path}\n";
 
     // Co-emit a real dispatch test (drives the scaffold through the real
@@ -3748,10 +3940,12 @@ function generateTest(string $name, array $flags = []): void
     if ($singular === $snake) {
         $singular = $snake;
     }
-    $className = str_replace(' ', '', ucwords(str_replace('_', ' ', $snake)));
+    // A nested route name (reports/sales) flattens for the class and file name;
+    // the URL and the route file path keep the slash.
+    $className = str_replace(' ', '', ucwords(str_replace(['_', '/'], ' ', $snake)));
 
     $dir = 'tests';
-    @mkdir($dir, 0755, true);
+    tina4Mkdirs($dir);
     $path = "{$dir}/{$className}Test.php";
     if (file_exists($path)) {
         echo "  File already exists: {$path}\n";
@@ -3853,7 +4047,7 @@ class {$className}Test extends TestCase
 }
 
 PHP;
-        file_put_contents($path, $content);
+        tina4WriteFile($path, $content);
         echo "  Created {$path}\n";
         return;
     }
@@ -3942,7 +4136,7 @@ class {$className}Test extends TestCase
 PHP;
     }
 
-    file_put_contents($path, $content);
+    tina4WriteFile($path, $content);
     echo "  Created {$path}\n";
 }
 
@@ -3963,7 +4157,7 @@ function generateForm(string $name, array $flags): void
     $routeName = pluralizeTable(tableNameFromClass($name)); // single plural of the singular base (never $table . "s", which double-pluralises a reserved-word table)
 
     $dir = 'src/templates/forms';
-    @mkdir($dir, 0755, true);
+    tina4Mkdirs($dir);
     $path = "{$dir}/{$table}.twig";
     if (file_exists($path)) {
         echo "  File already exists: {$path}\n";
@@ -4026,7 +4220,7 @@ TWIG;
 
 TWIG;
 
-    file_put_contents($path, $content);
+    tina4WriteFile($path, $content);
     echo "  Created {$path}\n";
 }
 
@@ -4046,7 +4240,7 @@ function generateView(string $name, array $flags): void
     $routeName = pluralizeTable(tableNameFromClass($name)); // single plural of the singular base (never $table . "s", which double-pluralises a reserved-word table)
 
     $dir = 'src/templates/pages';
-    @mkdir($dir, 0755, true);
+    tina4Mkdirs($dir);
 
     $cols = array_map(fn($f) => $f[0], $fields);
 
@@ -4091,7 +4285,7 @@ function generateView(string $name, array $flags): void
 {% endblock %}
 
 TWIG;
-        file_put_contents($listPath, $listContent);
+        tina4WriteFile($listPath, $listContent);
         echo "  Created {$listPath}\n";
     }
 
@@ -4121,7 +4315,7 @@ TWIG;
 {% endblock %}
 
 TWIG;
-        file_put_contents($detailPath, $detailContent);
+        tina4WriteFile($detailPath, $detailContent);
         echo "  Created {$detailPath}\n";
     }
 }
@@ -4142,7 +4336,7 @@ function generateAuth(string $name, array $flags, array $fieldTypeMap): void
 
     // 2. Auth routes
     $dir = 'src/routes';
-    @mkdir($dir, 0755, true);
+    tina4Mkdirs($dir);
     $authPath = "{$dir}/auth.php";
     if (!file_exists($authPath)) {
         $content = <<<'PHP'
@@ -4251,13 +4445,13 @@ function generateAuth(string $name, array $flags, array $fieldTypeMap): void
 })->secure();
 PHP;
 
-        file_put_contents($authPath, $content);
+        tina4WriteFile($authPath, $content);
         echo "  Created {$authPath}\n";
     }
 
     // 3. Login template
     $formsDir = 'src/templates/forms';
-    @mkdir($formsDir, 0755, true);
+    tina4Mkdirs($formsDir);
     $loginPath = "{$formsDir}/login.twig";
     if (!file_exists($loginPath)) {
         $loginContent = <<<'TWIG'
@@ -4286,7 +4480,7 @@ PHP;
 </div>
 {% endblock %}
 TWIG;
-        file_put_contents($loginPath, $loginContent);
+        tina4WriteFile($loginPath, $loginContent);
         echo "  Created {$loginPath}\n";
     }
 
@@ -4316,7 +4510,7 @@ TWIG;
 </div>
 {% endblock %}
 TWIG;
-        file_put_contents($registerPath, $registerContent);
+        tina4WriteFile($registerPath, $registerContent);
         echo "  Created {$registerPath}\n";
     }
 
@@ -4349,13 +4543,13 @@ TWIG;
 function writeTest(string $className, string $content): void
 {
     $dir = 'tests';
-    @mkdir($dir, 0755, true);
+    tina4Mkdirs($dir);
     $path = "{$dir}/{$className}Test.php";
     if (file_exists($path)) {
         echo "  File already exists: {$path}\n";
         return;
     }
-    file_put_contents($path, $content);
+    tina4WriteFile($path, $content);
     echo "  Created {$path}\n";
 }
 
@@ -5126,7 +5320,7 @@ function generateService(string $name, array $flags): void
     // /** */ docblock early — keep it out of the docblock, in a // line comment.
 
     $dir = 'src/services';
-    @mkdir($dir, 0755, true);
+    tina4Mkdirs($dir);
     $path = "{$dir}/{$snake}.php";
     if (file_exists($path)) {
         echo "  File already exists: {$path}\n";
@@ -5166,7 +5360,7 @@ return [
 ];
 
 PHP;
-    file_put_contents($path, $content);
+    tina4WriteFile($path, $content);
     echo "  Created {$path}\n";
 
     // Co-emit a real ServiceRunner test (register/discover on a REAL runner +
@@ -5186,7 +5380,7 @@ function generateQueue(string $name, array $flags): void
     $slug = snakeSlug($topic);
 
     $dir = 'src/services';   // consumer runs as a daemon service (see below)
-    @mkdir($dir, 0755, true);
+    tina4Mkdirs($dir);
     $path = "{$dir}/{$slug}_consumer.php";
     if (file_exists($path)) {
         echo "  File already exists: {$path}\n";
@@ -5240,7 +5434,7 @@ return [
 ];
 
 PHP;
-    file_put_contents($path, $content);
+    tina4WriteFile($path, $content);
     echo "  Created {$path}\n";
 
     // Co-emit a real file-backed Queue test (push a REAL job + daemon wiring +
@@ -5259,7 +5453,7 @@ function generateValidator(string $name, array $flags): void
     $snake = tableNameFromClass($name);
 
     $dir = 'src/validators';
-    @mkdir($dir, 0755, true);
+    tina4Mkdirs($dir);
     $path = "{$dir}/{$snake}.php";
     if (file_exists($path)) {
         echo "  File already exists: {$path}\n";
@@ -5294,7 +5488,7 @@ return function (array \$data): \\Tina4\\Validator {
 };
 
 PHP;
-    file_put_contents($path, $content);
+    tina4WriteFile($path, $content);
     echo "  Created {$path}\n";
 
     // Co-emit a real valid + invalid test against the starter rule.
@@ -5316,7 +5510,7 @@ function generateSeeder(string $name, array $flags): void
     $table = resolveTable($name, $flags);
 
     $dir = 'src/seeds';
-    @mkdir($dir, 0755, true);
+    tina4Mkdirs($dir);
     $path = "{$dir}/{$table}_seeder.php";
     if (file_exists($path)) {
         echo "  File already exists: {$path}\n";
@@ -5360,7 +5554,7 @@ return function (int \$count = 20): \\Tina4\\SeedSummary {
 };
 
 PHP;
-    file_put_contents($path, $content);
+    tina4WriteFile($path, $content);
     echo "  Created {$path}\n";
 
     // Co-emit a real seeding test (runs the seeder against real SQLite, asserts
@@ -5384,7 +5578,7 @@ function generateWebsocket(string $name, array $flags): void
     $base = $base ?: 'ws';
 
     $dir = 'src/routes';   // Router::websocket auto-registers on require (src/routes discovered)
-    @mkdir($dir, 0755, true);
+    tina4Mkdirs($dir);
     $path = "{$dir}/ws_{$base}.php";
     if (file_exists($path)) {
         echo "  File already exists: {$path}\n";
@@ -5430,7 +5624,7 @@ function generateWebsocket(string $name, array $flags): void
 return \$handler;
 
 PHP;
-    file_put_contents($path, $content);
+    tina4WriteFile($path, $content);
     echo "  Created {$path}\n";
 
     // Co-emit a real handler test (Router registration + drive the handler:
@@ -5450,7 +5644,7 @@ function generateListener(string $name, array $flags): void
     $slug = snakeSlug($event);
 
     $dir = 'src/listeners';   // required at boot to register via Events::on
-    @mkdir($dir, 0755, true);
+    tina4Mkdirs($dir);
     $path = "{$dir}/{$slug}.php";
     if (file_exists($path)) {
         echo "  File already exists: {$path}\n";
@@ -5486,7 +5680,7 @@ function generateListener(string $name, array $flags): void
 return \$listener;
 
 PHP;
-    file_put_contents($path, $content);
+    tina4WriteFile($path, $content);
     echo "  Created {$path}\n";
 
     // Co-emit a real event-bus test (emit the REAL event, assert the listener ran).
