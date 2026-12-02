@@ -35,6 +35,9 @@ switch ($path) {
         if ($state['with_jwks_uri']) {
             $document['jwks_uri'] = $issuer . '/jwks';
         }
+        if (($state['introspection'] ?? null) !== null) {
+            $document['introspection_endpoint'] = $issuer . '/introspect';
+        }
         echo json_encode($document, JSON_UNESCAPED_SLASHES);
         break;
     case '/jwks':
@@ -44,6 +47,9 @@ switch ($path) {
         break;
     case '/userinfo':
         echo json_encode($state['userinfo'], JSON_UNESCAPED_SLASHES);
+        break;
+    case '/introspect':
+        echo json_encode($state['introspection'] ?? ['active' => false], JSON_UNESCAPED_SLASHES);
         break;
     case '/token':
         $tokens = ['access_token' => 'opaque-access-token', 'token_type' => 'Bearer', 'expires_in' => 300, 'refresh_token' => 'refresh-token'];

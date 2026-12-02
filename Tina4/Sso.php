@@ -27,6 +27,8 @@ class Sso
     public readonly array $claimMap;
     /** Seconds of leeway on ID-token exp/nbf in jwks mode (TINA4_SSO_CLOCK_SKEW, default 60). */
     public readonly int $clockSkew;
+    /** Seconds fetched signing keys are trusted before the key set is refetched (TINA4_SSO_JWKS_MAX_AGE, default 3600). */
+    public readonly int $jwksMaxAge;
     private static bool $mounted = false;
     private ?JwksVerifier $jwksVerifier = null;
 
@@ -40,18 +42,19 @@ class Sso
         $this->verify = strtolower((string)($options['verify'] ?? DotEnv::getEnv('TINA4_SSO_VERIFY', 'introspection')));
         $this->postLogoutRedirectUri = $options['post_logout_redirect_uri'] ?? DotEnv::getEnv('TINA4_SSO_POST_LOGOUT_REDIRECT_URI');
         $this->claimMap = $options['claim_map'] ?? $this->jsonEnv('TINA4_SSO_CLAIM_MAP', []);
-        $this->clockSkew = self::clockSkew($options['clock_skew'] ?? DotEnv::getEnv('TINA4_SSO_CLOCK_SKEW', 60));
+        $this->clockSkew = self::seconds($options['clock_skew'] ?? DotEnv::getEnv('TINA4_SSO_CLOCK_SKEW', 60), 'TINA4_SSO_CLOCK_SKEW');
+        $this->jwksMaxAge = self::seconds($options['jwks_max_age'] ?? DotEnv::getEnv('TINA4_SSO_JWKS_MAX_AGE', 3600), 'TINA4_SSO_JWKS_MAX_AGE');
         $this->validateConfig();
     }
 
-    /** TINA4_SSO_CLOCK_SKEW: a non-negative integer number of seconds. */
-    private static function clockSkew(mixed $raw): int
+    /** TINA4_SSO_CLOCK_SKEW / TINA4_SSO_JWKS_MAX_AGE: a non-negative integer number of seconds. */
+    private static function seconds(mixed $raw, string $name): int
     {
         if (is_string($raw) && preg_match('/^\s*\d+\s*$/', $raw)) {
             $raw = (int)trim($raw);
         }
         if (!is_int($raw) || $raw < 0) {
-            throw new SsoError('TINA4_SSO_CLOCK_SKEW must be a non-negative integer');
+            throw new SsoError("{$name} must be a non-negative integer");
         }
         return $raw;
     }
@@ -255,20 +258,24 @@ class Sso
     {
         $this->jwksVerifier ??= new JwksVerifier(
             $this->issuer, $this->clientId, $this->clockSkew,
-            fn (): array => $this->requestJson($this->discover()['jwks_uri'])
+            fn (): array => $this->requestJson($this->discover()['jwks_uri']), $this->jwksMaxAge
         );
         return $this->jwksVerifier->verify($token, $nonce);
     }
 
-    /** Merge UserInfo over verified ID-token claims, only for the same subject (OIDC Core 5.3.2). */
+    /**
+     * Merge UserInfo over verified claims, only for the same subject (OIDC Core 5.3.2).
+     * Both modes: the subject is the ID token's (jwks) or the introspected one; an
+     * introspection response without a sub (RFC 7662 makes it optional) takes UserInfo's.
+     */
     private function withUserinfo(array $claims, string $accessToken, array $metadata): array
     {
         if (empty($metadata['userinfo_endpoint'])) {
             return $claims;
         }
         $info = $this->requestJson($metadata['userinfo_endpoint'], null, $accessToken);
-        if (($info['sub'] ?? null) !== ($claims['sub'] ?? null)) {
-            throw new SsoError('OIDC UserInfo subject does not match the ID token');
+        if (isset($claims['sub']) && ($info['sub'] ?? null) !== $claims['sub']) {
+            throw new SsoError('OIDC UserInfo subject does not match the verified token');
         }
         return array_replace($claims, $info);
     }
@@ -351,9 +358,7 @@ class Sso
             if (!hash_equals((string)$pending['nonce'], (string)(self::jwtPayload($tokens['id_token'])['nonce'] ?? ''))) {
                 throw new SsoError('OIDC ID token nonce mismatch');
             }
-            if (!empty($metadata['userinfo_endpoint'])) {
-                $claims = array_replace($claims, $this->requestJson($metadata['userinfo_endpoint'], null, $tokens['access_token']));
-            }
+            $claims = $this->withUserinfo($claims, $tokens['access_token'], $metadata);
         }
         $identity = $this->normalize($claims);
         $session->regenerate();
@@ -430,11 +435,7 @@ class Sso
             if ($this->verify === 'jwks') {
                 $identity = $this->refreshedIdentity($stored, $tokens, $metadata);
             } else {
-                $claims = $this->introspect($tokens['access_token']);
-                if (!empty($metadata['userinfo_endpoint'])) {
-                    $claims = array_replace($claims, $this->requestJson($metadata['userinfo_endpoint'], null, $tokens['access_token']));
-                }
-                $identity = $this->normalize($claims);
+                $identity = $this->normalize($this->withUserinfo($this->introspect($tokens['access_token']), $tokens['access_token'], $metadata));
             }
             $session->set(self::SESSION_KEY, array_replace($stored, [
                 'identity' => $identity, 'access_token' => $tokens['access_token'],

@@ -40,16 +40,20 @@ final class SsoJwksContractTest extends TestCase
         'jwks mode needs no client secret or introspection endpoint',
         'discovery without jwks uri fails',
         'negative clock skew fails configuration',
+        'negative jwks max age fails configuration',
         'rs256 token from a published key is accepted',
         'es256 token from a published key is accepted',
         'token naming an unpublished kid is rejected',
-        'token without a kid is rejected',
+        'token without a kid is accepted when exactly one published key fits',
+        'token without a kid is rejected when several published keys fit',
+        'published key without a kid verifies a token without a kid',
         'tampered payload is rejected',
         'token signed by an unpublished key under a published kid is rejected',
         'encryption key cannot verify a token',
         'key published for another algorithm cannot verify a token',
         'alg none is rejected',
         'hs256 signed with the public key is rejected',
+        'token without a subject is rejected',
         'wrong issuer is rejected',
         'wrong audience is rejected',
         'audience list containing the client is accepted',
@@ -63,10 +67,15 @@ final class SsoJwksContractTest extends TestCase
         'userinfo for another subject is rejected',
         'key rotation refetches once and then serves from the cache',
         'unknown kid refetches at most once',
+        'a removed key stops verifying once the cache is older than the max age',
         'refresh with a new id token updates the identity',
         'refresh id token for another subject clears sso',
         'refresh with a forged id token clears sso',
         'refresh without an id token keeps the identity',
+        'introspection userinfo for the same subject is merged',
+        'introspection userinfo for another subject is rejected',
+        'introspection without a subject takes the userinfo subject',
+        'introspection refresh with userinfo for another subject clears sso',
     ];
     private const PYTHON_ONLY = ['jwks without cryptography fails configuration'];
 
@@ -136,11 +145,12 @@ final class SsoJwksContractTest extends TestCase
     {
         putenv('TINA4_SSO_CLIENT_SECRET');
         putenv('TINA4_SSO_CLOCK_SKEW');
-        unset($_ENV['TINA4_SSO_CLIENT_SECRET'], $_ENV['TINA4_SSO_CLOCK_SKEW']);
+        putenv('TINA4_SSO_JWKS_MAX_AGE');
+        unset($_ENV['TINA4_SSO_CLIENT_SECRET'], $_ENV['TINA4_SSO_CLOCK_SKEW'], $_ENV['TINA4_SSO_JWKS_MAX_AGE']);
         @unlink(self::$stateDir . '/fetches');
         $published = array_keys(array_filter(self::contract()['keys'], static fn(array $spec): bool => $spec['published']));
         $this->state = ['issuer' => self::$server->base(), 'with_jwks_uri' => true, 'keys' => [],
-            'id_token' => null, 'userinfo' => self::contract()['userinfo']];
+            'id_token' => null, 'userinfo' => self::contract()['userinfo'], 'introspection' => null];
         $this->publish($published);
     }
 
@@ -165,13 +175,23 @@ final class SsoJwksContractTest extends TestCase
         return self::$server->base();
     }
 
-    private function makeSso(array $overrides = []): Sso
+    /** A fresh Sso for a case: jwks by default, introspection (with its secret) when the case says so. */
+    private function makeSso(array $overrides = [], array $case = []): Sso
     {
         $config = self::contract()['configuration'];
+        $options = ['verify' => $case['verify'] ?? $config['verify'], 'claim_map' => $config['claim_map']];
+        if ($options['verify'] === 'introspection') {
+            $options['client_secret'] = 'tina4-secret';
+            $response = array_diff_key(self::contract()['introspection_response'], array_flip($case['remove_introspection'] ?? []));
+            $this->state['introspection'] = array_map(fn (mixed $value): mixed => $this->resolve($value, null), $response);
+            $this->saveState();
+        }
+        if (isset($case['options']['jwks_max_age'])) {
+            $options['jwks_max_age'] = $case['options']['jwks_max_age'];
+        }
         return new Sso(array_replace([
             'issuer' => $this->issuer(), 'client_id' => $config['client_id'], 'redirect_uri' => $config['redirect_uri'],
-            'verify' => $config['verify'], 'claim_map' => $config['claim_map'],
-        ], $overrides));
+        ], $options, $overrides));
     }
 
     private function resolve(mixed $value, ?string $nonce): mixed
@@ -256,6 +276,9 @@ final class SsoJwksContractTest extends TestCase
 
     private function expectOutcome(Sso $sso, array $step, ?array $userinfo = null): Session
     {
+        if (isset($step['publish'])) {
+            $this->publish($step['publish']);
+        }
         [$result, $session] = $this->signIn($sso, $step['token'], $userinfo);
         if ($step['expect'] === 'accept') {
             $this->assertIsArray($result, $result instanceof Throwable ? $result->getMessage() : '');
@@ -313,12 +336,23 @@ final class SsoJwksContractTest extends TestCase
         $this->makeSso(['clock_skew' => -1]);
     }
 
+    public function testNegativeJwksMaxAgeFailsConfiguration(): void
+    {
+        $this->assertSame(self::contract()['configuration']['jwks_max_age'], $this->makeSso()->jwksMaxAge);
+        $this->expectException(SsoError::class);
+        $this->expectExceptionMessage('TINA4_SSO_JWKS_MAX_AGE');
+        $this->makeSso(['jwks_max_age' => -1]);
+    }
+
     public static function tokenCases(): array
     {
         $cases = [];
-        foreach (['id-token-signature-verifies-against-published-keys', 'id-token-algorithm-is-pinned', 'id-token-claims-are-strict'] as $id) {
+        foreach (['id-token-signature-verifies-against-published-keys', 'id-token-algorithm-is-pinned', 'id-token-claims-are-strict',
+            'userinfo-subject-must-match-the-verified-token'] as $id) {
             foreach (self::cases($id) as $case) {
-                $cases[$case['name']] = [$case];
+                if (!isset($case['refresh_userinfo'])) {
+                    $cases[$case['name']] = [$case];
+                }
             }
         }
         return $cases;
@@ -327,13 +361,40 @@ final class SsoJwksContractTest extends TestCase
     #[DataProvider('tokenCases')]
     public function testTokenCase(array $case): void
     {
-        $this->expectOutcome($this->makeSso(), $case, $case['userinfo'] ?? null);
+        $this->expectOutcome($this->makeSso([], $case), $case, $case['userinfo'] ?? null);
+    }
+
+    public static function introspectionRefreshCases(): array
+    {
+        $cases = [];
+        foreach (self::cases('userinfo-subject-must-match-the-verified-token') as $case) {
+            if (isset($case['refresh_userinfo'])) {
+                $cases[$case['name']] = [$case];
+            }
+        }
+        return $cases;
+    }
+
+    #[DataProvider('introspectionRefreshCases')]
+    public function testIntrospectionRefreshCase(array $case): void
+    {
+        $sso = $this->makeSso([], $case);
+        $session = $this->expectOutcome($sso, array_replace($case, ['expect' => 'accept']));
+        $this->state['userinfo'] = array_replace(self::contract()['userinfo'], $case['refresh_userinfo']);
+        $this->saveState();
+        try {
+            $sso->refresh($session);
+            $this->fail('refresh should have failed: ' . $case['error']);
+        } catch (SsoError $error) {
+            $this->assertStringContainsString($case['error'], $error->getMessage());
+        }
+        $this->assertNull($session->get(Sso::SESSION_KEY), 'a failed refresh must clear SSO');
     }
 
     public static function cacheCases(): array
     {
         $cases = [];
-        foreach (self::cases('unknown-kid-refetches-the-jwks-once') as $case) {
+        foreach (self::cases('jwks-cache-refetches-sparingly-and-expires') as $case) {
             $cases[$case['name']] = [$case];
         }
         return $cases;
@@ -342,10 +403,14 @@ final class SsoJwksContractTest extends TestCase
     #[DataProvider('cacheCases')]
     public function testJwksCacheAndRefetch(array $case): void
     {
-        $sso = $this->makeSso();
+        $sso = $this->makeSso([], $case);
         foreach ($case['steps'] as $step) {
             if (isset($step['publish'])) {
                 $this->publish($step['publish']);
+                continue;
+            }
+            if (isset($step['sleep_seconds'])) {
+                usleep((int)($step['sleep_seconds'] * 1_000_000)); // real wall-clock time: the max age is real time
                 continue;
             }
             $this->expectOutcome($sso, $step);

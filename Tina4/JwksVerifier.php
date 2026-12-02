@@ -28,11 +28,16 @@ class JwksVerifier
     /** At most one unknown-kid refetch per window (seconds): invented kids never become a fetch per request. */
     private const REFETCH_COOLDOWN = 60;
 
+    private const NO_KEY_ID = 'OIDC ID token has no key id';
+
     private const RSA_ALGORITHM_ID = "\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01\x05\x00";
     private const P256_ALGORITHM_ID = "\x06\x07\x2a\x86\x48\xce\x3d\x02\x01\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07";
 
     /** @var array<string, array>|null published JWKs by kid, replaced on every fetch */
     private ?array $keys = null;
+    /** @var list<array> every published JWK, with or without a kid */
+    private array $published = [];
+    private float $loadedAt = 0.0;
     private ?float $refetchedAt = null;
 
     /** @param \Closure(): array $fetchJwks returns the provider's JWKS document */
@@ -41,6 +46,7 @@ class JwksVerifier
         private readonly string $clientId,
         private readonly int $clockSkew,
         private readonly \Closure $fetchJwks,
+        private readonly int $maxAge = 3600,
     ) {
     }
 
@@ -49,7 +55,7 @@ class JwksVerifier
     {
         [$parts, $header, $claims, $signature] = self::parse($token);
         [$alg, $kid] = self::algorithm($header);
-        $key = self::publicKey($this->signingKey($kid), $alg);
+        $key = self::publicKey($this->signingKey($kid, $alg), $alg);
         self::checkSignature($alg, $key, $parts[0] . '.' . $parts[1], $signature);
         $this->checkClaims($claims, $nonce);
         return $claims;
@@ -83,8 +89,8 @@ class JwksVerifier
         if (!is_string($alg) || !isset(self::ALGORITHMS[$alg])) {
             throw new SsoError('OIDC ID token algorithm is not allowed');
         }
-        if (!is_string($kid) || $kid === '') {
-            throw new SsoError('OIDC ID token has no key id');
+        if ($kid !== null && (!is_string($kid) || $kid === '')) {
+            throw new SsoError(self::NO_KEY_ID);
         }
         return [$alg, $kid];
     }
@@ -96,21 +102,32 @@ class JwksVerifier
         if (!is_array($keys) || !array_is_list($keys)) {
             throw new SsoError('OIDC JWKS is malformed');
         }
+        $this->published = array_values(array_filter($keys, 'is_array'));
         $this->keys = [];
-        foreach ($keys as $key) {
-            if (is_array($key) && is_string($key['kid'] ?? null)) {
+        foreach ($this->published as $key) {
+            if (is_string($key['kid'] ?? null)) {
                 $this->keys[$key['kid']] = $key;
             }
         }
+        $this->loadedAt = hrtime(true) / 1e9;
     }
 
-    private function signingKey(string $kid): array
+    /**
+     * The JWK for kid, or the one key that fits alg when the token names none. The set
+     * is fetched on first use and again once older than the max age; an unknown kid
+     * refetches once, unless this verification already fetched, at most once per cooldown.
+     */
+    private function signingKey(?string $kid, string $alg): array
     {
-        if ($this->keys === null) {
+        $now = hrtime(true) / 1e9;
+        $fresh = $this->keys === null || $now - $this->loadedAt >= $this->maxAge;
+        if ($fresh) {
             $this->load();
         }
-        $now = hrtime(true) / 1e9;
-        if (!isset($this->keys[$kid]) && ($this->refetchedAt === null || $now - $this->refetchedAt >= self::REFETCH_COOLDOWN)) {
+        if ($kid === null) {
+            return $this->onlyFittingKey($alg);
+        }
+        if (!isset($this->keys[$kid]) && !$fresh && ($this->refetchedAt === null || $now - $this->refetchedAt >= self::REFETCH_COOLDOWN)) {
             $this->refetchedAt = $now;
             $this->load();
         }
@@ -118,6 +135,26 @@ class JwksVerifier
             throw new SsoError('OIDC ID token signing key is unknown');
         }
         return $this->keys[$kid];
+    }
+
+    /** A token without a kid is verified only when exactly one published key fits its algorithm. */
+    private function onlyFittingKey(string $alg): array
+    {
+        $fitting = array_values(array_filter($this->published, static fn (array $key): bool => self::fits($key, $alg)));
+        if (count($fitting) !== 1) {
+            throw new SsoError(self::NO_KEY_ID);
+        }
+        return $fitting[0];
+    }
+
+    /** A key of the algorithm's type (and curve) whose own use and alg agree with it. */
+    private static function fits(array $jwk, string $alg): bool
+    {
+        [$kty, $crv] = self::ALGORITHMS[$alg];
+        if (($jwk['kty'] ?? null) !== $kty || ($crv !== null && ($jwk['crv'] ?? null) !== $crv)) {
+            return false;
+        }
+        return ($jwk['use'] ?? 'sig') === 'sig' && ($jwk['alg'] ?? $alg) === $alg;
     }
 
     /** DER tag-length-value: an encoding only, the crypto stays in OpenSSL. */
@@ -141,17 +178,13 @@ class JwksVerifier
         return self::der(0x02, $value);
     }
 
-    /** Import a JWK the algorithm may use; the JWK's own use and alg must agree with it. */
+    /** Import a JWK the algorithm may use. */
     private static function publicKey(array $jwk, string $alg): \OpenSSLAsymmetricKey
     {
-        [$kty, $crv] = self::ALGORITHMS[$alg];
-        if (($jwk['kty'] ?? null) !== $kty || ($crv !== null && ($jwk['crv'] ?? null) !== $crv)) {
+        if (!self::fits($jwk, $alg)) {
             throw new SsoError('OIDC ID token signing key does not match its algorithm');
         }
-        if (($jwk['use'] ?? 'sig') !== 'sig' || ($jwk['alg'] ?? $alg) !== $alg) {
-            throw new SsoError('OIDC ID token signing key does not match its algorithm');
-        }
-        $spki = $kty === 'RSA' ? self::rsaSpki($jwk) : self::p256Spki($jwk);
+        $spki = self::ALGORITHMS[$alg][0] === 'RSA' ? self::rsaSpki($jwk) : self::p256Spki($jwk);
         $key = $spki === null ? false : openssl_pkey_get_public(
             "-----BEGIN PUBLIC KEY-----\n" . chunk_split(base64_encode($spki), 64, "\n") . "-----END PUBLIC KEY-----\n"
         );
@@ -200,6 +233,9 @@ class JwksVerifier
 
     private function checkClaims(array $claims, ?string $nonce): void
     {
+        if (!is_string($claims['sub'] ?? null) || $claims['sub'] === '') {
+            throw new SsoError('OIDC ID token has no subject');
+        }
         if (($claims['iss'] ?? null) !== $this->issuer) {
             throw new SsoError('OIDC ID token issuer mismatch');
         }

@@ -27,7 +27,8 @@ $identity = $sso->identity($request->session);
 Use a provider recipe only to find its standards-based issuer and client settings. The runtime API
 stays provider-neutral. `TINA4_SSO_VERIFY=introspection` (default) asks the provider's introspection endpoint and needs a
 client secret. `TINA4_SSO_VERIFY=jwks` verifies the ID token against the provider's published keys
-(RS256/ES256, strict iss/aud/exp/nonce, `TINA4_SSO_CLOCK_SKEW` default 60) and needs no secret;
+(RS256/ES256, strict sub/iss/aud/exp/nonce, `TINA4_SSO_CLOCK_SKEW` default 60, keys cached for
+`TINA4_SSO_JWKS_MAX_AGE` seconds, default 3600) and needs no secret;
 use it for providers without introspection, such as Microsoft Entra ID (claim map `{"roles":"roles"}`).
 It uses ext-openssl.
 
