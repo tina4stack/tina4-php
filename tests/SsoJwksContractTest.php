@@ -25,6 +25,9 @@ use Tina4\SsoError;
  * served by a real `php -S` process (tests/fixtures/sso_jwks_provider.php) on a
  * loopback socket, every token carries a real signature, and the Tina4 Session is
  * a real file Session.
+ *
+ * Sso delegates the verification to Tina4\JwksVerifier, so this suite is that
+ * class's test: every case below runs through JwksVerifier::verify().
  */
 final class SsoJwksContractTest extends TestCase
 {
