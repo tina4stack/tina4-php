@@ -221,14 +221,17 @@ class CliGenerateNestedTest extends TestCase
 
     /**
      * Make `tests/` impossible to create, even for root (CI containers): POSIX
-     * gets a dangling symlink in its place, Windows (no unprivileged symlinks) a
+     * gets a symlink in its place that points under a file, Windows (no unprivileged symlinks) a
      * read-only existing folder. Returns the undo.
      */
     private function blockTestsFolder(): callable
     {
         $tests = $this->dir . '/tests';
         if (PHP_OS_FAMILY !== 'Windows') {
-            symlink($this->dir . '/does-not-exist', $tests);
+            // The link points UNDER a regular file, so no PHP version can create it
+            // (a plain dangling link is created through by some versions).
+            file_put_contents($this->dir . '/blocker', 'a file');
+            symlink($this->dir . '/blocker/tests', $tests);
             return fn() => @unlink($tests);
         }
         mkdir($tests);
