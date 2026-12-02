@@ -354,4 +354,157 @@ class DatabaseUrlOptionsContractTest extends TestCase
         $this->assertSame(1, (int) $row['n']);
         $db->close();
     }
+
+    // ── secret-valued-url-options-are-redacted ──────────────────────────────
+
+    /**
+     * The secret-valued option names the redaction rule must cover: the fixed
+     * names, any name containing password / secret / token, any letter case.
+     *
+     * @return list<string>
+     */
+    private static function secretOptionKeys(): array
+    {
+        return ['sslpassword', 'password', 'pass', 'pwd', 'passwd', 'api_token', 'client_secret', 'Client_Secret', 'PASSWORD'];
+    }
+
+    /**
+     * secret_valued_url_options_are_redacted_everywhere
+     *
+     * A URL whose query carries a secret-valued option shows `key=***` wherever
+     * Tina4 renders it - redact(), toSafeString(), the dumps of a DatabaseUrl,
+     * a driver message scrubbed against the URL, an error that quotes the URL,
+     * the dev MCP env listing, the real connect error and the real startup log
+     * line - while a plain option (sslmode=require) stays readable.
+     */
+    public function testSecretValuedUrlOptionsAreRedactedEverywhere(): void
+    {
+        // The rule itself: these names are secret-valued, plain options are not.
+        foreach (self::secretOptionKeys() as $key) {
+            $this->assertTrue(\Tina4\SecretUrlOptions::isSecret($key), "{$key} must be secret-valued");
+        }
+        foreach (['sslmode', 'application_name', 'charset', 'passfile', 'sslrootcert', 'encrypt'] as $plain) {
+            $this->assertFalse(\Tina4\SecretUrlOptions::isSecret($plain), "{$plain} is not secret-valued");
+        }
+
+        $pg = $this->serviceUrlOrSkip('TINA4_TEST_PG_URL', 'postgres');
+
+        foreach (self::secretOptionKeys() as $i => $key) {
+            $sentinel = 'Opt5ecret' . $i . 'Value';
+            $url = "postgres://u:pw@db.example:5432/sales?sslmode=require&{$key}={$sentinel}&application_name=a2php";
+
+            // The one string rule, for URLs and for keyword=value DSNs.
+            $redacted = DatabaseUrl::redact($url);
+            $this->assertStringNotContainsString($sentinel, $redacted, "redact() kept {$key}");
+            $this->assertStringContainsString("{$key}=***", $redacted, $key);
+            $this->assertStringContainsString('sslmode=require', $redacted, "redact() lost the plain option beside {$key}");
+            $this->assertStringContainsString('application_name=a2php', $redacted, $key);
+            $dsn = DatabaseUrl::redact("host=db.example {$key}={$sentinel} sslmode=require");
+            $this->assertStringNotContainsString($sentinel, $dsn, "keyword DSN kept {$key}");
+            $this->assertStringContainsString('sslmode=require', $dsn, $key);
+
+            // The value object, rendered every way it can be shown.
+            $value = new DatabaseUrl($url);
+            ob_start();
+            var_dump($value);
+            $dumped = (string) ob_get_clean();
+            foreach ([
+                'toSafeString' => $value->toSafeString(),
+                'var_dump' => $dumped,
+                'print_r' => print_r($value, true),
+                'json_encode' => (string) json_encode($value),
+            ] as $how => $shown) {
+                $this->assertStringNotContainsString($sentinel, $shown, "{$how} showed {$key}");
+            }
+            $this->assertStringContainsString('"sslmode":["require"]', (string) json_encode($value), $key);
+
+            // A driver message that quotes the URL or the value itself.
+            $scrubbed = DatabaseUrl::scrubMessage("driver: could not use '{$url}' ({$sentinel})", $url);
+            $this->assertStringNotContainsString($sentinel, $scrubbed, "scrubMessage kept {$key}");
+
+            // A framework error that quotes the URL it refused.
+            $mqtt = $this->refusal(fn() => \Tina4\Mqtt::parseUrl(str_replace('postgres://', 'redis://', $url)));
+            $this->assertStringContainsString('unsupported MQTT url scheme', $mqtt);
+            $this->assertStringNotContainsString($sentinel, $mqtt, "the MQTT error quoted {$key}");
+
+            // The dev MCP env listing, with the URL as TINA4_DATABASE_URL.
+            $listed = $this->mcpEnvListValue('TINA4_DATABASE_URL', $url);
+            $this->assertStringNotContainsString($sentinel, $listed, "env_list showed {$key}");
+            $this->assertStringContainsString('sslmode=require', $listed, $key);
+
+            // The real connect error against the lab PostgreSQL (TLS off, so
+            // sslmode=require fails; an unknown keyword is refused by libpq).
+            $error = $this->refusal(function () use ($pg, $key, $sentinel) {
+                $db = Database::create(self::withOption($pg, "sslmode=require&{$key}={$sentinel}"));
+                $db->fetchOne('SELECT 1 AS one');
+            });
+            $this->assertStringNotContainsString($sentinel, $error, "the connect error showed {$key}");
+        }
+
+        // The real startup log line: App's auto-migration logs the connect
+        // failure of a TINA4_DATABASE_URL carrying a secret-valued option.
+        $sentinel = 'Opt5ecretLogValue';
+        $log = $this->startupMigrationLog(self::withOption($pg, "sslmode=require&sslpassword={$sentinel}"));
+        $this->assertStringContainsString('Startup auto-migration failed', $log, 'the startup failure was not logged');
+        $this->assertStringNotContainsString($sentinel, $log, 'the startup log showed sslpassword');
+    }
+
+    /** The dev MCP env_list value of $key while it is set to $value. */
+    private function mcpEnvListValue(string $key, string $value): string
+    {
+        $prior = getenv($key);
+        putenv("{$key}={$value}");
+        try {
+            $server = new \Tina4\McpServer('/__a2php_mcp', 'redaction probe');
+            \Tina4\McpDevTools::register($server);
+            $listed = $server->callTool('env_list', []);
+            $this->assertIsArray($listed);
+            $this->assertArrayHasKey($key, $listed);
+            return (string) $listed[$key];
+        } finally {
+            putenv($prior === false ? $key : "{$key}={$prior}");
+        }
+    }
+
+    /**
+     * Run App's real startup auto-migration in a child PHP process against
+     * $url, with the file log in a temp dir, and return what was logged.
+     */
+    private function startupMigrationLog(string $url): string
+    {
+        $dir = sys_get_temp_dir() . '/a2php-redact-' . bin2hex(random_bytes(4));
+        mkdir($dir . '/migrations', 0777, true);
+        mkdir($dir . '/logs');
+        file_put_contents($dir . '/migrations/000001_probe.sql', "CREATE TABLE a2php_probe (id INTEGER);\n");
+        $script = $dir . '/boot.php';
+        file_put_contents($script, "<?php\n"
+            . 'require ' . var_export(dirname(__DIR__) . '/vendor/autoload.php', true) . ";\n"
+            . "\\Tina4\\Log::configure(logDir: __DIR__ . '/logs', output: 'file', fileLevel: 'DEBUG');\n"
+            . "\$app = new \\Tina4\\App(basePath: __DIR__);\n"
+            . "\$m = new \\ReflectionMethod(\\Tina4\\App::class, 'autoMigrateOnStartup');\n"
+            . "\$m->invoke(\$app);\n");
+        $env = array_merge(getenv(), [
+            'TINA4_DATABASE_URL' => $url,
+            'TINA4_AUTO_MIGRATE' => 'true',
+            'TINA4_NO_BROWSER' => 'true',
+            'TINA4_DEBUG' => 'false',
+        ]);
+        $proc = proc_open([PHP_BINARY, $script], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $dir, $env);
+        $this->assertIsResource($proc);
+        $out = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        proc_close($proc);
+        $log = $out;
+        foreach (glob($dir . '/logs/*') ?: [] as $file) {
+            $log .= (string) file_get_contents($file);
+        }
+        foreach (array_merge(glob($dir . '/logs/*') ?: [], glob($dir . '/migrations/*') ?: [], [$script]) as $file) {
+            @unlink($file);
+        }
+        @rmdir($dir . '/logs');
+        @rmdir($dir . '/migrations');
+        @rmdir($dir);
+        return $log;
+    }
 }
