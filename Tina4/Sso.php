@@ -25,7 +25,23 @@ class Sso
     public readonly string $verify;
     public readonly ?string $postLogoutRedirectUri;
     public readonly array $claimMap;
+    /** Seconds of leeway on ID-token exp/nbf in jwks mode (TINA4_SSO_CLOCK_SKEW, default 60). */
+    public readonly int $clockSkew;
     private static bool $mounted = false;
+
+    /**
+     * ADR-0114: jwks mode verifies the ID token locally. Only these algorithms are
+     * accepted, each pinned to the key type (and curve) that may verify it. none,
+     * HS* and everything else are refused before any key is touched.
+     */
+    private const JWKS_ALGORITHMS = ['RS256' => ['RSA', null], 'ES256' => ['EC', 'P-256']];
+
+    /** At most one unknown-kid JWKS refetch per window (seconds): invented kids never become a fetch per request. */
+    private const JWKS_REFETCH_COOLDOWN = 60;
+
+    /** @var array<string, array>|null published JWKs by kid, replaced on every fetch */
+    private ?array $jwks = null;
+    private ?float $jwksRefetchedAt = null;
 
     public function __construct(array $options = [])
     {
@@ -37,7 +53,20 @@ class Sso
         $this->verify = strtolower((string)($options['verify'] ?? DotEnv::getEnv('TINA4_SSO_VERIFY', 'introspection')));
         $this->postLogoutRedirectUri = $options['post_logout_redirect_uri'] ?? DotEnv::getEnv('TINA4_SSO_POST_LOGOUT_REDIRECT_URI');
         $this->claimMap = $options['claim_map'] ?? $this->jsonEnv('TINA4_SSO_CLAIM_MAP', []);
+        $this->clockSkew = self::clockSkew($options['clock_skew'] ?? DotEnv::getEnv('TINA4_SSO_CLOCK_SKEW', 60));
         $this->validateConfig();
+    }
+
+    /** TINA4_SSO_CLOCK_SKEW: a non-negative integer number of seconds. */
+    private static function clockSkew(mixed $raw): int
+    {
+        if (is_string($raw) && preg_match('/^\s*\d+\s*$/', $raw)) {
+            $raw = (int)trim($raw);
+        }
+        if (!is_int($raw) || $raw < 0) {
+            throw new SsoError('TINA4_SSO_CLOCK_SKEW must be a non-negative integer');
+        }
+        return $raw;
     }
 
     public static function fromIssuer(array $options = []): self
@@ -94,8 +123,9 @@ class Sso
         if (!in_array($this->verify, ['introspection', 'jwks'], true)) {
             throw new SsoError('TINA4_SSO_VERIFY must be introspection or jwks');
         }
-        if ($this->verify === 'jwks') {
-            throw new SsoError('jwks verification requires an installed cryptography capability');
+        if ($this->verify === 'jwks' && !function_exists('openssl_verify')) {
+            throw new SsoError('jwks verification needs the openssl extension (ext-openssl). '
+                . 'Enable it, or keep TINA4_SSO_VERIFY=introspection, which needs no extension.');
         }
         if ($this->verify === 'introspection' && empty($this->clientSecret)) {
             throw new SsoError('introspection verification requires TINA4_SSO_CLIENT_SECRET');
@@ -149,9 +179,7 @@ class Sso
             throw new SsoError('OIDC discovery issuer does not exactly match configuration');
         }
         $required = ['authorization_endpoint', 'token_endpoint'];
-        if ($this->verify === 'introspection') {
-            $required[] = 'introspection_endpoint';
-        }
+        $required[] = $this->verify === 'introspection' ? 'introspection_endpoint' : 'jwks_uri';
         foreach ($required as $key) {
             if (empty($result[$key])) {
                 throw new SsoError("OIDC discovery is missing {$key}");
@@ -235,6 +263,197 @@ class Sso
         return $result;
     }
 
+    private static function base64UrlDecode(string $part): string|false
+    {
+        $padded = str_pad(strtr($part, '-_', '+/'), (int)(ceil(strlen($part) / 4) * 4), '=');
+        return base64_decode($padded, true);
+    }
+
+    /** Fetch the provider's key set and REPLACE the cache, so a removed key stops verifying. */
+    private function loadJwks(): void
+    {
+        $result = $this->requestJson($this->discover()['jwks_uri']);
+        if (!isset($result['keys']) || !is_array($result['keys']) || !array_is_list($result['keys'])) {
+            throw new SsoError('OIDC JWKS is malformed');
+        }
+        $this->jwks = [];
+        foreach ($result['keys'] as $key) {
+            if (is_array($key) && isset($key['kid']) && is_string($key['kid'])) {
+                $this->jwks[$key['kid']] = $key;
+            }
+        }
+    }
+
+    /** The published JWK for kid: cached, with one refetch per cooldown for an unknown kid. */
+    private function signingKey(string $kid): array
+    {
+        if ($this->jwks === null) {
+            $this->loadJwks();
+        }
+        if (!isset($this->jwks[$kid])) {
+            $now = hrtime(true) / 1e9;
+            if ($this->jwksRefetchedAt === null || $now - $this->jwksRefetchedAt >= self::JWKS_REFETCH_COOLDOWN) {
+                $this->jwksRefetchedAt = $now;
+                $this->loadJwks();
+            }
+        }
+        if (!isset($this->jwks[$kid])) {
+            throw new SsoError('OIDC ID token signing key is unknown');
+        }
+        return $this->jwks[$kid];
+    }
+
+    /** DER tag-length-value; only an encoding, the crypto stays in OpenSSL. */
+    private static function der(int $tag, string $content): string
+    {
+        $length = strlen($content);
+        if ($length < 0x80) {
+            return chr($tag) . chr($length) . $content;
+        }
+        $bytes = ltrim(pack('N', $length), "\0");
+        return chr($tag) . chr(0x80 | strlen($bytes)) . $bytes . $content;
+    }
+
+    /** A DER INTEGER from unsigned big-endian bytes. */
+    private static function derInteger(string $bytes): string
+    {
+        $value = ltrim($bytes, "\0");
+        if ($value === '' || ord($value[0]) > 0x7f) {
+            $value = "\0" . $value;
+        }
+        return self::der(0x02, $value);
+    }
+
+    /** Import a JWK the algorithm may use, as an OpenSSL public key; its own use/alg must agree. */
+    private static function publicKey(array $jwk, string $alg): \OpenSSLAsymmetricKey
+    {
+        [$kty, $crv] = self::JWKS_ALGORITHMS[$alg];
+        if (($jwk['kty'] ?? null) !== $kty || ($crv !== null && ($jwk['crv'] ?? null) !== $crv)
+            || ($jwk['use'] ?? 'sig') !== 'sig' || ($jwk['alg'] ?? $alg) !== $alg) {
+            throw new SsoError('OIDC ID token signing key does not match its algorithm');
+        }
+        if ($kty === 'RSA') {
+            $n = self::base64UrlDecode((string)($jwk['n'] ?? ''));
+            $e = self::base64UrlDecode((string)($jwk['e'] ?? ''));
+            $spki = ($n === false || $e === false || $n === '' || $e === '') ? null : self::der(0x30,
+                self::der(0x30, "\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01\x05\x00")
+                . self::der(0x03, "\0" . self::der(0x30, self::derInteger($n) . self::derInteger($e))));
+        } else {
+            $x = self::base64UrlDecode((string)($jwk['x'] ?? ''));
+            $y = self::base64UrlDecode((string)($jwk['y'] ?? ''));
+            $spki = ($x === false || $y === false || strlen($x) !== 32 || strlen($y) !== 32) ? null : self::der(0x30,
+                self::der(0x30, "\x06\x07\x2a\x86\x48\xce\x3d\x02\x01\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07")
+                . self::der(0x03, "\0\x04" . $x . $y));
+        }
+        $key = $spki === null ? false : openssl_pkey_get_public(
+            "-----BEGIN PUBLIC KEY-----\n" . chunk_split(base64_encode($spki), 64, "\n") . "-----END PUBLIC KEY-----\n"
+        );
+        if ($key === false) {
+            throw new SsoError('OIDC ID token signing key is malformed');
+        }
+        return $key;
+    }
+
+    /** Verify an ID token's signature against the JWKS, then its claims (ADR-0114). */
+    private function verifyIdToken(mixed $token, ?string $nonce = null): array
+    {
+        $parts = is_string($token) ? explode('.', $token) : [];
+        if (count($parts) !== 3) {
+            throw new SsoError('OIDC ID token is malformed');
+        }
+        $rawHeader = self::base64UrlDecode($parts[0]);
+        $rawClaims = self::base64UrlDecode($parts[1]);
+        $signature = self::base64UrlDecode($parts[2]);
+        $header = $rawHeader === false ? null : json_decode($rawHeader, true);
+        $claims = $rawClaims === false ? null : json_decode($rawClaims, true);
+        if (!is_array($header) || !is_array($claims) || $signature === false) {
+            throw new SsoError('OIDC ID token is malformed');
+        }
+        $alg = $header['alg'] ?? null;
+        if (!is_string($alg) || !isset(self::JWKS_ALGORITHMS[$alg])) {
+            throw new SsoError('OIDC ID token algorithm is not allowed');
+        }
+        $kid = $header['kid'] ?? null;
+        if (!is_string($kid) || $kid === '') {
+            throw new SsoError('OIDC ID token has no key id');
+        }
+        $key = self::publicKey($this->signingKey($kid), $alg);
+        if ($alg === 'ES256') {
+            $signature = strlen($signature) === 64
+                ? self::der(0x30, self::derInteger(substr($signature, 0, 32)) . self::derInteger(substr($signature, 32)))
+                : '';
+        }
+        if ($signature === '' || openssl_verify($parts[0] . '.' . $parts[1], $signature, $key, OPENSSL_ALGO_SHA256) !== 1) {
+            while (openssl_error_string() !== false) {
+                // drain OpenSSL's error queue so a failed verify cannot leak into a later call
+            }
+            throw new SsoError('OIDC ID token signature is invalid');
+        }
+        $this->checkIdTokenClaims($claims, $nonce);
+        return $claims;
+    }
+
+    private function checkIdTokenClaims(array $claims, ?string $nonce): void
+    {
+        if (($claims['iss'] ?? null) !== $this->issuer) {
+            throw new SsoError('OIDC ID token issuer mismatch');
+        }
+        $audience = $claims['aud'] ?? null;
+        $valid = is_string($audience) ? $audience === $this->clientId
+            : (is_array($audience) && array_is_list($audience) && in_array($this->clientId, $audience, true));
+        if (!$valid) {
+            throw new SsoError('OIDC ID token audience mismatch');
+        }
+        if (array_key_exists('azp', $claims) && $claims['azp'] !== $this->clientId) {
+            throw new SsoError('OIDC ID token authorized party mismatch');
+        }
+        $now = microtime(true);
+        $expires = $claims['exp'] ?? null;
+        if (!is_int($expires) && !is_float($expires)) {
+            throw new SsoError('OIDC ID token exp is missing or invalid');
+        }
+        if ($now >= $expires + $this->clockSkew) {
+            throw new SsoError('OIDC ID token has expired');
+        }
+        if (array_key_exists('nbf', $claims)) {
+            if (!is_int($claims['nbf']) && !is_float($claims['nbf'])) {
+                throw new SsoError('OIDC ID token nbf is invalid');
+            }
+            if ($now < $claims['nbf'] - $this->clockSkew) {
+                throw new SsoError('OIDC ID token is not yet valid');
+            }
+        }
+        if ($nonce !== null && !hash_equals($nonce, (string)(is_scalar($claims['nonce'] ?? null) ? $claims['nonce'] : ''))) {
+            throw new SsoError('OIDC ID token nonce mismatch');
+        }
+    }
+
+    /** Merge UserInfo over verified ID-token claims, only for the same subject (OIDC Core 5.3.2). */
+    private function withUserinfo(array $claims, string $accessToken, array $metadata): array
+    {
+        if (empty($metadata['userinfo_endpoint'])) {
+            return $claims;
+        }
+        $info = $this->requestJson($metadata['userinfo_endpoint'], null, $accessToken);
+        if (($info['sub'] ?? null) !== ($claims['sub'] ?? null)) {
+            throw new SsoError('OIDC UserInfo subject does not match the ID token');
+        }
+        return array_replace($claims, $info);
+    }
+
+    /** jwks mode: verify a returned ID token (no nonce) for the same subject, else keep the identity. */
+    private function refreshedIdentity(array $stored, array $tokens, array $metadata): array
+    {
+        if (empty($tokens['id_token'])) {
+            return $stored['identity'];
+        }
+        $claims = $this->verifyIdToken($tokens['id_token']);
+        if ($this->normalize($claims)['subject'] !== ($stored['identity']['subject'] ?? null)) {
+            throw new SsoError('OIDC refreshed ID token subject changed');
+        }
+        return $this->normalize($this->withUserinfo($claims, $tokens['access_token'], $metadata));
+    }
+
     private function claim(array $claims, ?string $configured, string $fallback): mixed
     {
         $value = $claims;
@@ -291,14 +510,18 @@ class Sso
             throw new SsoError('OIDC token response is incomplete');
         }
         if ($this->verify === 'jwks') {
-            throw new SsoError('JWKS verification requires an installed cryptography capability');
-        }
-        $claims = $this->introspect($tokens['access_token']);
-        if (!hash_equals((string)$pending['nonce'], (string)(self::jwtPayload($tokens['id_token'])['nonce'] ?? ''))) {
-            throw new SsoError('OIDC ID token nonce mismatch');
-        }
-        if (!empty($metadata['userinfo_endpoint'])) {
-            $claims = array_replace($claims, $this->requestJson($metadata['userinfo_endpoint'], null, $tokens['access_token']));
+            $claims = $this->withUserinfo(
+                $this->verifyIdToken($tokens['id_token'], (string)($pending['nonce'] ?? '')),
+                $tokens['access_token'], $metadata
+            );
+        } else {
+            $claims = $this->introspect($tokens['access_token']);
+            if (!hash_equals((string)$pending['nonce'], (string)(self::jwtPayload($tokens['id_token'])['nonce'] ?? ''))) {
+                throw new SsoError('OIDC ID token nonce mismatch');
+            }
+            if (!empty($metadata['userinfo_endpoint'])) {
+                $claims = array_replace($claims, $this->requestJson($metadata['userinfo_endpoint'], null, $tokens['access_token']));
+            }
         }
         $identity = $this->normalize($claims);
         $session->regenerate();
@@ -372,11 +595,15 @@ class Sso
             if (empty($tokens['access_token'])) {
                 throw new SsoError('OIDC refresh response is incomplete');
             }
-            $claims = $this->introspect($tokens['access_token']);
-            if (!empty($metadata['userinfo_endpoint'])) {
-                $claims = array_replace($claims, $this->requestJson($metadata['userinfo_endpoint'], null, $tokens['access_token']));
+            if ($this->verify === 'jwks') {
+                $identity = $this->refreshedIdentity($stored, $tokens, $metadata);
+            } else {
+                $claims = $this->introspect($tokens['access_token']);
+                if (!empty($metadata['userinfo_endpoint'])) {
+                    $claims = array_replace($claims, $this->requestJson($metadata['userinfo_endpoint'], null, $tokens['access_token']));
+                }
+                $identity = $this->normalize($claims);
             }
-            $identity = $this->normalize($claims);
             $session->set(self::SESSION_KEY, array_replace($stored, [
                 'identity' => $identity, 'access_token' => $tokens['access_token'],
                 'refresh_token' => $tokens['refresh_token'] ?? $stored['refresh_token'],
