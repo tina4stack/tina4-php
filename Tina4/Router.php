@@ -1963,10 +1963,12 @@ class Router
      * `($request, $response)`, or nothing - and each parameter is resolved by
      * its own name and type hint:
      *
-     *   1. a path parameter of that name wins;
-     *   2. otherwise a `Request` type hint (or the literal name `request`)
-     *      gets the request, a `Response` type hint (or the literal name
-     *      `response`) gets the response;
+     *   1. a `Request` type hint (or, untyped, the name `request`/`req`) gets
+     *      the request and a `Response` type hint (or the name
+     *      `response`/`res`) gets the response - even when a path parameter
+     *      has the same name, which stays readable in `$request->params`
+     *      (parity with tina4-nodejs#233);
+     *   2. otherwise a path parameter of that name gets its value;
      *   3. a param that matches NEITHER (untyped, unrecognised name) is
      *      unclaimed - with exactly two unclaimed-or-request/response params
      *      total and no OTHER param already claiming the request, the FIRST
@@ -1994,16 +1996,24 @@ class Router
 
         foreach ($refParams as $i => $p) {
             $name = $p->getName();
-            if (array_key_exists($name, $routeParams)) {
+            $type = $p->getType();
+            $typeName = $type instanceof \ReflectionNamedType ? $type->getName() : '';
+            // A type hint is the stronger signal; the name decides only when
+            // the parameter is not typed as either.
+            $isRequest = $typeName === Request::class
+                || ($typeName !== Response::class && in_array($name, ['request', 'req'], true));
+            $isResponse = !$isRequest && ($typeName === Response::class || in_array($name, ['response', 'res'], true));
+
+            // The request/response names and type hints are resolved BEFORE the
+            // path parameters: a route `/items/{request}` must not hand the URL
+            // segment to `$request` (parity with tina4-nodejs#233). The segment
+            // is still in `$request->params`.
+            if (!$isRequest && !$isResponse && array_key_exists($name, $routeParams)) {
                 $args[$i] = $routeParams[$name];
                 continue;
             }
 
             $remainingCount++;
-            $type = $p->getType();
-            $typeName = $type instanceof \ReflectionNamedType ? $type->getName() : '';
-            $isRequest = $typeName === Request::class || $typeName === 'Tina4\\Request' || $name === 'request';
-            $isResponse = $typeName === Response::class || $typeName === 'Tina4\\Response' || $name === 'response';
 
             if ($isRequest) {
                 $args[$i] = $request;
