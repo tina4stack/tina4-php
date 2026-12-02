@@ -184,7 +184,7 @@ class MSSQLAdapter implements DatabaseAdapter
             $connectionInfo['PWD'] = $params['password'];
         }
 
-        // ADR-0109: the URL's TLS options, mapped to the driver's own keys.
+        // ADR-0113: the URL's TLS options, mapped to the driver's own keys.
         if (isset($options['encrypt'])) {
             $connectionInfo['Encrypt'] = $options['encrypt'] === 'true';
         }
@@ -211,13 +211,13 @@ class MSSQLAdapter implements DatabaseAdapter
     }
 
     /**
-     * The URL's TLS options (ADR-0109), refused before connecting when the
+     * The URL's TLS options (ADR-0113), refused before connecting when the
      * active driver cannot honour them.
      *
      * ext-sqlsrv takes `encrypt` and `trustServerCertificate` per connection.
      * pdo_dblib (FreeTDS) has no per-connection TLS setting, so `encrypt=true`
      * is refused there: connecting in plain text after the URL asked for TLS is
-     * the failure ADR-0109 exists to prevent. `encrypt=false` and either
+     * the failure ADR-0113 exists to prevent. `encrypt=false` and either
      * `trustServerCertificate` value describe what FreeTDS does (it does not
      * verify a certificate), so they are accepted.
      *

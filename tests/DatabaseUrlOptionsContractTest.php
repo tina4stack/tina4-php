@@ -9,7 +9,7 @@
  */
 
 /**
- * Database URL query options - ADR-0109, shared contract
+ * Database URL query options - ADR-0113, shared contract
  * plan/v3/fixtures/database_url_options_contract.json (tina4-nodejs#229).
  *
  * A URL's query string is connection options: parsed once by the one URL rule,
@@ -232,7 +232,7 @@ class DatabaseUrlOptionsContractTest extends TestCase
                 $plain->close();
             }
 
-            // Before ADR-0109 the query was dropped and this CONNECTED in plain text.
+            // Before ADR-0113 the query was dropped and this CONNECTED in plain text.
             $message = $this->refusal(function () use ($make, $base) {
                 $db = $make(self::withOption($base, 'sslmode=require'));
                 $db->fetchOne('SELECT 1 AS one');

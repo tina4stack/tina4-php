@@ -198,7 +198,7 @@ class PdoPostgresAdapter implements DatabaseAdapter
     }
 
     /**
-     * ADR-0109: the URL query as libpq keywords for the PDO DSN (the same
+     * ADR-0113: the URL query as libpq keywords for the PDO DSN (the same
      * rule as the ext-pgsql adapter). pdo_pgsql hands the DSN to libpq after
      * turning each ';' into a space, so a value is libpq-quoted and may not
      * hold a ';' (it would be changed, silently, into a space).

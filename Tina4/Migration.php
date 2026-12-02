@@ -1712,7 +1712,7 @@ class Migration
      * unwrap-then-instanceof walk that only knew wrappers exposing
      * getAdapter(): tina4-nodejs#227 was the same shape keyed on a class NAME,
      * which a bundler renamed, and every PostgreSQL app there got SQLite DDL
-     * (ADR-0109; migrations_contract.json engine-ddl-through-the-public-factory).
+     * (ADR-0113; migrations_contract.json engine-ddl-through-the-public-factory).
      */
     private function detectDialect(): string
     {

@@ -2285,7 +2285,7 @@ class Database implements DatabaseAdapter
     private static function firebirdDriverPreference(#[\SensitiveParameter] string $url): string
     {
         // The shared URL rule (a '?' inside the password is not the query), and
-        // ADR-0109: an option Firebird does not honour is refused here, before
+        // ADR-0113: an option Firebird does not honour is refused here, before
         // any driver is picked or connected.
         $raw = FirebirdAdapter::urlOptions($url)['driver'] ?? '';
         if ($raw === '') {

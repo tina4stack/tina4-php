@@ -199,7 +199,7 @@ class MigrationContractTest extends TestCase
             // trustServerCertificate: ext-sqlsrv (ODBC Driver 18) encrypts and
             // verifies by default, so it cannot reach the lab/CI server's
             // self-signed certificate without it; pdo_dblib accepts it as the
-            // no-op it is there (ADR-0109).
+            // no-op it is there (ADR-0113).
             sprintf('mssql://%s:%d/%s?trustServerCertificate=true', self::mssqlHost(), self::mssqlPort(), getenv('TINA4_TEST_MSSQL_DB') ?: 'tina4_test'),
             null,
             getenv('TINA4_TEST_MSSQL_USERNAME') ?: 'sa',

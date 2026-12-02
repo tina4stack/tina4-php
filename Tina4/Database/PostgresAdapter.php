@@ -585,7 +585,7 @@ class PostgresAdapter implements DatabaseAdapter
     {
         // A URL option's value can be a secret (sslpassword, say) that the
         // libpq-keyword redaction does not know, so every keyword other than
-        // the endpoint ones shows its name only (ADR-0109).
+        // the endpoint ones shows its name only (ADR-0113).
         $named = preg_replace(
             '/(?<![A-Za-z0-9_])(?!(?:host|port|dbname|user|password|connect_timeout)=)([A-Za-z_][A-Za-z0-9_]*)='
             . "(?:'(?:[^'\\\\]|\\\\.)*'|\\S+)/",
@@ -694,13 +694,13 @@ class PostgresAdapter implements DatabaseAdapter
             $dsn .= 'password=' . self::quoteDsnValue($pass) . ' ';
         }
 
-        // ADR-0109: the query is libpq keywords. They used to be dropped, so
+        // ADR-0113: the query is libpq keywords. They used to be dropped, so
         // `?sslmode=require` connected in plain text. libpq refuses a keyword
         // it does not know; Tina4 refuses the endpoint/credential ones.
         return trim($dsn . self::optionKeywords($parts['query'] ?? null));
     }
 
-    /** The URL query as quoted libpq conninfo keywords (ADR-0109). */
+    /** The URL query as quoted libpq conninfo keywords (ADR-0113). */
     private static function optionKeywords(#[\SensitiveParameter] ?string $query): string
     {
         $conninfo = '';
@@ -718,7 +718,7 @@ class PostgresAdapter implements DatabaseAdapter
     private const URL_ONLY_KEYWORDS = ['host', 'hostaddr', 'port', 'dbname', 'user', 'password', 'passfile', 'service'];
 
     /**
-     * A postgres URL's query as libpq keywords (ADR-0109), shared by the
+     * A postgres URL's query as libpq keywords (ADR-0113), shared by the
      * ext-pgsql and pdo_pgsql adapters. Any libpq keyword passes through -
      * libpq validates it - except the URL-only ones; a repeated key, or a
      * malformed escape, is refused. Nothing here echoes a value.

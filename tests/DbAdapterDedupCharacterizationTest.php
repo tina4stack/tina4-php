@@ -140,7 +140,7 @@ class DbAdapterDedupCharacterizationTest extends TestCase
     public function testMssqlParsesFullUrl(): void
     {
         $this->assertSame(
-            // ADR-0109 / tina4-nodejs#229: the query is options, never the database name.
+            // ADR-0113 / tina4-nodejs#229: the query is options, never the database name.
             [
                 'host' => 'h', 'port' => 1434, 'username' => 'sa', 'password' => 'pw', 'database' => 'db',
                 'options' => ['encrypt' => ['true']],

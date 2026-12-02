@@ -117,7 +117,7 @@ class MySQLAdapter implements DatabaseAdapter
         }
 
         $params = $this->parseConnection($this->connectionString);
-        // ADR-0109: refused before connecting, never dropped.
+        // ADR-0113: refused before connecting, never dropped.
         $options = \Tina4\DatabaseUrl::requireOptions('mysql', $params['options'], ['charset' => null]);
 
         // PHP's mysqli has a known quirk where host == "localhost" triggers

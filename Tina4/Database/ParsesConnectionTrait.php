@@ -62,7 +62,7 @@ trait ParsesConnectionTrait
                 'username' => isset($parts['user']) ? urldecode($parts['user']) : $this->username,
                 'password' => isset($parts['pass']) ? urldecode($parts['pass']) : $this->password,
                 'database' => ltrim($parts['path'] ?? '', '/'),
-                // ADR-0109: the query is connection options, never the
+                // ADR-0113: the query is connection options, never the
                 // database name. The adapter decides which it honours.
                 'options' => \Tina4\DatabaseUrl::queryOptions($parts['query'] ?? null),
             ];

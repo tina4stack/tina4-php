@@ -834,7 +834,7 @@ class FirebirdAdapter implements DatabaseAdapter
     }
 
     /**
-     * The Firebird URL's query options (ADR-0109): `charset`, and `driver`
+     * The Firebird URL's query options (ADR-0113): `charset`, and `driver`
      * (PHP alone has two Firebird drivers). Any other key, or a repeated one,
      * is refused before connecting - Firebird used to read `charset` and drop
      * the rest silently. A value that is not a URL has no options.

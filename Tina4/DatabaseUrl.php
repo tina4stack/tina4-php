@@ -103,7 +103,7 @@ class DatabaseUrl implements \JsonSerializable
     public readonly ?string $password;
 
     /**
-     * The URL's query string as connection options (ADR-0109): key => the
+     * The URL's query string as connection options (ADR-0113): key => the
      * ordered list of its values, percent-decoded once, `+` kept as `+`.
      * Empty for sqlite, whose text after the scheme is a path, not a URL.
      *
@@ -747,7 +747,7 @@ class DatabaseUrl implements \JsonSerializable
     }
 
     /**
-     * A URL query string as connection options (ADR-0109).
+     * A URL query string as connection options (ADR-0113).
      *
      * Split on '&', each segment at its first '='; an empty segment is
      * skipped and a key with no '=' has the value "". Keys and values are
@@ -797,7 +797,7 @@ class DatabaseUrl implements \JsonSerializable
     }
 
     /**
-     * Refuse a key given more than once (ADR-0109): which value would win
+     * Refuse a key given more than once (ADR-0113): which value would win
      * differs by driver (libpq takes the last), so neither is guessed.
      *
      * @param array<string, list<string>> $options
@@ -814,7 +814,7 @@ class DatabaseUrl implements \JsonSerializable
 
     /**
      * Check URL options against what a provider honours and return them as
-     * key => single value (ADR-0109). Refused before connecting: a key the
+     * key => single value (ADR-0113). Refused before connecting: a key the
      * provider does not honour, a repeated key, a value outside the allowed
      * set. The message names the engine and the KEY, never the value.
      *
