@@ -641,16 +641,9 @@ class PostgresAdapter implements DatabaseAdapter
      */
     private function safeDsn(#[\SensitiveParameter] string $dsn): string
     {
-        // A URL option's value can be a secret (sslpassword, say) that the
-        // libpq-keyword redaction does not know, so every keyword other than
-        // the endpoint ones shows its name only (ADR-0113).
-        $named = preg_replace(
-            '/(?<![A-Za-z0-9_])(?!(?:host|port|dbname|user|password|connect_timeout)=)([A-Za-z_][A-Za-z0-9_]*)='
-            . "(?:'(?:[^'\\\\]|\\\\.)*'|\\S+)/",
-            '$1=***',
-            $dsn
-        ) ?? $dsn;
-        return trim(\Tina4\DatabaseUrl::redact($named));
+        // The one rule also masks secret-valued options (sslpassword, an
+        // api_token - ADR-0113); sslmode and the like stay readable.
+        return trim(\Tina4\DatabaseUrl::redact($dsn));
     }
 
     /**
