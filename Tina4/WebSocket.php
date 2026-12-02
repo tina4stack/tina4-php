@@ -73,7 +73,8 @@ class WebSocket
 
     /**
      * @param int   $port   Port to listen on
-     * @param array $config Configuration: host, maxConnections
+     * @param array $config Configuration: host. The connection cap is the
+     *                      TINA4_WS_MAX_CONNECTIONS environment setting.
      */
     public function __construct(int $port = 8080, array $config = [])
     {
@@ -829,6 +830,30 @@ class WebSocket
         }
     }
 
+    /** Default for TINA4_WS_MAX_CONNECTIONS, the same 10000 as tina4-python. */
+    public const DEFAULT_MAX_CONNECTIONS = 10000;
+
+    /**
+     * The most open WebSocket connections a server holds, TINA4_WS_MAX_CONNECTIONS.
+     * A value that is not a positive whole number uses the default.
+     */
+    public static function maxConnections(): int
+    {
+        $raw = trim((string)($_ENV['TINA4_WS_MAX_CONNECTIONS'] ?? getenv('TINA4_WS_MAX_CONNECTIONS') ?: ''));
+        return ctype_digit($raw) && (int)$raw > 0 ? (int)$raw : self::DEFAULT_MAX_CONNECTIONS;
+    }
+
+    /**
+     * True when $open connections already reach TINA4_WS_MAX_CONNECTIONS: the
+     * next upgrade is answered 503 before the handshake. A connection that
+     * closes frees its slot. Counts the connections of the process that owns
+     * the sockets (in a TINA4_SERVE_WORKERS pool, each worker's own).
+     */
+    public static function atConnectionCap(int $open): bool
+    {
+        return $open >= self::maxConnections();
+    }
+
     /** Default for TINA4_WS_MAX_FRAME_SIZE, the same 1 MiB as tina4-python. */
     public const DEFAULT_MAX_FRAME_SIZE = 1048576;
 
@@ -964,6 +989,14 @@ class WebSocket
         [$authPayload, $ok] = self::wsAuthorized($route, $headers, $queryString);
         if (!$ok) {
             @fwrite($socket, "HTTP/1.1 401 Unauthorized\r\n\r\n");
+            @fclose($socket);
+            return;
+        }
+
+        // Connection cap (TINA4_WS_MAX_CONNECTIONS, default 10000): past it the
+        // upgrade is answered 503 before the handshake. Mirrors Python.
+        if (self::atConnectionCap(count($this->clients))) {
+            @fwrite($socket, "HTTP/1.1 503 Service Unavailable\r\n\r\n");
             @fclose($socket);
             return;
         }
