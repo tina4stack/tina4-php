@@ -194,6 +194,18 @@ class PdoPostgresAdapter implements DatabaseAdapter
         if ($dbname !== '') {
             $dsn .= ";dbname={$dbname}";
         }
+        // ADR-0109: the query is libpq keywords (the same rule as the
+        // ext-pgsql adapter). pdo_pgsql hands the DSN to libpq after turning
+        // each ';' into a space, so a value is libpq-quoted and may not hold a
+        // ';' (it would be changed, silently, into a space).
+        foreach (PostgresAdapter::libpqOptions($parts['query'] ?? null) as $key => $value) {
+            if (str_contains($value, ';')) {
+                throw new \InvalidArgumentException(
+                    "DatabaseUrl: invalid value for option '{$key}' for postgres (expected: a value without ';' on pdo_pgsql)"
+                );
+            }
+            $dsn .= ";{$key}=" . PostgresAdapter::quoteDsnValue($value);
+        }
         return [$dsn, $user, $pass, []];
     }
 

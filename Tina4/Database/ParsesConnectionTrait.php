@@ -50,7 +50,7 @@ trait ParsesConnectionTrait
      *
      * @param string $input       A connection URL, or a bare host, or ''
      * @param int    $defaultPort The engine's default port when the URL omits one
-     * @return array{host:string, port:int, username:string, password:string, database:string}
+     * @return array{host:string, port:int, username:string, password:string, database:string, options:array<string, list<string>>}
      */
     private function parseUrlConnection(#[\SensitiveParameter] string $input, int $defaultPort): array
     {
@@ -62,6 +62,9 @@ trait ParsesConnectionTrait
                 'username' => isset($parts['user']) ? urldecode($parts['user']) : $this->username,
                 'password' => isset($parts['pass']) ? urldecode($parts['pass']) : $this->password,
                 'database' => ltrim($parts['path'] ?? '', '/'),
+                // ADR-0109: the query is connection options, never the
+                // database name. The adapter decides which it honours.
+                'options' => \Tina4\DatabaseUrl::queryOptions($parts['query'] ?? null),
             ];
         }
 
@@ -71,6 +74,7 @@ trait ParsesConnectionTrait
             'username' => $this->username,
             'password' => $this->password,
             'database' => $this->database,
+            'options' => [],
         ];
     }
 

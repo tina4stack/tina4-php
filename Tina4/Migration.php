@@ -1702,33 +1702,31 @@ class Migration
     }
 
     /**
-     * Resolve the SQL dialect for engine-aware DDL (the bookkeeping table),
-     * unwrapping any Database / CachedDatabase facade to the concrete adapter.
-     * Mirrors ORM::detectDialect(). Returns postgresql | mysql | mssql |
-     * firebird | sqlite (sqlite is the safe default).
+     * Resolve the SQL dialect for engine-aware DDL (the bookkeeping table)
+     * from the adapter's canonical engine name. Returns postgresql | mysql |
+     * mssql | firebird | sqlite (sqlite is the safe default).
+     *
+     * getDatabaseType() is part of the DatabaseAdapter contract, and every
+     * wrapper (the Database facade, CachedDatabase) forwards it to the
+     * concrete adapter, so it answers through any wrapping. It replaced an
+     * unwrap-then-instanceof walk that only knew wrappers exposing
+     * getAdapter(): tina4-nodejs#227 was the same shape keyed on a class NAME,
+     * which a bundler renamed, and every PostgreSQL app there got SQLite DDL
+     * (ADR-0109; migrations_contract.json engine-ddl-through-the-public-factory).
      */
     private function detectDialect(): string
     {
-        $adapter = $this->db;
-        while (is_object($adapter) && method_exists($adapter, 'getAdapter')) {
-            $next = $adapter->getAdapter();
-            if ($next === $adapter || !$next instanceof \Tina4\Database\DatabaseAdapter) {
-                break;
-            }
-            $adapter = $next;
+        try {
+            $engine = strtolower($this->db?->getDatabaseType() ?? '');
+        } catch (\Throwable) {
+            $engine = '';
         }
 
         return match (true) {
-            $adapter instanceof \Tina4\Database\PostgresAdapter,
-            $adapter instanceof \Tina4\Database\PdoPostgresAdapter => 'postgresql',
-            $adapter instanceof \Tina4\Database\MySQLAdapter    => 'mysql',
-            $adapter instanceof \Tina4\Database\MSSQLAdapter    => 'mssql',
-            $adapter instanceof \Tina4\Database\FirebirdAdapter,
-            $adapter instanceof \Tina4\Database\PdoFirebirdAdapter => 'firebird',
-            // PdoSqliteAdapter (and the native SQLite3Adapter) fall through to
-            // the sqlite default. The pdo_* fallback adapters MUST be matched
-            // here or engine-aware DDL (e.g. the bookkeeping table) misfires —
-            // pdo_firebird would otherwise emit SQLite AUTOINCREMENT on Firebird.
+            str_starts_with($engine, 'postgres') => 'postgresql',
+            $engine === 'mysql' => 'mysql',
+            $engine === 'mssql' || $engine === 'sqlserver' => 'mssql',
+            $engine === 'firebird' => 'firebird',
             default => 'sqlite',
         };
     }

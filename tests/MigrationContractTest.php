@@ -196,7 +196,11 @@ class MigrationContractTest extends TestCase
             $this->markTestSkipped('[needs:mssql] ' . sprintf('MSSQL not reachable at %s:%d', self::mssqlHost(), self::mssqlPort()));
         }
         return new Database(
-            sprintf('mssql://%s:%d/%s', self::mssqlHost(), self::mssqlPort(), getenv('TINA4_TEST_MSSQL_DB') ?: 'tina4_test'),
+            // trustServerCertificate: ext-sqlsrv (ODBC Driver 18) encrypts and
+            // verifies by default, so it cannot reach the lab/CI server's
+            // self-signed certificate without it; pdo_dblib accepts it as the
+            // no-op it is there (ADR-0109).
+            sprintf('mssql://%s:%d/%s?trustServerCertificate=true', self::mssqlHost(), self::mssqlPort(), getenv('TINA4_TEST_MSSQL_DB') ?: 'tina4_test'),
             null,
             getenv('TINA4_TEST_MSSQL_USERNAME') ?: 'sa',
             getenv('TINA4_TEST_MSSQL_PASSWORD') !== false ? getenv('TINA4_TEST_MSSQL_PASSWORD') : 'TinaSQL123!Secure'
@@ -225,6 +229,74 @@ class MigrationContractTest extends TestCase
             $this->markTestSkipped('[needs:firebird] ' . sprintf('Firebird cannot connect at %s — %s', $url, $failure->getMessage()));
         }
         return $db;
+    }
+
+    // ── engine-ddl-through-the-public-factory ───────────────────────────────
+
+    /**
+     * tina4-nodejs#227 held for PHP: migrate() on a database opened through the
+     * PUBLIC factory, with the query cache on (so the adapter an app holds is
+     * the Database facade over a CachedDatabase), must create tina4_migration
+     * with the engine's own DDL and apply the file. Node read the engine from a
+     * class name a bundler renamed and emitted SQLite's AUTOINCREMENT on
+     * PostgreSQL; its tests drove raw adapters and stayed green. Real
+     * PostgreSQL, MySQL and SQL Server; the ledger table is dropped first so
+     * the engine DDL really runs.
+     */
+    public function testTrackingTableUsesEngineDdlThroughThePublicFactory(): void
+    {
+        $engines = [
+            'postgresql' => fn() => $this->pgOrSkip(),
+            'mysql' => fn() => $this->mysqlOrSkip(),
+            'mssql' => fn() => $this->mssqlOrSkip(),
+        ];
+        $previous = getenv('TINA4_DB_CACHE');
+        putenv('TINA4_DB_CACHE=true');
+        $_ENV['TINA4_DB_CACHE'] = 'true';
+        try {
+            foreach ($engines as $engine => $open) {
+                $db = $open();
+                try {
+                    $this->assertTrue($db->cacheStats()['enabled'], "{$engine}: the query cache wrapper is not in play");
+                    $this->assertSame($engine, strtolower($db->getDatabaseType()));
+                    foreach (['a2php_mig_widgets', 'tina4_migration'] as $table) {
+                        try {
+                            $db->execute("DROP TABLE {$table}");
+                            $db->commit();
+                        } catch (\Throwable) {
+                            // absent - nothing to drop
+                        }
+                    }
+                    $file = '000001_create_a2php_mig_widgets.sql';
+                    file_put_contents(
+                        $this->migrationsDir . '/' . $file,
+                        'CREATE TABLE a2php_mig_widgets (id INTEGER PRIMARY KEY, name VARCHAR(20))'
+                    );
+
+                    $migration = new Migration($db, $this->migrationsDir);
+                    $this->assertSame($engine, $this->invokePrivate($migration, 'detectDialect'));
+                    $result = $migration->migrate();
+
+                    $this->assertSame([], $result['errors'], "{$engine}: " . json_encode($result['errors']));
+                    $this->assertSame([$file], $result['applied'], "{$engine}: the migration did not apply");
+                    $this->assertTrue($db->tableExists('tina4_migration'), "{$engine}: no ledger table");
+                    $row = $db->fetchOne(
+                        'SELECT migration_name FROM tina4_migration WHERE migration_name = :n',
+                        [':n' => $file]
+                    );
+                    $this->assertNotNull($row, "{$engine}: the ledger row is missing");
+
+                    $db->execute('DROP TABLE a2php_mig_widgets');
+                    $db->commit();
+                    $this->cleanLedgerRow($db, $file);
+                } finally {
+                    $db->close();
+                }
+            }
+        } finally {
+            $previous === false ? putenv('TINA4_DB_CACHE') : putenv("TINA4_DB_CACHE={$previous}");
+            unset($_ENV['TINA4_DB_CACHE']);
+        }
     }
 
     // ── ledger-row-commits-atomically-with-ddl ──────────────────────────────

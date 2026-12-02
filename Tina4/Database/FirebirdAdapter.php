@@ -819,19 +819,8 @@ class FirebirdAdapter implements DatabaseAdapter
      */
     public static function resolveCharset(#[\SensitiveParameter] string $connectionString, ?string $charsetArg = null): string
     {
-        $urlCharset = null;
-        if (str_contains($connectionString, '://')) {
-            // The shared URL rule: a '?' inside the password is not the query.
-            $query = \Tina4\DatabaseUrl::tryParseParts($connectionString)['query'] ?? null;
-            if (is_string($query) && $query !== '') {
-                parse_str($query, $params);
-                if (isset($params['charset']) && is_string($params['charset']) && $params['charset'] !== '') {
-                    $urlCharset = $params['charset'];
-                }
-            }
-        }
-
-        if ($urlCharset !== null) {
+        $urlCharset = self::urlOptions($connectionString)['charset'] ?? '';
+        if ($urlCharset !== '') {
             return $urlCharset;
         }
         if ($charsetArg !== null && $charsetArg !== '') {
@@ -843,6 +832,36 @@ class FirebirdAdapter implements DatabaseAdapter
         }
         return 'UTF8';
     }
+
+    /**
+     * The Firebird URL's query options (ADR-0109): `charset`, and `driver`
+     * (PHP alone has two Firebird drivers). Any other key, or a repeated one,
+     * is refused before connecting - Firebird used to read `charset` and drop
+     * the rest silently. A value that is not a URL has no options.
+     *
+     * @return array<string, string>
+     * @throws \InvalidArgumentException
+     */
+    public static function urlOptions(#[\SensitiveParameter] string $connectionString): array
+    {
+        $options = \Tina4\DatabaseUrl::requireOptions(
+            'firebird',
+            \Tina4\DatabaseUrl::optionsOf($connectionString),
+            ['charset' => null, 'driver' => null],
+        );
+        if (isset($options['driver'])
+            && !in_array(strtolower(trim($options['driver'])), self::DRIVER_CHOICES, true)
+        ) {
+            throw new \InvalidArgumentException(
+                "DatabaseUrl: invalid value for option 'driver' for firebird (expected: "
+                . implode(', ', self::DRIVER_CHOICES) . ')'
+            );
+        }
+        return $options;
+    }
+
+    /** The `?driver=` values: pdo_firebird, or ext-interbase (and their aliases). */
+    public const DRIVER_CHOICES = ['pdo', 'pdo_firebird', 'interbase', 'ibase', 'firebird'];
 
     public static function normalizeDbIdentifier(string $rawPath): string
     {

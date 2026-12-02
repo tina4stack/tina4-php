@@ -103,6 +103,20 @@ class DatabaseUrl implements \JsonSerializable
     public readonly ?string $password;
 
     /**
+     * The URL's query string as connection options (ADR-0109): key => the
+     * ordered list of its values, percent-decoded once, `+` kept as `+`.
+     * Empty for sqlite, whose text after the scheme is a path, not a URL.
+     *
+     * The query is never part of $database. Which keys a provider honours is
+     * the adapter's call ({@see self::requireOptions()}); an option it cannot
+     * honour is refused before connecting, never dropped. Not shown by
+     * __debugInfo()/jsonSerialize(): an option value can be a secret.
+     *
+     * @var array<string, list<string>>
+     */
+    public readonly array $options;
+
+    /**
      * Parse a DATABASE_URL string.
      *
      * @param string $url The database URL to parse
@@ -151,6 +165,7 @@ class DatabaseUrl implements \JsonSerializable
         // path downstream, which is exactly why nobody reported it.
         $path = $parts['path'] ?? '';
         $this->database = str_starts_with($path, '/') ? substr($path, 1) : $path;
+        $this->options = self::queryOptions($parts['query'] ?? null);
     }
 
     /**
@@ -166,6 +181,7 @@ class DatabaseUrl implements \JsonSerializable
             $this->database = ':memory:';
             $this->username = null;
             $this->password = null;
+            $this->options = [];
             return true;
         }
 
@@ -200,6 +216,7 @@ class DatabaseUrl implements \JsonSerializable
         $this->database = $rest;
         $this->username = null;
         $this->password = null;
+        $this->options = [];
         return true;
     }
 
@@ -727,6 +744,109 @@ class DatabaseUrl implements \JsonSerializable
                 self::REFUSED_AMBIGUOUS_PORT
             );
         }
+    }
+
+    /**
+     * A URL query string as connection options (ADR-0109).
+     *
+     * Split on '&', each segment at its first '='; an empty segment is
+     * skipped and a key with no '=' has the value "". Keys and values are
+     * percent-decoded ONCE, strictly: a '%' not followed by two hex digits is
+     * refused, and '+' stays '+' (this is a URL, not a form). Order and
+     * repeats are kept - whether a repeat is allowed is the provider's call.
+     *
+     * The refusal never repeats the query: an option value can be a secret.
+     *
+     * @param string|null $query The query, without its leading '?'
+     * @return array<string, list<string>>
+     * @throws \InvalidArgumentException On malformed percent-encoding
+     */
+    public static function queryOptions(#[\SensitiveParameter] ?string $query): array
+    {
+        if ($query === null || $query === '') {
+            return [];
+        }
+        if (preg_match('/%(?![0-9A-Fa-f]{2})/', $query) === 1) {
+            throw new \InvalidArgumentException('DatabaseUrl: malformed percent-encoding in the query');
+        }
+        $options = [];
+        foreach (explode('&', $query) as $segment) {
+            if ($segment === '') {
+                continue;
+            }
+            $eq = strpos($segment, '=');
+            $key = rawurldecode($eq === false ? $segment : substr($segment, 0, $eq));
+            $options[$key][] = $eq === false ? '' : rawurldecode(substr($segment, $eq + 1));
+        }
+        return $options;
+    }
+
+    /**
+     * The options of a connection URL, or [] for a value that is not a URL
+     * (a bare host, a libpq key=value string, a file path).
+     *
+     * @return array<string, list<string>>
+     * @throws \InvalidArgumentException On malformed percent-encoding
+     */
+    public static function optionsOf(#[\SensitiveParameter] string $connectionString): array
+    {
+        if (!str_contains($connectionString, '://')) {
+            return [];
+        }
+        return self::queryOptions(self::tryParseParts($connectionString)['query'] ?? null);
+    }
+
+    /**
+     * Refuse a key given more than once (ADR-0109): which value would win
+     * differs by driver (libpq takes the last), so neither is guessed.
+     *
+     * @param array<string, list<string>> $options
+     * @throws \InvalidArgumentException
+     */
+    public static function refuseRepeatedOptions(array $options): void
+    {
+        foreach ($options as $key => $values) {
+            if (count($values) > 1) {
+                throw new \InvalidArgumentException("DatabaseUrl: option '{$key}' is given more than once");
+            }
+        }
+    }
+
+    /**
+     * Check URL options against what a provider honours and return them as
+     * key => single value (ADR-0109). Refused before connecting: a key the
+     * provider does not honour, a repeated key, a value outside the allowed
+     * set. The message names the engine and the KEY, never the value.
+     *
+     * @param array<string, list<string>> $options
+     * @param array<string, list<string>|null> $honoured key => allowed values (null = any)
+     * @param bool $caseInsensitive Compare values case-insensitively (returns them lower-cased)
+     * @return array<string, string>
+     * @throws \InvalidArgumentException
+     */
+    public static function requireOptions(string $engine, array $options, array $honoured, bool $caseInsensitive = false): array
+    {
+        self::refuseRepeatedOptions($options);
+        $checked = [];
+        foreach ($options as $key => $values) {
+            $key = (string) $key;
+            if (!array_key_exists($key, $honoured)) {
+                throw new \InvalidArgumentException(
+                    "DatabaseUrl: unsupported option '{$key}' for {$engine} (supported: "
+                    . implode(', ', array_keys($honoured)) . ')'
+                );
+            }
+            $value = $caseInsensitive ? strtolower($values[0]) : $values[0];
+            $allowed = $honoured[$key];
+            if ($allowed !== null && !in_array($value, $allowed, true)) {
+                throw new \InvalidArgumentException(
+                    "DatabaseUrl: invalid value for option '{$key}' for {$engine} (expected: "
+                    . implode(', ', $allowed) . ')'
+                );
+            }
+            $checked[$key] = $value;
+        }
+        return $checked;
     }
 
     /**

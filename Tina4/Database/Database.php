@@ -2284,15 +2284,10 @@ class Database implements DatabaseAdapter
      */
     private static function firebirdDriverPreference(#[\SensitiveParameter] string $url): string
     {
-        $raw = '';
-        if (str_contains($url, '://')) {
-            // The shared URL rule: a '?' inside the password is not the query.
-            $query = \Tina4\DatabaseUrl::tryParseParts($url)['query'] ?? null;
-            if (is_string($query) && $query !== '') {
-                parse_str($query, $params);
-                $raw = (string) ($params['driver'] ?? '');
-            }
-        }
+        // The shared URL rule (a '?' inside the password is not the query), and
+        // ADR-0109: an option Firebird does not honour is refused here, before
+        // any driver is picked or connected.
+        $raw = FirebirdAdapter::urlOptions($url)['driver'] ?? '';
         if ($raw === '') {
             $raw = (string) (\Tina4\DotEnv::getEnv('TINA4_FIREBIRD_DRIVER') ?? '');
         }
