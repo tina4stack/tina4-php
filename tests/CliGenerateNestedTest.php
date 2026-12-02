@@ -198,14 +198,14 @@ class CliGenerateNestedTest extends TestCase
     }
 
     /**
-     * A failure the dry run cannot foresee: `tests/` exists but is not writable,
-     * so the route files land and the co-emitted test then fails. The generate
-     * must roll the route back, exit non-zero and never claim "Created".
+     * A failure the dry run cannot foresee, because it only exists in the real
+     * tree: `tests` cannot be created, so the route files land first and the
+     * co-emitted test then fails. The generate must roll the route back, exit
+     * non-zero and never claim "Created".
      */
     public function testAWriteFailureAfterEarlierWritesRollsBack(): void
     {
-        mkdir($this->dir . '/tests');
-        $restore = $this->denyWrites($this->dir . '/tests');
+        $restore = $this->blockTestsFolder();
         try {
             $before = $this->tree();
             [$code, $out, $err] = $this->cli('generate', 'route', 'reports/sales');
@@ -219,22 +219,25 @@ class CliGenerateNestedTest extends TestCase
         }
     }
 
-    /** Make $dir unwritable for this user (works on Windows and POSIX); returns the undo. */
-    private function denyWrites(string $dir): callable
+    /**
+     * Make `tests/` impossible to create, even for root (CI containers): POSIX
+     * gets a dangling symlink in its place, Windows (no unprivileged symlinks) a
+     * read-only existing folder. Returns the undo.
+     */
+    private function blockTestsFolder(): callable
     {
-        if (PHP_OS_FAMILY === 'Windows') {
-            $user = getenv('USERNAME');
-            exec('icacls ' . escapeshellarg($dir) . ' /deny ' . escapeshellarg($user . ':(OI)(CI)(WD,AD)') . ' 2>&1');
-            $undo = fn() => exec('icacls ' . escapeshellarg($dir) . ' /remove:d ' . escapeshellarg($user) . ' 2>&1');
-        } else {
-            chmod($dir, 0555);
-            $undo = fn() => chmod($dir, 0755);
+        $tests = $this->dir . '/tests';
+        if (PHP_OS_FAMILY !== 'Windows') {
+            symlink($this->dir . '/does-not-exist', $tests);
+            return fn() => @unlink($tests);
         }
-        $probe = @file_put_contents($dir . '/.probe', 'x');
-        if ($probe !== false) {
-            @unlink($dir . '/.probe');
+        mkdir($tests);
+        $user = (string)getenv('USERNAME');
+        exec('icacls ' . escapeshellarg($tests) . ' /deny ' . escapeshellarg($user . ':(OI)(CI)(WD,AD)') . ' 2>&1');
+        $undo = fn() => exec('icacls ' . escapeshellarg($tests) . ' /remove:d ' . escapeshellarg($user) . ' 2>&1');
+        if (@file_put_contents($tests . '/.probe', 'x') !== false) {
             $undo();
-            $this->fail('this host cannot make a folder read-only (running as an administrator/root?)');
+            $this->fail('could not make tests/ read-only on this host');
         }
         return $undo;
     }
