@@ -1896,6 +1896,19 @@ HTML;
             return;
         }
 
+        // The handler already sent its status line, headers and part of its
+        // body itself (echo + flush), so the response has started and its
+        // status can no longer change. An error response after that is logged
+        // by the router and ends here with no further body - no error page
+        // appended to what the client already has. Anything else keeps its
+        // body, without a second http_response_code().
+        if (headers_sent()) {
+            if (($response->getStatusCode() ?? 200) < 500) {
+                echo $response->getBody();
+            }
+            return;
+        }
+
         http_response_code($response->getStatusCode() ?? 200);
         foreach ($response->getHeaders() as $name => $value) {
             if (!headers_sent()) {
