@@ -2237,32 +2237,36 @@ PHP;
         // Create Dockerfile
         if (!file_exists($targetDir . 'Dockerfile')) {
             $dockerfile = <<<'DOCKERFILE'
-# Build stage
-FROM php:8.4-cli AS build
+# Build stage. NTS (non-thread-safe) on purpose: from PHP 8.6 the php:8.6-cli-*
+# tags are the thread-safe (ZTS) build, and tina4 serve forks per request, so
+# ZTS buys nothing. PHP 8.6 images no longer bundle mbstring, so it is built here.
+FROM php:8.6-nts-alpine3.23 AS build
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y unzip git \
-    && rm -rf /var/lib/apt/lists/*
+RUN apk add --no-cache unzip git
 
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 COPY --from=mlocati/php-extension-installer /usr/bin/install-php-extensions /usr/bin/install-php-extensions
-RUN install-php-extensions sqlite3 opcache
+RUN install-php-extensions sqlite3 opcache mbstring
 
 COPY composer.json composer.lock* ./
 RUN composer install --no-dev --optimize-autoloader --no-scripts
 COPY . .
 
 # Runtime stage
-FROM php:8.4-cli
+FROM php:8.6-nts-alpine3.23
 WORKDIR /app
 
 COPY --from=mlocati/php-extension-installer /usr/bin/install-php-extensions /usr/bin/install-php-extensions
-RUN install-php-extensions sqlite3 opcache
+RUN install-php-extensions sqlite3 opcache mbstring && \
+    rm -f /usr/bin/install-php-extensions
 
 COPY --from=build /app .
 
 ENV HOST=0.0.0.0
 ENV PORT=7145
+ENV TINA4_OVERRIDE_CLIENT=true
+ENV TINA4_DEBUG=false
 EXPOSE 7145
 CMD ["php", "__TINA4_BIN__", "serve", "--host", "0.0.0.0", "--port", "7145", "--production"]
 DOCKERFILE;

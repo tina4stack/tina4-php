@@ -70,8 +70,15 @@
 # pushed. Without that gate this file will rot again.
 # ---------------------------------------------------------------------------
 
+# BASE IMAGE: the NTS (non-thread-safe) build, on purpose. From PHP 8.6 the
+# `php:8.6-cli-*` tags are the thread-safe (ZTS) build; tina4 serve forks per
+# request, so ZTS buys nothing and costs speed. Never use `-cli-` for 8.6+.
+# PHP 8.6 images no longer bundle mbstring (8.4 did), so it is compiled below
+# to keep `php -m` identical to the previous image; install-php-extensions adds
+# oniguruma-dev only for the build, then removes it and keeps the runtime lib.
+
 # -- Stage 1: composer install ----------------------------------------------
-FROM php:8.4.27-cli-alpine3.23 AS composer-stage
+FROM php:8.6.0-nts-alpine3.23 AS composer-stage
 WORKDIR /build
 RUN apk add --no-cache unzip git
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
@@ -88,7 +95,7 @@ COPY . .
 RUN composer dump-autoload --no-dev --optimize
 
 # -- Stage 2: lean Alpine runtime -------------------------------------------
-FROM php:8.4.27-cli-alpine3.23
+FROM php:8.6.0-nts-alpine3.23
 COPY LICENSE NOTICE COMMERCIAL-LICENSE.md /usr/share/licenses/tina4/
 
 WORKDIR /app
@@ -96,7 +103,7 @@ WORKDIR /app
 # SQLite + OPcache only -- add database extensions in your own Dockerfile
 # (see DEPLOYING.md).
 COPY --from=mlocati/php-extension-installer /usr/bin/install-php-extensions /usr/bin/
-RUN install-php-extensions sqlite3 pdo_sqlite opcache && \
+RUN install-php-extensions sqlite3 pdo_sqlite opcache mbstring && \
     rm -rf /usr/bin/install-php-extensions /var/cache/apk/*
 
 RUN echo "opcache.enable=1" >> /usr/local/etc/php/conf.d/opcache.ini && \
