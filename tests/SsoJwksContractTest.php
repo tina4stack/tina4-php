@@ -115,17 +115,21 @@ final class SsoJwksContractTest extends TestCase
             }
             self::$keys[$name] = ['private' => $private, 'pem' => $details['key'], 'jwk' => array_replace($jwk, $spec['jwk'])];
         }
-        self::$stateDir = sys_get_temp_dir() . '/tina4-sso-jwks-' . bin2hex(random_bytes(5));
-        mkdir(self::$stateDir);
-        file_put_contents(self::$stateDir . '/state.json', json_encode(['issuer' => '', 'with_jwks_uri' => true,
-            'keys' => [], 'id_token' => null, 'userinfo' => []]));
-        self::$server = TestServer::start(__DIR__ . '/fixtures/sso_jwks_provider.php', ['TINA4_TEST_SSO_STATE' => self::$stateDir]);
+        self::$server = TestServer::start(__DIR__ . '/fixtures/sso_jwks_provider.php');
+        // The router finds its state by its own port, so no environment is passed.
+        self::$stateDir = sys_get_temp_dir() . '/tina4-sso-jwks-provider-' . parse_url(self::$server->base(), PHP_URL_PORT);
+        if (!is_dir(self::$stateDir)) {
+            mkdir(self::$stateDir);
+        }
     }
 
     public static function tearDownAfterClass(): void
     {
         self::$server?->stop();
         self::$server = null;
+        @unlink(self::$stateDir . '/state.json');
+        @unlink(self::$stateDir . '/fetches');
+        @rmdir(self::$stateDir);
     }
 
     protected function setUp(): void

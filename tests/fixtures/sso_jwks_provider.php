@@ -11,13 +11,14 @@
 /*
  * A real OIDC provider for SsoJwksContractTest, served by `php -S`: discovery,
  * JWKS, token and UserInfo endpoints over a real loopback socket. The test writes
- * what to publish into state.json in TINA4_TEST_SSO_STATE; the JWKS endpoint counts
- * its fetches in that directory so the test can assert the cache's refetch rule.
+ * what to publish into state.json in a temp directory named after this server's
+ * port (unique per server); the JWKS endpoint counts its fetches there so the test
+ * can assert the cache's refetch rule.
  */
 
 declare(strict_types=1);
 
-$dir = (string)getenv('TINA4_TEST_SSO_STATE');
+$dir = sys_get_temp_dir() . '/tina4-sso-jwks-provider-' . (int)$_SERVER['SERVER_PORT'];
 $state = json_decode((string)file_get_contents($dir . '/state.json'), true, 512, JSON_THROW_ON_ERROR);
 $issuer = $state['issuer'];
 $path = parse_url((string)$_SERVER['REQUEST_URI'], PHP_URL_PATH);
