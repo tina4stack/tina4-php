@@ -121,6 +121,13 @@ $INPUT_TYPE_MAP = [
 // and throw (never print "Created" after a failed write).
 $GLOBALS['TINA4_WRITTEN'] = ['files' => [], 'dirs' => []];
 
+/** Record paths this run created ('files' or 'dirs'); safe before tina4BeginWrites(). */
+function tina4Track(string $kind, string ...$paths): void
+{
+    $GLOBALS['TINA4_WRITTEN'] ??= ['files' => [], 'dirs' => []];
+    array_push($GLOBALS['TINA4_WRITTEN'][$kind], ...$paths);
+}
+
 function tina4BeginWrites(): void
 {
     $GLOBALS['TINA4_WRITTEN'] = ['files' => [], 'dirs' => []];
@@ -199,7 +206,7 @@ function tina4Mkdirs(string $dir): void
     if (!@mkdir($dir, 0755, true) && !is_dir($dir)) {
         throw new \RuntimeException("cannot create folder {$dir}");
     }
-    array_push($GLOBALS['TINA4_WRITTEN']['dirs'], ...$missing);
+    tina4Track('dirs', ...$missing);
 }
 
 function tina4WriteFile(string $path, string $content): void
@@ -209,7 +216,7 @@ function tina4WriteFile(string $path, string $content): void
     if (@file_put_contents($path, $content) === false) {
         throw new \RuntimeException("cannot write {$path}");
     }
-    $GLOBALS['TINA4_WRITTEN']['files'][] = $path;
+    tina4Track('files', $path);
 }
 
 /** Generators whose name may nest (`reports/sales`): the name IS a URL path. */
@@ -3599,7 +3606,7 @@ function copyCrudTemplates(): void
         if (!@copy($src, $dest)) {
             throw new \RuntimeException("cannot write {$dest}");
         }
-        $GLOBALS['TINA4_WRITTEN']['files'][] = $dest;
+        tina4Track('files', $dest);
         echo "  Created {$dest}\n";
     }
 }

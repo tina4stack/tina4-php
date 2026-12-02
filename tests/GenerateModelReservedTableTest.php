@@ -81,6 +81,7 @@ class GenerateModelReservedTableTest extends TestCase
         $functionNames = [
             'tableNameFromClass', 'pluralizeTable', 'toTableNameWithTransform',
             'resolveTable', 'parseFields', 'fieldsOrDefault', 'generateModel',
+            'tina4Mkdirs', 'tina4MissingDirs', 'tina4WriteFile', 'tina4AssertWritable', 'tina4Track',
         ];
 
         $tokens = token_get_all($source);

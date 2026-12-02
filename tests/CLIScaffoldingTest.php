@@ -85,6 +85,8 @@ class CLIScaffoldingTest extends TestCase
             // Co-emitted-test helpers (Phase 4): the shared writer + the per-
             // generator content builders the generators above now call.
             'writeTest', 'pascalCase', 'sampleLiteral',
+            // Checked-write helpers every generator now writes through (#232).
+            'tina4Mkdirs', 'tina4MissingDirs', 'tina4WriteFile', 'tina4AssertWritable', 'tina4Track',
             'emitModelTest', 'emitRouteStubTest', 'emitMiddlewareTest',
             'emitServiceTest', 'emitQueueTest', 'emitValidatorTest',
             'emitSeederTest', 'emitWebsocketTest', 'emitListenerTest',
