@@ -1064,6 +1064,14 @@ class McpDevTools
                     return '***REDACTED***';
                 }
             }
+            // A connection URL (TINA4_DATABASE_URL, a cache or queue URL) or a
+            // keyword DSN carries its secrets inside the value: userinfo
+            // passwords and secret-valued options go through the one rule.
+            if (str_contains($value, '://')
+                || preg_match('/(?:^|[;&?\s])[A-Za-z0-9_.\-]*(?:password|secret|token|pwd|pass)[A-Za-z0-9_.\-]*\s*=/i', $value)
+            ) {
+                return \Tina4\DatabaseUrl::redact($value);
+            }
             return $value;
         };
 

@@ -374,14 +374,18 @@ class DatabaseUrl implements \JsonSerializable
         }
 
         if ($authorityStart !== null) {
-            $value = self::maskCredentials($value, $authorityStart);
+            // A URL: its query is &-separated key=value pairs, so the value of a
+            // secret-valued option ends at the next '&' and the other options
+            // (sslmode=require, say) stay readable. The keyword rules below are
+            // for keyword=value DSNs, whose values end at ';' or a space.
+            return SecretUrlOptions::maskQuery(self::maskCredentials($value, $authorityStart), $authorityStart);
         } elseif (!$looksLikeKeywordDsn && str_contains($value, '@') && str_contains($value, ':')) {
             // No recognisable scheme, but "something:secret@host" - a URL with
             // its scheme mangled or missing ("postgres:u:pw@h", "u:pw@h").
             // Treat the whole value as the authority: everything from the
             // first ':' to the last '@' is masked. Over-redaction (the scheme
             // can be swallowed) is safe.
-            $value = self::maskCredentials($value, 0);
+            $value = SecretUrlOptions::maskQuery(self::maskCredentials($value, 0), 0);
         } elseif (!$looksLikeKeywordDsn) {
             // FAIL CLOSED: not a URL, not keyword=value, no user:secret@host.
             // "u:secret?x=1" used to pass straight through because it held an
@@ -399,7 +403,7 @@ class DatabaseUrl implements \JsonSerializable
         // until one looks like the next `keyword=` - so an unquoted password
         // with a space is swallowed whole instead of leaving its tail behind.
         return preg_replace(
-            '/\b(password|passwd|pwd)\s*=\s*('
+            '/(?<![A-Za-z0-9_])(' . SecretUrlOptions::KEY_PATTERN . ')\s*=\s*('
             . '\'(?:\\\\.|[^\'\\\\])*\''            // libpq single-quoted, backslash-escaped
             . '|"[^"]*"'                            // double-quoted
             . '|\{[^}]*\}'                          // ODBC braced
@@ -889,6 +893,9 @@ class DatabaseUrl implements \JsonSerializable
         if (is_string($secret) && strlen($secret) >= 3) {
             $message = str_replace([$secret, rawurldecode($secret)], self::REDACTED, $message);
         }
+        foreach (SecretUrlOptions::valuesIn($parts['query'] ?? null) as $optionSecret) {
+            $message = str_replace($optionSecret, self::REDACTED, $message);
+        }
         return $message;
     }
 
@@ -909,6 +916,7 @@ class DatabaseUrl implements \JsonSerializable
             'database' => $this->database,
             'username' => $this->username,
             'password' => $this->password === null ? null : self::REDACTED,
+            'options' => SecretUrlOptions::redact($this->options),
         ];
     }
 
