@@ -86,6 +86,9 @@ class Database implements DatabaseAdapter
     /** @var int Pool size (0 = single connection) */
     private int $poolSize = 0;
 
+    /** Connect hooks, shared with every adapter this Database opens (ADR-0110). */
+    private ConnectHooks $connectHooks;
+
     /** @var int Round-robin index for pool rotation */
     private int $poolIndex = 0;
 
@@ -177,6 +180,7 @@ class Database implements DatabaseAdapter
         $this->connectionsPid = (int) getmypid();
         $this->dbUsername = $username;
         $this->dbPassword = $password;
+        $this->connectHooks = new ConnectHooks();
 
         // TINA4_DB_POOL: env-level default for the connection pool size.
         // The constructor arg wins when explicitly nonzero; otherwise the env
@@ -194,8 +198,7 @@ class Database implements DatabaseAdapter
             $this->pool = array_fill(0, $pool, null);
         } else {
             // Single-connection mode — current behavior
-            $adapter = self::createAdapter($url, $autoCommit, $username, $password);
-            $this->adapter = self::wrapWithCache($adapter, $url);
+            $this->adapter = $this->openAdapter();
         }
     }
 
@@ -283,12 +286,11 @@ class Database implements DatabaseAdapter
             $this->poolOwners[$idx] = $this->executionContext();
             try {
                 if ($this->poolSize === 0) {
-                    $this->adapter ??= self::wrapWithCache(self::createAdapter($this->url, $this->autoCommit, $this->dbUsername, $this->dbPassword), $this->url);
+                    $this->adapter ??= $this->openAdapter();
                     return $this->adapter;
                 }
                 if ($this->pool[$idx] === null) {
-                    $adapter = self::createAdapter($this->url, $this->autoCommit, $this->dbUsername, $this->dbPassword);
-                    $this->pool[$idx] = self::wrapWithCache($adapter, $this->url);
+                    $this->pool[$idx] = $this->openAdapter();
                 }
                 return $this->pool[$idx];
             } catch (\Throwable $e) {
@@ -297,6 +299,43 @@ class Database implements DatabaseAdapter
             }
         }
         throw new \RuntimeException('Database connection pool exhausted');
+    }
+
+    /**
+     * Open a connection for this Database: the adapter shares the connect
+     * hooks (so its own reconnect replays them) and runs them now, before any
+     * statement does.
+     */
+    private function openAdapter(): DatabaseAdapter
+    {
+        $adapter = self::createAdapter($this->url, $this->autoCommit, $this->dbUsername, $this->dbPassword);
+        if (method_exists($adapter, 'useConnectHooks')) {
+            $adapter->useConnectHooks($this->connectHooks);
+        }
+        $this->connectHooks->run($adapter);
+        return self::wrapWithCache($adapter, $this->url);
+    }
+
+    /**
+     * Run $hook($adapter) on every open connection, on each new one, and on
+     * each connection an adapter re-opens after the server dropped it - before
+     * any statement runs on it (ADR-0110, tina4-python#337). Use it to restore
+     * session state a reconnect would otherwise lose: SET search_path,
+     * set_config(..., false). State that changes per request cannot be a hook:
+     * set TINA4_DB_RECONNECT_RETRY=false and restore it yourself.
+     *
+     * @param callable(DatabaseAdapter): mixed $hook
+     */
+    public function addConnectHook(callable $hook): void
+    {
+        $this->connectHooks->add($hook);
+        $open = $this->poolSize > 0 ? $this->pool : [$this->adapter];
+        foreach ($open as $adapter) {
+            if ($adapter === null) {
+                continue;
+            }
+            $hook($adapter instanceof CachedDatabase ? $adapter->getAdapter() : $adapter);
+        }
     }
 
     /**

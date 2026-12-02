@@ -109,10 +109,39 @@ class RouteDiscovery
      * a server restart — while staying cheap and idempotent for unchanged
      * files.
      *
+     * A file that fails to load is logged and marked, and the scan moves on.
+     * With $strict (the boot pass outside debug, ADR-0112) it throws
+     * DiscoveryError instead, so the app never serves without that file.
+     * Re-scans (dev reload) are never strict.
+     *
      * @param string $routesDir The base directory to scan (e.g., src/routes)
+     * @param bool   $strict    Throw DiscoveryError on the first file that fails to load
      * @return array<int, array{method: string, path: string, file: string}> List of newly-discovered or reloaded routes
+     * @throws DiscoveryError in a strict pass
      */
-    public static function scan(string $routesDir): array
+    public static function scan(string $routesDir, bool $strict = false): array
+    {
+        $previous = self::$strict;
+        self::$strict = $strict;
+        try {
+            return self::scanFiles($routesDir);
+        } finally {
+            self::$strict = $previous;
+        }
+    }
+
+    /**
+     * Whether the pass in progress is strict (ADR-0112): a file that fails to
+     * load throws DiscoveryError instead of being logged and skipped.
+     */
+    private static bool $strict = false;
+
+    /**
+     * The scan itself; see scan().
+     *
+     * @return array<int, array{method: string, path: string, file: string}>
+     */
+    private static function scanFiles(string $routesDir): array
     {
         $discovered = [];
 
@@ -217,8 +246,7 @@ class RouteDiscovery
                     ];
                 }
             } catch (\Throwable $e) {
-                Log::error("Failed to load route file {$file}: " . $e->getMessage());
-                self::recordBrokenImport($file, $e);
+                self::failedToLoad($file, $e);
             }
         }
 
@@ -240,8 +268,9 @@ class RouteDiscovery
     }
 
     /**
-     * Write a .broken sentinel so /health and the dev dashboard surface
-     * auto-discover failures instead of swallowing them into a log line.
+     * Write a data/.broken/discover_*.broken marker for a file that failed to
+     * load. A diagnostic record only: /health does not read it (ADR-0016), and
+     * outside debug the boot pass refuses to start instead (ADR-0112).
      *
      * Shared by every auto-discovery pass (routes and ORM models), so a failed
      * import surfaces the same way whatever kind of file it was.
@@ -517,9 +546,23 @@ class RouteDiscovery
             Log::warning("Route file does not return a callable: {$file}");
             return null;
         } catch (\Throwable $e) {
-            Log::error("Failed to load route file {$file}: " . $e->getMessage());
-            self::recordBrokenImport($file, $e);
+            self::failedToLoad($file, $e);
             return null;
+        }
+    }
+
+    /**
+     * Log a route file that failed to load and write its marker. In a strict
+     * pass (the boot pass outside debug, ADR-0112) also stop the boot.
+     *
+     * @throws DiscoveryError in a strict pass
+     */
+    private static function failedToLoad(string $file, \Throwable $e): void
+    {
+        Log::error("Failed to load route file {$file}: " . $e->getMessage());
+        self::recordBrokenImport($file, $e);
+        if (self::$strict) {
+            throw new DiscoveryError($file, $e);
         }
     }
 }

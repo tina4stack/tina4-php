@@ -89,12 +89,12 @@ class ModelDiscovery
      * Each file is loaded once with require_once, so a model that is ALSO
      * pulled in elsewhere (a generated test's require, a composer
      * `autoload.files` entry) can never be declared twice. A file that raises
-     * while loading is logged LOUD and recorded to data/.broken — the
-     * remaining models still load and the server still boots, because one bad
-     * model must not take the whole application down. A COMPILE-level fault
-     * (a parse error, or a property that conflicts with the ORM base class) is
-     * a PHP fatal that no catch block can intercept, so it still stops the
-     * boot with the file and line named — exactly as it does for a route file.
+     * while loading (a ParseError included) is logged LOUD and recorded to
+     * data/.broken. In a re-scan or a debug boot the remaining models still
+     * load; the boot pass outside debug is strict and stops instead (see
+     * $strict, ADR-0112). A COMPILE-level fault (a property that conflicts with
+     * the ORM base class) is a PHP fatal that no catch block can intercept, so
+     * it stops the boot with the file and line named in every mode.
      *
      * Re-running is cheap and safe: unchanged files are skipped. An EDITED
      * model cannot be re-declared in a live PHP process, so a changed file is
@@ -102,10 +102,16 @@ class ModelDiscovery
      * RouteDiscovery policy for inline route files with top-level
      * declarations).
      *
+     * With $strict (the boot pass outside debug, ADR-0112) a model file that
+     * fails to load throws DiscoveryError instead, so the app never serves
+     * without it. Re-scans (dev reload) are never strict.
+     *
      * @param string $modelsDir The directory to scan (e.g. src/orm)
+     * @param bool   $strict    Throw DiscoveryError on the first file that fails to load
+     * @throws DiscoveryError in a strict pass
      * @return array<int, array{class: string, file: string}> Newly loaded ORM models
      */
-    public static function scan(string $modelsDir): array
+    public static function scan(string $modelsDir, bool $strict = false): array
     {
         $discovered = [];
 
@@ -142,11 +148,7 @@ class ModelDiscovery
             try {
                 require_once $file;
             } catch (\Throwable $e) {
-                Log::error("Failed to load model file {$file}: " . $e->getMessage());
-                RouteDiscovery::recordBrokenImport($file, $e);
-                // Mark it seen so a boot loop doesn't retry it every rescan.
-                self::$seenFiles[$file] = true;
-                self::$lastMtimes[$file] = $mtime;
+                self::failedToLoad($file, $e, $mtime, $strict);
                 continue;
             }
 
@@ -210,5 +212,23 @@ class ModelDiscovery
     {
         $mtime = @filemtime($file);
         return $mtime === false ? 0 : $mtime;
+    }
+
+    /**
+     * Log a model file that failed to load and write its marker. In a strict
+     * pass (the boot pass outside debug, ADR-0112) also stop the boot;
+     * otherwise mark it seen so a boot loop doesn't retry it every rescan.
+     *
+     * @throws DiscoveryError in a strict pass
+     */
+    private static function failedToLoad(string $file, \Throwable $e, int|float $mtime, bool $strict): void
+    {
+        Log::error("Failed to load model file {$file}: " . $e->getMessage());
+        RouteDiscovery::recordBrokenImport($file, $e);
+        if ($strict) {
+            throw new DiscoveryError($file, $e);
+        }
+        self::$seenFiles[$file] = true;
+        self::$lastMtimes[$file] = $mtime;
     }
 }

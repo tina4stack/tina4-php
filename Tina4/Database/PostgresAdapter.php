@@ -170,6 +170,22 @@ class PostgresAdapter implements DatabaseAdapter
         }
     }
 
+    /** The owning Database's connect hooks, replayed after a reconnect (ADR-0110). */
+    private ?ConnectHooks $connectHooks = null;
+
+    /** True from a reconnect until its connect hooks ran on the new connection. */
+    private bool $hooksOwed = false;
+
+    /**
+     * Share the owning Database's connect hooks, so a reconnect replays them
+     * on the new connection before any statement runs on it (ADR-0110).
+     */
+    public function useConnectHooks(ConnectHooks $hooks): void
+    {
+        $this->connectHooks = $hooks;
+    }
+
+
     public function query(string $sql, array $params = []): array
     {
         $this->ensureOpen();
@@ -505,6 +521,9 @@ class PostgresAdapter implements DatabaseAdapter
     {
         if ($this->db === null) {
             $this->open();
+            // A reconnect whose reopen or hook replay failed left $db null: the
+            // hooks are still owed to this new connection.
+            $this->replayConnectHooks();
             return;
         }
         // Rebuild a link the server dropped BEFORE a statement runs on it, so a
@@ -537,7 +556,36 @@ class PostgresAdapter implements DatabaseAdapter
             @pg_close($this->db);
         }
         $this->db = null;
+        $this->hooksOwed = true;
         $this->open();
+        \Tina4\Log::warning('PostgreSQL connection was closed by the server - reconnected.');
+        $this->replayConnectHooks();
+    }
+
+    /**
+     * Run the connect hooks on a connection a reconnect just opened, before any
+     * statement runs on it - session state (SET, set_config) does not survive a
+     * reconnect otherwise (ADR-0110). A hook that fails closes the new
+     * connection again, so the next statement reconnects and replays them
+     * afresh rather than running on a session without its state.
+     */
+    private function replayConnectHooks(): void
+    {
+        if (!$this->hooksOwed) {
+            return;
+        }
+        if ($this->connectHooks !== null) {
+            try {
+                $this->connectHooks->run($this);
+            } catch (\Throwable $e) {
+                if ($this->db !== null) {
+                    @pg_close($this->db);
+                }
+                $this->db = null;
+                throw $e;
+            }
+        }
+        $this->hooksOwed = false;
     }
 
     /**
@@ -557,11 +605,21 @@ class PostgresAdapter implements DatabaseAdapter
             }
             return @pg_query_params($this->db, $pgSql, $this->flattenParams($params));
         };
+        // The SERVER's transaction status, read before the statement runs (it
+        // is unknown once the link is gone). A transaction opened with raw SQL
+        // ("BEGIN") leaves $inTransaction false; re-running only the failed
+        // statement on a new link would commit half of it (ADR-0110).
+        $idle = @pg_transaction_status($this->db) === PGSQL_TRANSACTION_IDLE;
         $result = $run();
         if ($result !== false) {
             return $result;
         }
         if ($this->inTransaction || !$this->connectionIsDead()) {
+            return false;
+        }
+        if (!$idle || !ConnectHooks::retryEnabled()) {
+            // The caller sees the error; the next statement's ensureOpen()
+            // reconnects and replays the connect hooks.
             return false;
         }
         $this->reconnect();

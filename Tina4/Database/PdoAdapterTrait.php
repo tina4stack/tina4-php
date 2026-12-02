@@ -179,8 +179,51 @@ trait PdoAdapterTrait
     {
         if ($this->pdo === null) {
             $this->open();
+            // A reconnect whose reopen or hook replay failed left $pdo null: the
+            // hooks are still owed to this new connection.
+            $this->replayConnectHooks();
         }
     }
+
+    /** The owning Database's connect hooks, replayed after a reconnect (ADR-0110). */
+    private ?ConnectHooks $connectHooks = null;
+
+    /** True from a reconnect until its connect hooks ran on the new connection. */
+    private bool $hooksOwed = false;
+
+    /** How many times this adapter replaced a dropped connection. */
+    private int $reconnects = 0;
+
+    /**
+     * Share the owning Database's connect hooks, so a reconnect replays them
+     * on the new connection before any statement runs on it (ADR-0110).
+     */
+    public function useConnectHooks(ConnectHooks $hooks): void
+    {
+        $this->connectHooks = $hooks;
+    }
+
+    /**
+     * Run the connect hooks on a connection a reconnect just opened, before any
+     * statement runs on it (ADR-0110). A hook that fails drops the new
+     * connection again, so the next statement reconnects and replays them.
+     */
+    private function replayConnectHooks(): void
+    {
+        if (!$this->hooksOwed) {
+            return;
+        }
+        if ($this->connectHooks !== null) {
+            try {
+                $this->connectHooks->run($this);
+            } catch (\Throwable $e) {
+                $this->pdo = null;
+                throw $e;
+            }
+        }
+        $this->hooksOwed = false;
+    }
+
 
     /**
      * Whether a PDOException means the SERVER dropped the link (failover, idle
@@ -201,7 +244,11 @@ trait PdoAdapterTrait
     private function reconnect(): void
     {
         $this->pdo = null;
+        $this->hooksOwed = true;
+        $this->reconnects++;
         $this->open();
+        \Tina4\Log::warning($this->engineLabel() . ' connection was closed by the server - reconnected.');
+        $this->replayConnectHooks();
     }
 
     /**
@@ -217,10 +264,25 @@ trait PdoAdapterTrait
      */
     private function runWithReconnect(callable $run): mixed
     {
+        // The SERVER's transaction status, read before the statement runs: for
+        // pdo_pgsql inTransaction() asks libpq, so a transaction opened with raw
+        // SQL ("BEGIN") counts too, and a drop then is never retried alone
+        // (ADR-0110).
+        $idle = $this->pdo === null || !$this->pdo->inTransaction();
         try {
             return $run();
         } catch (\PDOException $exception) {
             if ($this->inExplicitTransaction || !$this->connectionWasLost($exception)) {
+                throw $exception;
+            }
+            if (!$idle || !ConnectHooks::retryEnabled()) {
+                // Heal the link now (replaying the connect hooks), but the
+                // caller sees the error: nothing is re-run on its own.
+                try {
+                    $this->reconnect();
+                } catch (\Throwable) {
+                    // the next statement's ensureOpen() retries the reconnect
+                }
                 throw $exception;
             }
             $this->reconnect();
@@ -294,9 +356,16 @@ trait PdoAdapterTrait
         // failure only defaults total to 0 — it must never mask a real
         // main-query failure (parity with the MySQL/Firebird native fetch()).
         $total = 0;
+        $reconnectsBefore = $this->reconnects;
         $countResult = $this->query($this->wrapCountSql($sql), $params);
         if ($this->lastError === null) {
             $total = (int) ($countResult[0]['total'] ?? $countResult[0]['TOTAL'] ?? 0);
+        } elseif ($this->reconnects !== $reconnectsBefore) {
+            // The probe hit a dropped connection that was NOT re-run
+            // (TINA4_DB_RECONNECT_RETRY=false, or a transaction was open). The
+            // drop must reach the caller: the main query would otherwise run on
+            // the new connection, without the old one's session state (ADR-0110).
+            throw new DatabaseException($this->engineLabel() . ' fetch() failed: ' . $this->lastError);
         }
 
         // MAIN query FAILS LOUD (DB-contract A): a bad statement RAISES instead
@@ -512,23 +581,54 @@ trait PdoAdapterTrait
     public function commit(): void
     {
         $this->ensureOpen();
+        $lost = false;
         try {
             if ($this->pdo->inTransaction()) {
                 $this->pdo->commit();
             }
+        } catch (\PDOException $e) {
+            $lost = $this->connectionWasLost($e);
+            throw $e;
         } finally {
             // Clear the transaction gate even if COMMIT raised, so the next
             // statement can reconnect after a dropped link (#245).
-            $this->inExplicitTransaction = false;
-            if ($this->transactionsNeedAutocommitToggle()) {
-                $this->pdo->setAttribute(\PDO::ATTR_AUTOCOMMIT, true);
-            }
+            $this->endTransaction($lost);
         }
+    }
+
+    /**
+     * The end of COMMIT or ROLLBACK, success or failure: clear the transaction
+     * gate, restore autocommit where the driver needs it, and forget a
+     * connection the server dropped under the transaction.
+     */
+    private function endTransaction(bool $lost): void
+    {
+        $this->inExplicitTransaction = false;
+        if ($this->transactionsNeedAutocommitToggle()) {
+            $this->pdo->setAttribute(\PDO::ATTR_AUTOCOMMIT, true);
+        }
+        if ($lost) {
+            $this->forgetLostConnection();
+        }
+    }
+
+    /**
+     * COMMIT or ROLLBACK failed because the server dropped the link. Drop the
+     * handle (its transaction status is unknown now, which pdo_pgsql reports
+     * as "in a transaction"), so the next statement's ensureOpen() opens a new
+     * connection and replays the connect hooks on it (ADR-0110).
+     */
+    private function forgetLostConnection(): void
+    {
+        $this->pdo = null;
+        $this->hooksOwed = true;
+        $this->reconnects++;
     }
 
     public function rollback(): void
     {
         $this->ensureOpen();
+        $lost = false;
         try {
             if ($this->pdo->inTransaction()) {
                 $this->pdo->rollback();
@@ -537,13 +637,11 @@ trait PdoAdapterTrait
             // Rollback may fail if no transaction is active — record, never raise
             // (parity with the native adapters).
             $this->lastError = $e->getMessage();
+            $lost = $e instanceof \PDOException && $this->connectionWasLost($e);
         } finally {
             // Clear the transaction gate even when ROLLBACK failed on a dead
             // link, so the next statement reconnects and recovers (#245).
-            $this->inExplicitTransaction = false;
-            if ($this->transactionsNeedAutocommitToggle()) {
-                $this->pdo->setAttribute(\PDO::ATTR_AUTOCOMMIT, true);
-            }
+            $this->endTransaction($lost);
         }
     }
 
