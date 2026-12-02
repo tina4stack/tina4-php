@@ -71,6 +71,19 @@ class WebSocket
     /** @var float Last idle-reaper sweep timestamp. */
     private float $lastReaperSweep = 0.0;
 
+    /** Seconds a client may take to send its upgrade request (as tina4-python and tina4-ruby). */
+    public const HANDSHAKE_TIMEOUT = 10;
+
+    /** Upper bound on the upgrade request head; a longer one is not a WebSocket upgrade. */
+    public const MAX_REQUEST_HEAD = 16384;
+
+    /**
+     * @var array<int, array{socket: resource, buffer: string, deadline: float}> Accepted
+     *      sockets whose upgrade request is still arriving, keyed by resource id. Read in
+     *      the select loop like every other socket, so one never holds up the rest.
+     */
+    private array $pendingUpgrades = [];
+
     /**
      * @param int   $port   Port to listen on
      * @param array $config Configuration: host. The connection cap is the
@@ -411,6 +424,7 @@ class WebSocket
             foreach ($this->clients as $client) {
                 $read[] = $client['socket'];
             }
+            $read = array_merge($read, array_column($this->pendingUpgrades, 'socket'));
             $write = null;
             $except = null;
 
@@ -429,22 +443,24 @@ class WebSocket
             // backplane — poll() returns immediately when nothing is pending).
             $this->backplane?->poll();
             $this->reapIdle();
+            $this->closeExpiredUpgrades();
             if ($changed === 0) {
                 continue;
             }
 
-            // New connection
+            // New connection: its upgrade request is read as it arrives, below.
             if (in_array($this->server, $read)) {
-                $newSocket = @stream_socket_accept($this->server, 0);
-                if ($newSocket) {
-                    $this->handleNewConnection($newSocket);
-                }
+                $this->acceptPendingUpgrade();
                 $key = array_search($this->server, $read);
                 unset($read[$key]);
             }
 
-            // Data from existing clients
+            // Data from existing clients, and upgrade requests still arriving
             foreach ($read as $socket) {
+                if (isset($this->pendingUpgrades[(int)$socket])) {
+                    $this->readPendingUpgrade((int)$socket);
+                    continue;
+                }
                 $clientId = $this->findClientId($socket);
                 if ($clientId === null) {
                     continue;
@@ -943,17 +959,128 @@ class WebSocket
 
     // ── Internal helpers ────────────────────────────────────────
 
-    /**
-     * Handle a new incoming connection and perform the WebSocket handshake.
-     */
-    private function handleNewConnection($socket): void
+    /** Accept a connection; its upgrade request is then read in the select loop. */
+    private function acceptPendingUpgrade(): void
     {
-        $data = @fread($socket, 4096);
-        if (empty($data)) {
-            @fclose($socket);
+        $socket = @stream_socket_accept($this->server, 0);
+        if (!$socket) {
+            return;
+        }
+        stream_set_blocking($socket, false);
+        $this->pendingUpgrades[(int)$socket] = [
+            'socket' => $socket,
+            'buffer' => '',
+            'deadline' => microtime(true) + self::HANDSHAKE_TIMEOUT,
+        ];
+    }
+
+    /**
+     * Read what has arrived of a pending upgrade request. Once the request head
+     * is complete it is handed to handleNewConnection(); a peer that closes
+     * first is dropped, and a head past MAX_REQUEST_HEAD is answered 400.
+     */
+    private function readPendingUpgrade(int $id): void
+    {
+        $pending = &$this->pendingUpgrades[$id];
+        $socket = $pending['socket'];
+        $chunk = @fread($socket, 4096);
+        if ($chunk === false || $chunk === '') {
+            if (feof($socket)) {
+                unset($this->pendingUpgrades[$id]);
+                @fclose($socket);
+            }
             return;
         }
 
+        $pending['buffer'] .= $chunk;
+        $end = strpos($pending['buffer'], "\r\n\r\n");
+        if ($end === false) {
+            if (strlen($pending['buffer']) > self::MAX_REQUEST_HEAD) {
+                unset($this->pendingUpgrades[$id]);
+                @fwrite($socket, "HTTP/1.1 400 Bad Request\r\n\r\n");
+                @fclose($socket);
+            }
+            return;
+        }
+
+        $head = substr($pending['buffer'], 0, $end + 4);
+        $rest = (string)substr($pending['buffer'], $end + 4);
+        unset($this->pendingUpgrades[$id]);
+        $this->completeUpgrade($socket, $head, $rest);
+    }
+
+    /**
+     * Read one upgrade request head from $socket, waiting at most
+     * HANDSHAKE_TIMEOUT seconds. Returns [head, rest], or [null, ''] when it does
+     * not arrive in time, the peer closes, or it grows past MAX_REQUEST_HEAD.
+     *
+     * @param resource $socket
+     * @return array{0: ?string, 1: string}
+     */
+    private static function readRequestHead($socket): array
+    {
+        stream_set_blocking($socket, false);
+        $buffer = '';
+        $deadline = microtime(true) + self::HANDSHAKE_TIMEOUT;
+        while (($end = strpos($buffer, "\r\n\r\n")) === false) {
+            $left = $deadline - microtime(true);
+            if ($left <= 0 || strlen($buffer) > self::MAX_REQUEST_HEAD) {
+                return [null, ''];
+            }
+            $read = [$socket];
+            $write = $except = null;
+            if (!@stream_select($read, $write, $except, 0, (int)min($left * 1e6, 200000))) {
+                continue;
+            }
+            $chunk = @fread($socket, 4096);
+            if ($chunk === false || $chunk === '') {
+                if (feof($socket)) {
+                    return [null, ''];
+                }
+                continue;
+            }
+            $buffer .= $chunk;
+        }
+        return [substr($buffer, 0, $end + 4), (string)substr($buffer, $end + 4)];
+    }
+
+    /** Close the sockets whose upgrade request did not arrive within HANDSHAKE_TIMEOUT. */
+    private function closeExpiredUpgrades(): void
+    {
+        $now = microtime(true);
+        foreach ($this->pendingUpgrades as $id => $pending) {
+            if ($now >= $pending['deadline']) {
+                unset($this->pendingUpgrades[$id]);
+                @fclose($pending['socket']);
+            }
+        }
+    }
+
+    /**
+     * Handle a new connection: read its upgrade request head (within
+     * HANDSHAKE_TIMEOUT) and perform the handshake.
+     *
+     * @param resource $socket The accepted socket
+     */
+    private function handleNewConnection($socket): void
+    {
+        [$data, $rest] = self::readRequestHead($socket);
+        if ($data === null) {
+            @fclose($socket);
+            return;
+        }
+        $this->completeUpgrade($socket, $data, $rest);
+    }
+
+    /**
+     * Perform the WebSocket handshake for a complete upgrade request head.
+     *
+     * @param resource $socket The accepted socket
+     * @param string   $data   The request head, up to and including the blank line
+     * @param string   $rest   Bytes that arrived after the head (the first frames)
+     */
+    private function completeUpgrade($socket, string $data, string $rest = ''): void
+    {
         $headers = self::parseHttpHeaders($data);
 
         // Validate upgrade request
@@ -1020,7 +1147,7 @@ class WebSocket
             'ip' => $peerName ?: 'unknown',
             'connected_at' => time(),
             'lastActivity' => microtime(true),
-            'buffer' => '',
+            'buffer' => $rest,
             'path' => $rawPath,
             // Verified JWT payload on a @secured WS route, else null. Mirrors
             // Python's connection.auth.
@@ -1214,6 +1341,10 @@ class WebSocket
         foreach (array_keys($this->clients) as $id) {
             $this->disconnectClient($id);
         }
+        foreach ($this->pendingUpgrades as $pending) {
+            @fclose($pending['socket']);
+        }
+        $this->pendingUpgrades = [];
         if ($this->server) {
             @fclose($this->server);
             $this->server = null;
