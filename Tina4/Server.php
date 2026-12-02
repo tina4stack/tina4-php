@@ -2536,6 +2536,17 @@ class Server
             return;
         }
 
+        // Connection cap (TINA4_WS_MAX_CONNECTIONS, default 10000): past it the
+        // upgrade is answered 503 before the handshake; a closed connection
+        // frees its slot. Counted in this process, which owns the sockets: a
+        // per-request fork happens only after an upgrade is handled here, and
+        // in a TINA4_SERVE_WORKERS pool each worker holds its own connections,
+        // so the ceiling is per worker. Mirrors Python.
+        if (WebSocket::atConnectionCap(count($this->wsClients))) {
+            $this->sendHttpError($client, 503, 'Service Unavailable: WebSocket connection limit reached');
+            return;
+        }
+
         // Echo the `bearer` subprotocol back when the client offered it (browser
         // token transport: new WebSocket(url, ['bearer', token])).
         $acceptProto = WebSocket::acceptedSubprotocol($headers);

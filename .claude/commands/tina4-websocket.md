@@ -110,7 +110,7 @@ $conn->close(1000, "Normal closure");
 
 ```bash
 TINA4_WS_MAX_FRAME_SIZE=1048576    # Max frame size in bytes (default 1MB)
-TINA4_WS_MAX_CONNECTIONS=1000      # Max concurrent connections
+TINA4_WS_MAX_CONNECTIONS=10000     # Max open connections; the next upgrade gets 503
 ```
 
 ## Key Rules
