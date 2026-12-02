@@ -231,7 +231,9 @@ class CliGenerateNestedTest extends TestCase
             // The link points UNDER a regular file, so no PHP version can create it
             // (a plain dangling link is created through by some versions).
             file_put_contents($this->dir . '/blocker', 'a file');
-            symlink($this->dir . '/blocker/tests', $tests);
+            // PHP's symlink() refuses a target under a file; ln does not.
+            exec('ln -s ' . escapeshellarg($this->dir . '/blocker/tests') . ' ' . escapeshellarg($tests) . ' 2>&1', $o, $rc);
+            $this->assertSame(0, $rc, 'ln -s failed: ' . implode(' ', $o));
             return fn() => @unlink($tests);
         }
         mkdir($tests);
