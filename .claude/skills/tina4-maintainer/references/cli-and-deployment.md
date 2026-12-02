@@ -106,7 +106,7 @@ Hub API on 2026-11-17. Re-measure on the Hub API before you quote them.
 | Framework | Image | Port | Size (compressed) | Base (repo `Dockerfile`) |
 |-----------|-------|------|-------------------|--------------------------|
 | Python | `tina4stack/tina4-python:v3` | 7146 | ~14 MB | `alpine:3.23` (built on `python:3.13-alpine3.23`) |
-| PHP | `tina4stack/tina4-php:v3` | 7145 | ~43 MB | `php:8.4.27-cli-alpine3.23` |
+| PHP | `tina4stack/tina4-php:v3` | 7145 | ~49 MB | `php:8.6.0-nts-alpine3.23` (NTS, never `-cli-`) |
 | Ruby | `tina4stack/tina4-ruby:v3` | 7147 | ~42 MB | `ruby:3.3-alpine` |
 | Node.js | `tina4stack/tina4-nodejs:v3` | 7148 | ~65 MB | `node:24-alpine` |
 
