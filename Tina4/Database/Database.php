@@ -58,6 +58,28 @@ class Database implements DatabaseAdapter
     /** @var DatabaseAdapter The underlying database adapter (single-connection mode) */
     private ?DatabaseAdapter $adapter = null;
 
+    /**
+     * The process whose connections $adapter and $pool hold (ADR-0074).
+     *
+     * The built-in server forks: a child per request (TINA4_SERVE_FORK) or a
+     * pool of workers. A connection opened before the fork - the app's
+     * database, opened at boot by startup migrations - came through it as the
+     * SAME server session in every process, so request B's statement ran inside
+     * request A's open transaction and A's rollback undid B's committed write
+     * (tina4-nodejs#231, reproduced here on PostgreSQL and MySQL). A process
+     * that finds connections opened by another pid leaves them and opens its own.
+     */
+    private int $connectionsPid = 0;
+
+    /**
+     * Connections a forked process inherited and left. Held, never closed and
+     * never used: closing one sends the engine's terminate message on the
+     * session the parent still owns.
+     *
+     * @var list<DatabaseAdapter>
+     */
+    private static array $inheritedConnections = [];
+
     /** @var DatabaseAdapter[] Connection pool (pooled mode) */
     private array $pool = [];
 
@@ -152,6 +174,7 @@ class Database implements DatabaseAdapter
     {
         $this->url = $url;
         $this->autoCommit = $autoCommit;
+        $this->connectionsPid = (int) getmypid();
         $this->dbUsername = $username;
         $this->dbPassword = $password;
 
@@ -227,6 +250,11 @@ class Database implements DatabaseAdapter
      */
     private function executionContext(): object
     {
+        // Every lease and pin starts here, so this is where a forked process
+        // first notices it is holding its parent's connections.
+        if ($this->connectionsPid !== (int) getmypid()) {
+            $this->leaveInheritedConnections();
+        }
         $make = static fn() => (object) ['pinnedAdapter' => null, 'txDepth' => 0,
             'insideExplicitTransaction' => false, 'operationAdapter' => null];
         // Fibers are native execution contexts; their objects avoid recycled IDs.
@@ -269,6 +297,45 @@ class Database implements DatabaseAdapter
             }
         }
         throw new \RuntimeException('Database connection pool exhausted');
+    }
+
+    /**
+     * In a forked process: stop using every connection the parent opened, so
+     * the next borrow opens this process's own. The parent's leases and
+     * transaction pins mean nothing here either.
+     *
+     * SQLite is kept: its connection is a file handle, not a server session, so
+     * no two processes can share a transaction through it, and an in-memory
+     * database exists only in that handle (dropping it would empty the
+     * database the child was forked with).
+     */
+    private function leaveInheritedConnections(): void
+    {
+        $this->connectionsPid = (int) getmypid();
+        $this->poolOwners = [];
+        $this->fiberContexts = null;
+        $this->coroutineContexts = [];
+        $this->mainContext = null;
+        $leave = static function (?DatabaseAdapter $adapter): bool {
+            if ($adapter === null) {
+                return false;
+            }
+            $raw = $adapter instanceof CachedDatabase ? $adapter->getAdapter() : $adapter;
+            if ($raw instanceof SQLite3Adapter || $raw instanceof PdoSqliteAdapter) {
+                return false;
+            }
+            self::$inheritedConnections[] = $adapter;
+            return true;
+        };
+        if ($this->poolSize > 0) {
+            foreach ($this->pool as $idx => $adapter) {
+                if ($leave($adapter)) {
+                    $this->pool[$idx] = null;
+                }
+            }
+        } elseif ($leave($this->adapter)) {
+            $this->adapter = null;
+        }
     }
 
     private function returnAdapter(DatabaseAdapter $adapter, bool $discard = false): void
