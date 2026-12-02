@@ -126,6 +126,15 @@ class SSEWireTest extends TestCase
             });
         });
 
+        // A handler that sends part of its body itself and then raises: under a
+        // web SAPI the status line and headers are already out, so the error
+        // is logged and the response ends - no 500 page appended to the body.
+        \\Tina4\\Router::get('/audit/partial-then-error', function (\\Tina4\\Request \$request, \\Tina4\\Response \$response) {
+            echo "partial body";
+            flush();
+            throw new \\RuntimeException('handler failed after sending a partial body');
+        });
+
         // An app that also flushes the response itself. The transport must not
         // emit the body a second time.
         \\Tina4\\Router::get('/audit/sse-double', function (\\Tina4\\Request \$request, \\Tina4\\Response \$response) {
@@ -546,6 +555,45 @@ class SSEWireTest extends TestCase
         // The worker survived: an ordinary request still answers.
         $after = self::parse(self::rawRequest($this->portFor($transport), '/audit/plain'));
         $this->assertSame(200, $after['status'], 'the server must still serve after a raising stream on ' . $transport);
+
+        // An error after the response has started is logged, never dropped.
+        usleep(200000);
+        $this->assertStringContainsString('generator blew up', (string)@file_get_contents($this->logFor($transport)));
+    }
+
+    /**
+     * An error after the response has started is logged and the response
+     * ended. Under a web SAPI a handler that echoes part of its body has
+     * already sent the status line and headers, so no 500 page may be appended
+     * to that body. The built-in socket server never sends a handler's echo to
+     * the client, so there the response has not started and a normal 500 is
+     * right. Either way the error is logged and the server goes on serving.
+     */
+    #[DataProvider('transports')]
+    public function testAnErrorAfterThePartialBodyIsLoggedAndTheResponseEnded(string $transport): void
+    {
+        $raw = self::rawRequest($this->portFor($transport), '/audit/partial-then-error');
+        $response = self::parse($raw);
+
+        if ($transport === 'sapi') {
+            $this->assertSame(200, $response['status'], 'the status line already sent stays the status line');
+            $this->assertStringContainsString('partial body', $response['body']);
+            $this->assertStringNotContainsString('Internal Server Error', $response['body'], 'no error page after a started body');
+            $this->assertStringNotContainsString('<html', strtolower($response['body']), 'no error page after a started body');
+        } else {
+            $this->assertSame(500, $response['status']);
+        }
+        $this->assertStringNotContainsString('handler failed after sending a partial body', $response['body'], 'the message never reaches the client');
+
+        $after = self::parse(self::rawRequest($this->portFor($transport), '/audit/plain'));
+        $this->assertSame(200, $after['status'], 'the server must still serve on ' . $transport);
+
+        usleep(200000);
+        $this->assertStringContainsString(
+            'handler failed after sending a partial body',
+            (string)@file_get_contents($this->logFor($transport)),
+            'the error must be logged on ' . $transport
+        );
     }
 
     /**
