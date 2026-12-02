@@ -187,7 +187,6 @@ PHP);
         foreach ($handles as $ch) {
             $bodies[] = json_decode((string) curl_multi_getcontent($ch), true);
             curl_multi_remove_handle($mh, $ch);
-            curl_close($ch);
         }
         curl_multi_close($mh);
         return $bodies;
