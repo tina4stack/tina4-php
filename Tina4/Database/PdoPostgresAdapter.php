@@ -194,7 +194,27 @@ class PdoPostgresAdapter implements DatabaseAdapter
         if ($dbname !== '') {
             $dsn .= ";dbname={$dbname}";
         }
-        return [$dsn, $user, $pass, []];
+        return [$dsn . self::optionKeywords($parts['query'] ?? null), $user, $pass, []];
+    }
+
+    /**
+     * ADR-0113: the URL query as libpq keywords for the PDO DSN (the same
+     * rule as the ext-pgsql adapter). pdo_pgsql hands the DSN to libpq after
+     * turning each ';' into a space, so a value is libpq-quoted and may not
+     * hold a ';' (it would be changed, silently, into a space).
+     */
+    private static function optionKeywords(#[\SensitiveParameter] ?string $query): string
+    {
+        $dsn = '';
+        foreach (PostgresAdapter::libpqOptions($query) as $key => $value) {
+            if (str_contains($value, ';')) {
+                throw new \InvalidArgumentException(
+                    "DatabaseUrl: invalid value for option '{$key}' for postgres (expected: a value without ';' on pdo_pgsql)"
+                );
+            }
+            $dsn .= ";{$key}=" . PostgresAdapter::quoteDsnValue($value);
+        }
+        return $dsn;
     }
 
     /** PostgreSQL has a native BOOLEAN — bind booleans as 't'/'f' (matches native). */

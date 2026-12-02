@@ -121,6 +121,7 @@ class MSSQLAdapter implements DatabaseAdapter
         }
 
         $params = $this->parseConnection($this->connectionString);
+        $options = $this->tlsOptions($params['options']);
 
         // Bound the connect (TINA4_DATABASE_CONNECT_TIMEOUT). Both driver
         // branches below arm their own mechanism; see each for what it covers.
@@ -183,6 +184,14 @@ class MSSQLAdapter implements DatabaseAdapter
             $connectionInfo['PWD'] = $params['password'];
         }
 
+        // ADR-0113: the URL's TLS options, mapped to the driver's own keys.
+        if (isset($options['encrypt'])) {
+            $connectionInfo['Encrypt'] = $options['encrypt'] === 'true';
+        }
+        if (isset($options['trustServerCertificate'])) {
+            $connectionInfo['TrustServerCertificate'] = $options['trustServerCertificate'] === 'true';
+        }
+
         // sqlsrv's own login timeout, in seconds — the driver's documented
         // mechanism. NOT verified on the lab box, which has no ext-sqlsrv.
         if ($timeout > 0) {
@@ -199,6 +208,36 @@ class MSSQLAdapter implements DatabaseAdapter
         }
 
         $this->db = $conn;
+    }
+
+    /**
+     * The URL's TLS options (ADR-0113), refused before connecting when the
+     * active driver cannot honour them.
+     *
+     * ext-sqlsrv takes `encrypt` and `trustServerCertificate` per connection.
+     * pdo_dblib (FreeTDS) has no per-connection TLS setting, so `encrypt=true`
+     * is refused there: connecting in plain text after the URL asked for TLS is
+     * the failure ADR-0113 exists to prevent. `encrypt=false` and either
+     * `trustServerCertificate` value describe what FreeTDS does (it does not
+     * verify a certificate), so they are accepted.
+     *
+     * @param array<string, list<string>> $urlOptions
+     * @return array<string, string>
+     */
+    private function tlsOptions(array $urlOptions): array
+    {
+        $options = \Tina4\DatabaseUrl::requireOptions(
+            'mssql',
+            $urlOptions,
+            ['encrypt' => ['true', 'false'], 'trustServerCertificate' => ['true', 'false']],
+            caseInsensitive: true,
+        );
+        if ($this->driver === 'pdo' && ($options['encrypt'] ?? '') === 'true') {
+            throw new \InvalidArgumentException(
+                "DatabaseUrl: option 'encrypt=true' is not supported by the pdo_dblib driver: it cannot require TLS per connection"
+            );
+        }
+        return $options;
     }
 
     public function close(): void

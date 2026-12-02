@@ -641,7 +641,16 @@ class PostgresAdapter implements DatabaseAdapter
      */
     private function safeDsn(#[\SensitiveParameter] string $dsn): string
     {
-        return trim(\Tina4\DatabaseUrl::redact($dsn));
+        // A URL option's value can be a secret (sslpassword, say) that the
+        // libpq-keyword redaction does not know, so every keyword other than
+        // the endpoint ones shows its name only (ADR-0113).
+        $named = preg_replace(
+            '/(?<![A-Za-z0-9_])(?!(?:host|port|dbname|user|password|connect_timeout)=)([A-Za-z_][A-Za-z0-9_]*)='
+            . "(?:'(?:[^'\\\\]|\\\\.)*'|\\S+)/",
+            '$1=***',
+            $dsn
+        ) ?? $dsn;
+        return trim(\Tina4\DatabaseUrl::redact($named));
     }
 
     /**
@@ -680,7 +689,7 @@ class PostgresAdapter implements DatabaseAdapter
      * grammar, so quoting is total - there is no character left that can end
      * the value early.
      */
-    private static function quoteDsnValue(#[\SensitiveParameter] string $value): string
+    public static function quoteDsnValue(#[\SensitiveParameter] string $value): string
     {
         return "'" . str_replace(['\\', "'"], ['\\\\', "\\'"], $value) . "'";
     }
@@ -743,7 +752,59 @@ class PostgresAdapter implements DatabaseAdapter
             $dsn .= 'password=' . self::quoteDsnValue($pass) . ' ';
         }
 
-        return trim($dsn);
+        // ADR-0113: the query is libpq keywords. They used to be dropped, so
+        // `?sslmode=require` connected in plain text. libpq refuses a keyword
+        // it does not know; Tina4 refuses the endpoint/credential ones.
+        return trim($dsn . self::optionKeywords($parts['query'] ?? null));
+    }
+
+    /** The URL query as quoted libpq conninfo keywords (ADR-0113). */
+    private static function optionKeywords(#[\SensitiveParameter] ?string $query): string
+    {
+        $conninfo = '';
+        foreach (self::libpqOptions($query) as $key => $value) {
+            $conninfo .= ' ' . $key . '=' . self::quoteDsnValue($value);
+        }
+        return $conninfo;
+    }
+
+    /**
+     * Keywords that belong in the URL itself. libpq would let a query
+     * `password=` or `dbname=` silently override the URL (last one wins);
+     * Tina4 refuses them so the URL's credential precedence holds.
+     */
+    private const URL_ONLY_KEYWORDS = ['host', 'hostaddr', 'port', 'dbname', 'user', 'password', 'passfile', 'service'];
+
+    /**
+     * A postgres URL's query as libpq keywords (ADR-0113), shared by the
+     * ext-pgsql and pdo_pgsql adapters. Any libpq keyword passes through -
+     * libpq validates it - except the URL-only ones; a repeated key, or a
+     * malformed escape, is refused. Nothing here echoes a value.
+     *
+     * @param string|null $query The URL query, without '?'
+     * @return array<string, string>
+     * @throws \InvalidArgumentException
+     */
+    public static function libpqOptions(#[\SensitiveParameter] ?string $query): array
+    {
+        $options = \Tina4\DatabaseUrl::queryOptions($query);
+        \Tina4\DatabaseUrl::refuseRepeatedOptions($options);
+        $keywords = [];
+        foreach ($options as $key => $values) {
+            $key = (string) $key;
+            if (in_array($key, self::URL_ONLY_KEYWORDS, true)) {
+                throw new \InvalidArgumentException(
+                    "DatabaseUrl: option '{$key}' is not allowed in the query for postgres (set it in the URL itself)"
+                );
+            }
+            if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $key) !== 1) {
+                // Not a libpq keyword shape, and it would be interpolated
+                // unquoted into the conninfo string.
+                throw new \InvalidArgumentException("DatabaseUrl: unsupported option '{$key}' for postgres (supported: libpq connection keywords)");
+            }
+            $keywords[$key] = $values[0];
+        }
+        return $keywords;
     }
 
     /**

@@ -117,6 +117,8 @@ class MySQLAdapter implements DatabaseAdapter
         }
 
         $params = $this->parseConnection($this->connectionString);
+        // ADR-0113: refused before connecting, never dropped.
+        $options = \Tina4\DatabaseUrl::requireOptions('mysql', $params['options'], ['charset' => null]);
 
         // PHP's mysqli has a known quirk where host == "localhost" triggers
         // Unix socket lookup and IGNORES the port argument — so connecting
@@ -164,7 +166,7 @@ class MySQLAdapter implements DatabaseAdapter
                 throw new \RuntimeException("MySQLAdapter: Failed to connect: {$this->lastError}");
             }
 
-            $this->db->set_charset('utf8mb4');
+            $this->db->set_charset($options['charset'] ?? 'utf8mb4');
             $this->db->autocommit($this->autoCommit);
         } catch (\mysqli_sql_exception $e) {
             $this->db = null;
