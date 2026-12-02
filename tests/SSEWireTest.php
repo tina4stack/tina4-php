@@ -100,6 +100,23 @@ class SSEWireTest extends TestCase
             }, 'application/x-ndjson');
         });
 
+        // Binary chunks: every byte value twice, after the start of a JPEG (NUL
+        // bytes, lone continuation bytes, 0xff - none of it valid UTF-8). Parity
+        // with tina4-nodejs#228, where such chunks were decoded to text.
+        \\Tina4\\Router::get('/audit/binary', function (\\Tina4\\Request \$request, \\Tina4\\Response \$response) {
+            return \$response->stream(function () {
+                yield "\\xff\\xd8\\xff\\xe0\\x00\\x10\\x80\\x9c\\x00\\x00";
+                \$all = '';
+                for (\$i = 0; \$i < 512; \$i++) {
+                    \$all .= chr(\$i % 256);
+                }
+                yield \$all;
+                // "é" (c3 a9) split across two chunks.
+                yield "caf\\xc3";
+                yield "\\xa9";
+            }, 'application/octet-stream');
+        });
+
         // A source that raises mid-stream must keep what it already yielded and
         // end cleanly — no 500, no dead worker.
         \\Tina4\\Router::get('/audit/sse-boom', function (\\Tina4\\Request \$request, \\Tina4\\Response \$response) {
@@ -316,6 +333,31 @@ class SSEWireTest extends TestCase
         return ['status' => (int)($match[1] ?? 0), 'headers' => $headers, 'body' => $body];
     }
 
+    /**
+     * The body of a parsed response, with HTTP/1.1 chunked framing removed when
+     * the server used it (a web SAPI may frame a body that has no length).
+     *
+     * @param array{status: int, headers: array<string, string>, body: string} $response
+     */
+    private static function dechunk(array $response): string
+    {
+        if (stripos($response['headers']['transfer-encoding'] ?? '', 'chunked') === false) {
+            return $response['body'];
+        }
+        $raw = $response['body'];
+        $out = '';
+        $offset = 0;
+        while (($eol = strpos($raw, "\r\n", $offset)) !== false) {
+            $size = hexdec(trim(explode(';', substr($raw, $offset, $eol - $offset))[0]));
+            if ($size === 0) {
+                break;
+            }
+            $out .= substr($raw, $eol + 2, (int)$size);
+            $offset = $eol + 2 + (int)$size + 2;
+        }
+        return $out;
+    }
+
     private static function removeTree(string $dir): void
     {
         $items = new RecursiveIteratorIterator(
@@ -459,6 +501,32 @@ class SSEWireTest extends TestCase
         $this->assertStringContainsString('application/x-ndjson', $response['headers']['content-type'] ?? '');
         $this->assertStringContainsString('"event":"start"', $response['body']);
         $this->assertStringContainsString('"event":"end"', $response['body']);
+    }
+
+    /**
+     * Binary chunks reach the client byte-for-byte: no UTF-8 decoding, no
+     * replacement characters, no text spliced in. Parity with the fix for
+     * tina4-nodejs#228.
+     */
+    #[DataProvider('transports')]
+    public function testBinaryChunksReachTheWireByteForByte(string $transport): void
+    {
+        $response = self::parse(self::rawRequest($this->portFor($transport), '/audit/binary'));
+
+        $all = '';
+        for ($i = 0; $i < 512; $i++) {
+            $all .= chr($i % 256);
+        }
+        $expected = "\xff\xd8\xff\xe0\x00\x10\x80\x9c\x00\x00" . $all . "caf\xc3\xa9";
+
+        $this->assertSame(200, $response['status']);
+        $this->assertStringContainsString('application/octet-stream', $response['headers']['content-type'] ?? '');
+        $body = self::dechunk($response);
+        $this->assertSame(
+            bin2hex($expected),
+            bin2hex($body),
+            'the streamed bytes must arrive unchanged on ' . $transport
+        );
     }
 
     /**
