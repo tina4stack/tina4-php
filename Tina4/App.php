@@ -590,9 +590,15 @@ class App
         // require_once and no composer.json edit. Mirrors the Python master,
         // which imports every module under src/ at boot.
         $modelsDir = $this->basePath . DIRECTORY_SEPARATOR . 'src' . DIRECTORY_SEPARATOR . 'orm';
+        // Outside debug the boot scans are STRICT (ADR-0109, tina4-python#336):
+        // a file that fails to load stops the boot instead of the app serving
+        // without it. DiscoveryError is never swallowed here.
+        $strictDiscover = $this->strictDiscover();
         if (is_dir($modelsDir)) {
             try {
-                ModelDiscovery::scan($modelsDir);
+                ModelDiscovery::scan($modelsDir, $strictDiscover);
+            } catch (DiscoveryError $e) {
+                throw $e;
             } catch (\Throwable $e) {
                 Log::error("Model discovery failed: {$e->getMessage()} in {$e->getFile()}:{$e->getLine()}");
             }
@@ -602,7 +608,9 @@ class App
         $routesDir = $this->basePath . DIRECTORY_SEPARATOR . 'src' . DIRECTORY_SEPARATOR . 'routes';
         if (is_dir($routesDir)) {
             try {
-                RouteDiscovery::scan($routesDir);
+                RouteDiscovery::scan($routesDir, $strictDiscover);
+            } catch (DiscoveryError $e) {
+                throw $e;
             } catch (\Throwable $e) {
                 Log::error("Route discovery failed: {$e->getMessage()} in {$e->getFile()}:{$e->getLine()}");
             }
@@ -884,6 +892,20 @@ class App
                 . 'is starting anyway. Run `tina4 migrate` to retry.'
             );
         }
+    }
+
+    /**
+     * Whether the BOOT discovery pass stops on the first file that fails to
+     * load (ADR-0109): strict outside debug, lenient in debug, and
+     * TINA4_STRICT_DISCOVER set to any value overrides that either way.
+     */
+    public function strictDiscover(): bool
+    {
+        $raw = trim((string)DotEnv::getEnv("TINA4_STRICT_DISCOVER", ""));
+        if ($raw !== "") {
+            return DotEnv::isTruthy($raw);
+        }
+        return !$this->isDevelopment();
     }
 
     /**
@@ -1570,7 +1592,19 @@ HTML;
             return;
         }
 
-        $this->start();
+        try {
+            $this->start();
+        } catch (DiscoveryError $e) {
+            // A long-running server never opens its port without a file that
+            // failed to load (ADR-0109). Under a web SAPI the same error is a
+            // 500 on every request instead - see handle().
+            $stderr = defined("STDERR") ? \STDERR : fopen("php://stderr", "wb");
+            fwrite($stderr, "
+  " . $e->getMessage() . "
+
+");
+            exit(1);
+        }
 
         // When called from the CLI serve command, skip starting another server
         if (defined('TINA4_CLI_SERVE') && TINA4_CLI_SERVE) {
