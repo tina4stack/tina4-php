@@ -25,7 +25,12 @@ class Sso
     public readonly string $verify;
     public readonly ?string $postLogoutRedirectUri;
     public readonly array $claimMap;
+    /** Seconds of leeway on ID-token exp/nbf in jwks mode (TINA4_SSO_CLOCK_SKEW, default 60). */
+    public readonly int $clockSkew;
+    /** Seconds fetched signing keys are trusted before the key set is refetched (TINA4_SSO_JWKS_MAX_AGE, default 3600). */
+    public readonly int $jwksMaxAge;
     private static bool $mounted = false;
+    private ?JwksVerifier $jwksVerifier = null;
 
     public function __construct(array $options = [])
     {
@@ -37,7 +42,21 @@ class Sso
         $this->verify = strtolower((string)($options['verify'] ?? DotEnv::getEnv('TINA4_SSO_VERIFY', 'introspection')));
         $this->postLogoutRedirectUri = $options['post_logout_redirect_uri'] ?? DotEnv::getEnv('TINA4_SSO_POST_LOGOUT_REDIRECT_URI');
         $this->claimMap = $options['claim_map'] ?? $this->jsonEnv('TINA4_SSO_CLAIM_MAP', []);
+        $this->clockSkew = self::seconds($options['clock_skew'] ?? DotEnv::getEnv('TINA4_SSO_CLOCK_SKEW', 60), 'TINA4_SSO_CLOCK_SKEW');
+        $this->jwksMaxAge = self::seconds($options['jwks_max_age'] ?? DotEnv::getEnv('TINA4_SSO_JWKS_MAX_AGE', 3600), 'TINA4_SSO_JWKS_MAX_AGE');
         $this->validateConfig();
+    }
+
+    /** TINA4_SSO_CLOCK_SKEW / TINA4_SSO_JWKS_MAX_AGE: a non-negative integer number of seconds. */
+    private static function seconds(mixed $raw, string $name): int
+    {
+        if (is_string($raw) && preg_match('/^\s*\d+\s*$/', $raw)) {
+            $raw = (int)trim($raw);
+        }
+        if (!is_int($raw) || $raw < 0) {
+            throw new SsoError("{$name} must be a non-negative integer");
+        }
+        return $raw;
     }
 
     public static function fromIssuer(array $options = []): self
@@ -94,8 +113,9 @@ class Sso
         if (!in_array($this->verify, ['introspection', 'jwks'], true)) {
             throw new SsoError('TINA4_SSO_VERIFY must be introspection or jwks');
         }
-        if ($this->verify === 'jwks') {
-            throw new SsoError('jwks verification requires an installed cryptography capability');
+        if ($this->verify === 'jwks' && !function_exists('openssl_verify')) {
+            throw new SsoError('jwks verification needs the openssl extension (ext-openssl). '
+                . 'Enable it, or keep TINA4_SSO_VERIFY=introspection, which needs no extension.');
         }
         if ($this->verify === 'introspection' && empty($this->clientSecret)) {
             throw new SsoError('introspection verification requires TINA4_SSO_CLIENT_SECRET');
@@ -149,9 +169,7 @@ class Sso
             throw new SsoError('OIDC discovery issuer does not exactly match configuration');
         }
         $required = ['authorization_endpoint', 'token_endpoint'];
-        if ($this->verify === 'introspection') {
-            $required[] = 'introspection_endpoint';
-        }
+        $required[] = $this->verify === 'introspection' ? 'introspection_endpoint' : 'jwks_uri';
         foreach ($required as $key) {
             if (empty($result[$key])) {
                 throw new SsoError("OIDC discovery is missing {$key}");
@@ -235,6 +253,46 @@ class Sso
         return $result;
     }
 
+    /** jwks mode: the ID token's verified claims (ADR-0114, JwksVerifier). */
+    private function verifyIdToken(mixed $token, ?string $nonce = null): array
+    {
+        $this->jwksVerifier ??= new JwksVerifier(
+            $this->issuer, $this->clientId, $this->clockSkew,
+            fn (): array => $this->requestJson($this->discover()['jwks_uri']), $this->jwksMaxAge
+        );
+        return $this->jwksVerifier->verify($token, $nonce);
+    }
+
+    /**
+     * Merge UserInfo over verified claims, only for the same subject (OIDC Core 5.3.2).
+     * Both modes: the subject is the ID token's (jwks) or the introspected one; an
+     * introspection response without a sub (RFC 7662 makes it optional) takes UserInfo's.
+     */
+    private function withUserinfo(array $claims, string $accessToken, array $metadata): array
+    {
+        if (empty($metadata['userinfo_endpoint'])) {
+            return $claims;
+        }
+        $info = $this->requestJson($metadata['userinfo_endpoint'], null, $accessToken);
+        if (isset($claims['sub']) && ($info['sub'] ?? null) !== $claims['sub']) {
+            throw new SsoError('OIDC UserInfo subject does not match the verified token');
+        }
+        return array_replace($claims, $info);
+    }
+
+    /** jwks mode: verify a returned ID token (no nonce) for the same subject, else keep the identity. */
+    private function refreshedIdentity(array $stored, array $tokens, array $metadata): array
+    {
+        if (empty($tokens['id_token'])) {
+            return $stored['identity'];
+        }
+        $claims = $this->verifyIdToken($tokens['id_token']);
+        if ($this->normalize($claims)['subject'] !== ($stored['identity']['subject'] ?? null)) {
+            throw new SsoError('OIDC refreshed ID token subject changed');
+        }
+        return $this->normalize($this->withUserinfo($claims, $tokens['access_token'], $metadata));
+    }
+
     private function claim(array $claims, ?string $configured, string $fallback): mixed
     {
         $value = $claims;
@@ -291,14 +349,16 @@ class Sso
             throw new SsoError('OIDC token response is incomplete');
         }
         if ($this->verify === 'jwks') {
-            throw new SsoError('JWKS verification requires an installed cryptography capability');
-        }
-        $claims = $this->introspect($tokens['access_token']);
-        if (!hash_equals((string)$pending['nonce'], (string)(self::jwtPayload($tokens['id_token'])['nonce'] ?? ''))) {
-            throw new SsoError('OIDC ID token nonce mismatch');
-        }
-        if (!empty($metadata['userinfo_endpoint'])) {
-            $claims = array_replace($claims, $this->requestJson($metadata['userinfo_endpoint'], null, $tokens['access_token']));
+            $claims = $this->withUserinfo(
+                $this->verifyIdToken($tokens['id_token'], (string)($pending['nonce'] ?? '')),
+                $tokens['access_token'], $metadata
+            );
+        } else {
+            $claims = $this->introspect($tokens['access_token']);
+            if (!hash_equals((string)$pending['nonce'], (string)(self::jwtPayload($tokens['id_token'])['nonce'] ?? ''))) {
+                throw new SsoError('OIDC ID token nonce mismatch');
+            }
+            $claims = $this->withUserinfo($claims, $tokens['access_token'], $metadata);
         }
         $identity = $this->normalize($claims);
         $session->regenerate();
@@ -372,11 +432,11 @@ class Sso
             if (empty($tokens['access_token'])) {
                 throw new SsoError('OIDC refresh response is incomplete');
             }
-            $claims = $this->introspect($tokens['access_token']);
-            if (!empty($metadata['userinfo_endpoint'])) {
-                $claims = array_replace($claims, $this->requestJson($metadata['userinfo_endpoint'], null, $tokens['access_token']));
+            if ($this->verify === 'jwks') {
+                $identity = $this->refreshedIdentity($stored, $tokens, $metadata);
+            } else {
+                $identity = $this->normalize($this->withUserinfo($this->introspect($tokens['access_token']), $tokens['access_token'], $metadata));
             }
-            $identity = $this->normalize($claims);
             $session->set(self::SESSION_KEY, array_replace($stored, [
                 'identity' => $identity, 'access_token' => $tokens['access_token'],
                 'refresh_token' => $tokens['refresh_token'] ?? $stored['refresh_token'],

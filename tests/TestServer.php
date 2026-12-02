@@ -98,8 +98,10 @@ final class TestServer
         $port = self::freePort();
 
         // `exec` replaces the /bin/sh wrapper with php itself — see the class docblock.
-        $cmd = 'exec ' . escapeshellarg(PHP_BINARY)
-            . ' -S 127.0.0.1:' . $port . ' ' . escapeshellarg($router);
+        // Windows has no /bin/sh: an argv array runs php directly (no shell at all).
+        $cmd = PHP_OS_FAMILY === 'Windows'
+            ? [PHP_BINARY, '-S', '127.0.0.1:' . $port, $router]
+            : 'exec ' . escapeshellarg(PHP_BINARY) . ' -S 127.0.0.1:' . $port . ' ' . escapeshellarg($router);
 
         return self::launch($cmd, $port, $env, $cwd ?? dirname($router));
     }
@@ -141,7 +143,7 @@ final class TestServer
      *
      * @throws \RuntimeException when the process cannot be started, or never accepts
      */
-    private static function launch(string $cmd, int $port, array $env, string $cwd): self
+    private static function launch(string|array $cmd, int $port, array $env, string $cwd): self
     {
         if (!self::$shutdownRegistered) {
             register_shutdown_function(static fn () => self::stopAll());
@@ -154,12 +156,17 @@ final class TestServer
         }
 
         $descriptors = [
-            0 => ['file', '/dev/null', 'r'],
+            0 => ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'r'],
             1 => ['file', $log, 'a'],
             2 => ['file', $log, 'a'],
         ];
 
         $pipes = [];
+        // A Windows child given a partial environment loses SystemRoot and cannot
+        // open a socket, so there the extra variables are added to the inherited set.
+        if ($env !== [] && PHP_OS_FAMILY === 'Windows') {
+            $env = array_replace(getenv(), $env);
+        }
         $proc = proc_open($cmd, $descriptors, $pipes, $cwd, $env ?: null);
         if (!is_resource($proc)) {
             throw new \RuntimeException("could not start a test server on port {$port}");

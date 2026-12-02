@@ -1,0 +1,198 @@
+{
+  "_comment": [
+    "Feature 136 OpenID Connect SSO: local ID-token verification against the provider's JWKS (ADR-0114).",
+    "EXECUTABLE DATA: every runner builds the same keys, publishes the same JWKS from a real local HTTP server, signs the same tokens with real RSA and EC keys and expects the same outcome. No mocks: the discovery document, the JWKS, the token endpoint and the UserInfo endpoint are served over a real loopback socket, and the Tina4 Session is a real file Session.",
+    "Each token case runs login() then callback() on a FRESH Sso instance: the nonce and state come from the real login URL; the token endpoint returns the case's ID token.",
+    "Claim values: '$issuer' is the test server's issuer URL, '$client_id' is configuration.client_id, '$nonce' is the nonce from the login URL, '$now+N' / '$now-N' are integer seconds from the current time. A claim listed in 'remove' is deleted from the base claims.",
+    "Token 'key' names a key in 'keys' to sign with. 'hmac_secret_from' signs HS256 with that key's public SPKI PEM as the HMAC secret (the algorithm-confusion attack). alg 'none' carries an empty signature. 'kid' null means the header has no kid. 'tamper': 'payload' re-encodes the payload with sub changed after signing.",
+    "'error' is a substring every framework's SsoError message must contain, so failures read the same in all four.",
+    "A case or step may carry 'publish' (the key names the JWKS holds before it runs), 'options' (extra Sso options, e.g. jwks_max_age) and 'sleep_seconds' (real wall-clock wait, for the cache max age). 'verify': 'introspection' cases use the provider's introspection endpoint, client_secret 'tina4-secret', and 'introspection_response' (minus any 'remove_introspection' claims)."
+  ],
+  "version": 1,
+  "decided": "2026-12-02",
+  "adr": "ADR-0114",
+  "configuration": {
+    "verify": "jwks",
+    "client_id": "tina4-app",
+    "redirect_uri": "http://127.0.0.1:7148/auth/callback",
+    "claim_map": {"roles": "roles"},
+    "clock_skew": 60,
+    "algorithms": ["RS256", "ES256"],
+    "unknown_kid_refetch_cooldown_seconds": 60,
+    "jwks_max_age": 3600
+  },
+  "keys": {
+    "rsa-1": {"kty": "RSA", "bits": 2048, "published": true, "jwk": {"kid": "rsa-1", "use": "sig", "alg": "RS256"}},
+    "ec-1": {"kty": "EC", "crv": "P-256", "published": true, "jwk": {"kid": "ec-1", "use": "sig", "alg": "ES256"}},
+    "rsa-enc": {"kty": "RSA", "bits": 2048, "published": true, "jwk": {"kid": "rsa-enc", "use": "enc"}},
+    "rsa-ps": {"kty": "RSA", "bits": 2048, "published": true, "jwk": {"kid": "rsa-ps", "use": "sig", "alg": "PS256"}},
+    "rsa-2": {"kty": "RSA", "bits": 2048, "published": false, "jwk": {"kid": "rsa-2", "use": "sig", "alg": "RS256"}},
+    "rogue": {"kty": "RSA", "bits": 2048, "published": false, "jwk": {"kid": "rogue", "use": "sig", "alg": "RS256"}},
+    "rsa-nokid": {"kty": "RSA", "bits": 2048, "published": false, "jwk": {"use": "sig", "alg": "RS256"}}
+  },
+  "base_claims": {
+    "iss": "$issuer",
+    "aud": "$client_id",
+    "sub": "subject-1",
+    "exp": "$now+300",
+    "iat": "$now",
+    "nonce": "$nonce",
+    "preferred_username": "ada",
+    "name": "Ada",
+    "roles": ["developer", "admin", "developer"]
+  },
+  "userinfo": {"sub": "subject-1", "email": "ada@example.test"},
+  "accepted_identity": {
+    "subject": "subject-1",
+    "username": "ada",
+    "email": "ada@example.test",
+    "name": "Ada",
+    "roles": ["admin", "developer"],
+    "groups": []
+  },
+  "invariants": [
+    {
+      "id": "jwks-mode-is-configuration-driven",
+      "adr": "ADR-0114",
+      "rule": "TINA4_SSO_VERIFY=jwks needs no client secret and no introspection endpoint; discovery must advertise a secure jwks_uri; TINA4_SSO_CLOCK_SKEW and TINA4_SSO_JWKS_MAX_AGE are non-negative integers (defaults 60 and 3600).",
+      "suites": {"python": "tests/test_sso_jwks_contract.py", "php": "tests/SsoJwksContractTest.php", "ruby": "spec/sso_jwks_contract_spec.rb", "nodejs": "test/ssoJwksContract.test.ts"},
+      "cases": [
+        {"name": "jwks mode needs no client secret or introspection endpoint", "given": "a public client and an Entra-shaped discovery document with jwks_uri and no introspection_endpoint", "when": "SSO is configured and a valid RS256 login completes", "then": "the identity is attached", "guards_against": "Entra ID being unusable", "mutation_witness": "require introspection_endpoint in jwks mode"},
+        {"name": "discovery without jwks uri fails", "given": "a discovery document with no jwks_uri", "when": "SSO discovers in jwks mode", "then": "SsoError naming jwks_uri", "error": "jwks_uri", "guards_against": "a jwks mode that silently verifies nothing"},
+        {"name": "negative clock skew fails configuration", "given": "clock skew -1", "when": "SSO is constructed", "then": "SsoError naming TINA4_SSO_CLOCK_SKEW", "error": "TINA4_SSO_CLOCK_SKEW", "guards_against": "a skew that silently accepts expired tokens"},
+        {"name": "negative jwks max age fails configuration", "given": "jwks max age -1", "when": "SSO is constructed", "then": "SsoError naming TINA4_SSO_JWKS_MAX_AGE", "error": "TINA4_SSO_JWKS_MAX_AGE", "guards_against": "a cache that never expires"}
+      ]
+    },
+    {
+      "id": "id-token-signature-verifies-against-published-keys",
+      "adr": "ADR-0114",
+      "rule": "The ID token's signature is verified with the published JWKS key named by its kid; a token without a kid is verified only when exactly one published key fits its algorithm; the key must be a signing key for the token's algorithm.",
+      "suites": {"python": "tests/test_sso_jwks_contract.py", "php": "tests/SsoJwksContractTest.php", "ruby": "spec/sso_jwks_contract_spec.rb", "nodejs": "test/ssoJwksContract.test.ts"},
+      "cases": [
+        {"name": "rs256 token from a published key is accepted", "token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1"}, "expect": "accept"},
+        {"name": "es256 token from a published key is accepted", "token": {"alg": "ES256", "key": "ec-1", "kid": "ec-1"}, "expect": "accept"},
+        {"name": "token naming an unpublished kid is rejected", "token": {"alg": "RS256", "key": "rsa-1", "kid": "not-published"}, "expect": "reject", "error": "signing key is unknown"},
+        {"name": "token without a kid is accepted when exactly one published key fits", "token": {"alg": "RS256", "key": "rsa-1", "kid": null}, "expect": "accept", "guards_against": "providers with one key and no kid being unusable"},
+        {"name": "token without a kid is rejected when several published keys fit", "publish": ["rsa-1", "rsa-2", "ec-1"], "token": {"alg": "RS256", "key": "rsa-1", "kid": null}, "expect": "reject", "error": "no key id", "mutation_witness": "pick the first fitting key"},
+        {"name": "published key without a kid verifies a token without a kid", "publish": ["rsa-nokid", "ec-1"], "token": {"alg": "RS256", "key": "rsa-nokid", "kid": null}, "expect": "accept", "mutation_witness": "drop keys without a kid from the cache"},
+        {"name": "tampered payload is rejected", "token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1", "tamper": "payload"}, "expect": "reject", "error": "signature is invalid", "mutation_witness": "skip the signature check"},
+        {"name": "token signed by an unpublished key under a published kid is rejected", "token": {"alg": "RS256", "key": "rogue", "kid": "rsa-1"}, "expect": "reject", "error": "signature is invalid"},
+        {"name": "encryption key cannot verify a token", "token": {"alg": "RS256", "key": "rsa-enc", "kid": "rsa-enc"}, "expect": "reject", "error": "does not match", "mutation_witness": "drop the use check"},
+        {"name": "key published for another algorithm cannot verify a token", "token": {"alg": "RS256", "key": "rsa-ps", "kid": "rsa-ps"}, "expect": "reject", "error": "does not match", "mutation_witness": "drop the jwk alg check"}
+      ]
+    },
+    {
+      "id": "id-token-algorithm-is-pinned",
+      "adr": "ADR-0114",
+      "rule": "Only RS256 and ES256 are accepted; none, HS* and anything else are refused before any key is used.",
+      "suites": {"python": "tests/test_sso_jwks_contract.py", "php": "tests/SsoJwksContractTest.php", "ruby": "spec/sso_jwks_contract_spec.rb", "nodejs": "test/ssoJwksContract.test.ts"},
+      "cases": [
+        {"name": "alg none is rejected", "token": {"alg": "none", "kid": "rsa-1"}, "expect": "reject", "error": "algorithm is not allowed", "mutation_witness": "allow none"},
+        {"name": "hs256 signed with the public key is rejected", "token": {"alg": "HS256", "hmac_secret_from": "rsa-1", "kid": "rsa-1"}, "expect": "reject", "error": "algorithm is not allowed", "mutation_witness": "allow HS256"}
+      ]
+    },
+    {
+      "id": "id-token-claims-are-strict",
+      "adr": "ADR-0114",
+      "rule": "sub is a required non-empty string; iss equals the issuer exactly; aud contains the client id; azp, when present, equals it; exp is a required number and now < exp + skew; nbf, when present, is a number and now >= nbf - skew; nonce equals the login nonce; UserInfo merges only when its sub equals the ID token's sub.",
+      "suites": {"python": "tests/test_sso_jwks_contract.py", "php": "tests/SsoJwksContractTest.php", "ruby": "spec/sso_jwks_contract_spec.rb", "nodejs": "test/ssoJwksContract.test.ts"},
+      "cases": [
+        {"name": "token without a subject is rejected", "token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1", "remove": ["sub"]}, "expect": "reject", "error": "no subject", "guards_against": "UserInfo supplying an unverified subject"},
+        {"name": "wrong issuer is rejected", "token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1", "claims": {"iss": "https://issuer.invalid"}}, "expect": "reject", "error": "issuer mismatch"},
+        {"name": "wrong audience is rejected", "token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1", "claims": {"aud": "another-client"}}, "expect": "reject", "error": "audience mismatch"},
+        {"name": "audience list containing the client is accepted", "token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1", "claims": {"aud": ["another-client", "$client_id"], "azp": "$client_id"}}, "expect": "accept"},
+        {"name": "authorized party mismatch is rejected", "token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1", "claims": {"azp": "another-client"}}, "expect": "reject", "error": "authorized party mismatch"},
+        {"name": "token expired beyond the clock skew is rejected", "token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1", "claims": {"exp": "$now-120"}}, "expect": "reject", "error": "has expired"},
+        {"name": "token expired within the clock skew is accepted", "token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1", "claims": {"exp": "$now-30"}}, "expect": "accept", "mutation_witness": "ignore the clock skew"},
+        {"name": "token not yet valid is rejected", "token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1", "claims": {"nbf": "$now+120"}}, "expect": "reject", "error": "not yet valid"},
+        {"name": "token without exp is rejected", "token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1", "remove": ["exp"]}, "expect": "reject", "error": "exp is missing or invalid"},
+        {"name": "token with a non numeric exp is rejected", "token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1", "claims": {"exp": "9999999999"}}, "expect": "reject", "error": "exp is missing or invalid"},
+        {"name": "nonce mismatch is rejected", "token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1", "claims": {"nonce": "another-nonce"}}, "expect": "reject", "error": "nonce mismatch"},
+        {"name": "userinfo for another subject is rejected", "token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1"}, "userinfo": {"sub": "someone-else"}, "expect": "reject", "error": "UserInfo subject"}
+      ]
+    },
+    {
+      "id": "jwks-cache-refetches-sparingly-and-expires",
+      "adr": "ADR-0114",
+      "rule": "Keys are cached per Sso instance and every fetch replaces the cache. The cache is refetched on the next verification once it is older than TINA4_SSO_JWKS_MAX_AGE, so a key the provider removed stops verifying within the max age. A token naming an unknown kid triggers one refetch, unless this verification already fetched, and at most one such refetch happens per 60 s window, so a stream of unknown kids never becomes a fetch per request.",
+      "suites": {"python": "tests/test_sso_jwks_contract.py", "php": "tests/SsoJwksContractTest.php", "ruby": "spec/sso_jwks_contract_spec.rb", "nodejs": "test/ssoJwksContract.test.ts"},
+      "cases": [
+        {
+          "name": "key rotation refetches once and then serves from the cache",
+          "steps": [
+            {"token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1"}, "expect": "accept", "jwks_fetches": 1},
+            {"publish": ["rsa-2", "ec-1"]},
+            {"token": {"alg": "RS256", "key": "rsa-2", "kid": "rsa-2"}, "expect": "accept", "jwks_fetches": 2},
+            {"token": {"alg": "RS256", "key": "rsa-2", "kid": "rsa-2"}, "expect": "accept", "jwks_fetches": 2},
+            {"token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1"}, "expect": "reject", "error": "signing key is unknown", "jwks_fetches": 2},
+            {"token": {"alg": "RS256", "key": "rsa-2", "kid": "not-published"}, "expect": "reject", "error": "signing key is unknown", "jwks_fetches": 2}
+          ],
+          "mutation_witness": "refetch on every unknown kid (no cooldown) or never refetch"
+        },
+        {
+          "name": "unknown kid refetches at most once",
+          "steps": [
+            {"token": {"alg": "RS256", "key": "rsa-1", "kid": "not-published"}, "expect": "reject", "error": "signing key is unknown", "jwks_fetches": 1},
+            {"token": {"alg": "RS256", "key": "rsa-1", "kid": "also-not-published"}, "expect": "reject", "error": "signing key is unknown", "jwks_fetches": 2},
+            {"token": {"alg": "RS256", "key": "rsa-1", "kid": "still-not-published"}, "expect": "reject", "error": "signing key is unknown", "jwks_fetches": 2},
+            {"token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1"}, "expect": "accept", "jwks_fetches": 2}
+          ]
+        },
+        {
+          "name": "a removed key stops verifying once the cache is older than the max age",
+          "options": {"jwks_max_age": 2},
+          "steps": [
+            {"token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1"}, "expect": "accept", "jwks_fetches": 1},
+            {"publish": ["rsa-2", "ec-1"]},
+            {"token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1"}, "expect": "accept", "jwks_fetches": 1},
+            {"sleep_seconds": 2.5},
+            {"token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1"}, "expect": "reject", "error": "signing key is unknown", "jwks_fetches": 2}
+          ],
+          "mutation_witness": "never expire the cache"
+        }
+      ]
+    },
+    {
+      "id": "refresh-verifies-a-returned-id-token",
+      "adr": "ADR-0114",
+      "rule": "In jwks mode an ID token in a refresh response is verified like the login one (without the nonce) and must name the same subject; a refresh without an ID token keeps the verified identity.",
+      "suites": {"python": "tests/test_sso_jwks_contract.py", "php": "tests/SsoJwksContractTest.php", "ruby": "spec/sso_jwks_contract_spec.rb", "nodejs": "test/ssoJwksContract.test.ts"},
+      "cases": [
+        {"name": "refresh with a new id token updates the identity", "refresh_token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1", "claims": {"roles": ["auditor"]}, "remove": ["nonce"]}, "expect": "accept", "expect_roles": ["auditor"]},
+        {"name": "refresh id token for another subject clears sso", "refresh_token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1", "claims": {"sub": "someone-else"}, "remove": ["nonce"]}, "expect": "reject", "error": "subject changed"},
+        {"name": "refresh with a forged id token clears sso", "refresh_token": {"alg": "RS256", "key": "rogue", "kid": "rsa-1", "remove": ["nonce"]}, "expect": "reject", "error": "signature is invalid"},
+        {"name": "refresh without an id token keeps the identity", "refresh_token": null, "expect": "accept", "expect_roles": ["admin", "developer"]}
+      ]
+    },
+    {
+      "id": "userinfo-subject-must-match-the-verified-token",
+      "adr": "ADR-0114",
+      "rule": "In introspection mode too, UserInfo is merged only when its sub equals the introspected subject; an introspection response without a sub takes the UserInfo subject. Login and refresh both apply it.",
+      "suites": {"python": "tests/test_sso_jwks_contract.py", "php": "tests/SsoJwksContractTest.php", "ruby": "spec/sso_jwks_contract_spec.rb", "nodejs": "test/ssoJwksContract.test.ts"},
+      "cases": [
+        {"name": "introspection userinfo for the same subject is merged", "verify": "introspection", "token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1"}, "expect": "accept"},
+        {"name": "introspection userinfo for another subject is rejected", "verify": "introspection", "token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1"}, "userinfo": {"sub": "someone-else"}, "expect": "reject", "error": "UserInfo subject", "mutation_witness": "merge userinfo without the subject check"},
+        {"name": "introspection without a subject takes the userinfo subject", "verify": "introspection", "remove_introspection": ["sub"], "token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1"}, "expect": "accept"},
+        {"name": "introspection refresh with userinfo for another subject clears sso", "verify": "introspection", "token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1"}, "refresh_userinfo": {"sub": "someone-else"}, "expect": "reject", "error": "UserInfo subject"}
+      ]
+    },
+    {
+      "id": "python-jwks-needs-the-cryptography-package",
+      "adr": "ADR-0114",
+      "rule": "Python's standard library has no asymmetric crypto: jwks mode fails at configuration, naming the install command, when cryptography is not importable. Tina4 never declares it.",
+      "suites": {"python": "tests/test_sso_jwks_contract.py"},
+      "cases": [
+        {"name": "jwks without cryptography fails configuration", "given": "a real interpreter that cannot import cryptography", "when": "Sso(verify='jwks') is constructed", "then": "SsoError naming cryptography and the install command", "error": "cryptography"}
+      ]
+    }
+  ],
+  "introspection_response": {
+    "active": true,
+    "iss": "$issuer",
+    "client_id": "$client_id",
+    "sub": "subject-1",
+    "preferred_username": "ada",
+    "name": "Ada",
+    "roles": ["developer", "admin"]
+  }
+}

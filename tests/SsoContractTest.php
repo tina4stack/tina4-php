@@ -42,12 +42,8 @@ final class SsoContractTest extends TestCase
         } catch (SsoError) {
             $this->addToAssertionCount(1);
         }
-        try {
-            new Sso(array_replace($this->options(), ['verify' => 'jwks']));
-            $this->fail('jwks should fail before an application cryptography capability is installed');
-        } catch (SsoError $error) {
-            $this->assertStringContainsString('cryptography capability', $error->getMessage());
-        }
+        // ADR-0114: jwks mode configures with ext-openssl; SsoJwksContractTest proves the verification.
+        $this->assertSame('jwks', (new Sso(array_replace($this->options(), ['verify' => 'jwks'])))->verify);
         $path = sys_get_temp_dir() . '/tina4-sso-' . bin2hex(random_bytes(5));
         $session = new Session('file', ['path' => $path]);
         $session->start();
