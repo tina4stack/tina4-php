@@ -15,7 +15,7 @@ use Tina4\DiscoveryError;
 use Tina4\RouteDiscovery;
 
 /**
- * ADR-0109 (tina4-python#336): a file under src/ that fails to load at boot
+ * ADR-0112 (tina4-python#336): a file under src/ that fails to load at boot
  * stops a production start instead of the app serving without it.
  *
  * The long-running server (php index.php -> App::run -> Tina4\Server) exits 1

@@ -92,7 +92,7 @@ class ModelDiscovery
      * while loading (a ParseError included) is logged LOUD and recorded to
      * data/.broken. In a re-scan or a debug boot the remaining models still
      * load; the boot pass outside debug is strict and stops instead (see
-     * $strict, ADR-0109). A COMPILE-level fault (a property that conflicts with
+     * $strict, ADR-0112). A COMPILE-level fault (a property that conflicts with
      * the ORM base class) is a PHP fatal that no catch block can intercept, so
      * it stops the boot with the file and line named in every mode.
      *
@@ -102,7 +102,7 @@ class ModelDiscovery
      * RouteDiscovery policy for inline route files with top-level
      * declarations).
      *
-     * With $strict (the boot pass outside debug, ADR-0109) a model file that
+     * With $strict (the boot pass outside debug, ADR-0112) a model file that
      * fails to load throws DiscoveryError instead, so the app never serves
      * without it. Re-scans (dev reload) are never strict.
      *
@@ -216,7 +216,7 @@ class ModelDiscovery
 
     /**
      * Log a model file that failed to load and write its marker. In a strict
-     * pass (the boot pass outside debug, ADR-0109) also stop the boot;
+     * pass (the boot pass outside debug, ADR-0112) also stop the boot;
      * otherwise mark it seen so a boot loop doesn't retry it every rescan.
      *
      * @throws DiscoveryError in a strict pass

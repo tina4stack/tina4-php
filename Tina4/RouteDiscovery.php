@@ -110,7 +110,7 @@ class RouteDiscovery
      * files.
      *
      * A file that fails to load is logged and marked, and the scan moves on.
-     * With $strict (the boot pass outside debug, ADR-0109) it throws
+     * With $strict (the boot pass outside debug, ADR-0112) it throws
      * DiscoveryError instead, so the app never serves without that file.
      * Re-scans (dev reload) are never strict.
      *
@@ -131,7 +131,7 @@ class RouteDiscovery
     }
 
     /**
-     * Whether the pass in progress is strict (ADR-0109): a file that fails to
+     * Whether the pass in progress is strict (ADR-0112): a file that fails to
      * load throws DiscoveryError instead of being logged and skipped.
      */
     private static bool $strict = false;
@@ -270,7 +270,7 @@ class RouteDiscovery
     /**
      * Write a data/.broken/discover_*.broken marker for a file that failed to
      * load. A diagnostic record only: /health does not read it (ADR-0016), and
-     * outside debug the boot pass refuses to start instead (ADR-0109).
+     * outside debug the boot pass refuses to start instead (ADR-0112).
      *
      * Shared by every auto-discovery pass (routes and ORM models), so a failed
      * import surfaces the same way whatever kind of file it was.
@@ -553,7 +553,7 @@ class RouteDiscovery
 
     /**
      * Log a route file that failed to load and write its marker. In a strict
-     * pass (the boot pass outside debug, ADR-0109) also stop the boot.
+     * pass (the boot pass outside debug, ADR-0112) also stop the boot.
      *
      * @throws DiscoveryError in a strict pass
      */

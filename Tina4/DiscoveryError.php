@@ -14,7 +14,7 @@ namespace Tina4;
 
 /**
  * A file under src/ failed to load during a STRICT discovery pass - the boot
- * pass outside debug (ADR-0109, tina4-python#336). The original error is the
+ * pass outside debug (ADR-0112, tina4-python#336). The original error is the
  * previous exception; $failedFile names the file (Exception::$file is where
  * this error was thrown, as for any exception).
  */
@@ -25,7 +25,7 @@ class DiscoveryError extends \RuntimeException
         parent::__construct(
             "Refusing to start: {$failedFile} failed to load (" . get_class($error) . ': ' . $error->getMessage() . '). '
             . 'A production boot stops on a file that cannot load, so the app never serves without it. '
-            . 'Fix the file, or set TINA4_STRICT_DISCOVER=false to serve without it (ADR-0109).',
+            . 'Fix the file, or set TINA4_STRICT_DISCOVER=false to serve without it (ADR-0112).',
             0,
             $error
         );
