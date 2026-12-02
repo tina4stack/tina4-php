@@ -697,11 +697,17 @@ class PostgresAdapter implements DatabaseAdapter
         // ADR-0109: the query is libpq keywords. They used to be dropped, so
         // `?sslmode=require` connected in plain text. libpq refuses a keyword
         // it does not know; Tina4 refuses the endpoint/credential ones.
-        foreach (self::libpqOptions($parts['query'] ?? null) as $key => $value) {
-            $dsn .= $key . '=' . self::quoteDsnValue($value) . ' ';
-        }
+        return trim($dsn . self::optionKeywords($parts['query'] ?? null));
+    }
 
-        return trim($dsn);
+    /** The URL query as quoted libpq conninfo keywords (ADR-0109). */
+    private static function optionKeywords(#[\SensitiveParameter] ?string $query): string
+    {
+        $conninfo = '';
+        foreach (self::libpqOptions($query) as $key => $value) {
+            $conninfo .= ' ' . $key . '=' . self::quoteDsnValue($value);
+        }
+        return $conninfo;
     }
 
     /**

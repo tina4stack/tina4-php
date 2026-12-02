@@ -80,6 +80,11 @@ class DatabaseUrlOptionsContractTest extends TestCase
         $this->fail('expected the URL to be refused');
     }
 
+    private static function mssqlDriverInstalled(): bool
+    {
+        return function_exists('sqlsrv_connect') || in_array('dblib', \PDO::getAvailableDrivers(), true);
+    }
+
     private static function mssqlDriverIsSqlsrv(): bool
     {
         return function_exists('sqlsrv_connect');
@@ -138,11 +143,17 @@ class DatabaseUrlOptionsContractTest extends TestCase
         $cases = [
             'mysql://u:p@127.0.0.1:1/db?bogus=' . self::SECRET
                 => "DatabaseUrl: unsupported option 'bogus' for mysql (supported: charset)",
-            'mssql://u:p@127.0.0.1:1/db?readOnlyIntent=' . self::SECRET
-                => "DatabaseUrl: unsupported option 'readOnlyIntent' for mssql (supported: encrypt, trustServerCertificate)",
-            'mssql://u:p@127.0.0.1:1/db?encrypt=' . self::SECRET
-                => "DatabaseUrl: invalid value for option 'encrypt' for mssql (expected: true, false)",
         ];
+        // The MSSQL adapter picks its driver first, so these need one installed
+        // (CI's main job has pdo_dblib; the php-compat jobs have neither).
+        if (self::mssqlDriverInstalled()) {
+            $cases += [
+                'mssql://u:p@127.0.0.1:1/db?readOnlyIntent=' . self::SECRET
+                    => "DatabaseUrl: unsupported option 'readOnlyIntent' for mssql (supported: encrypt, trustServerCertificate)",
+                'mssql://u:p@127.0.0.1:1/db?encrypt=' . self::SECRET
+                    => "DatabaseUrl: invalid value for option 'encrypt' for mssql (expected: true, false)",
+            ];
+        }
         foreach ($cases as $url => $expected) {
             $message = $this->refusal(fn() => Database::create($url));
             $this->assertSame($expected, $message);
@@ -152,11 +163,14 @@ class DatabaseUrlOptionsContractTest extends TestCase
 
     public function testRepeatedOptionIsRefused(): void
     {
-        foreach ([
+        $cases = [
             'mysql://u:p@127.0.0.1:1/db?charset=utf8mb4&charset=latin1' => 'charset',
             'postgres://u:p@127.0.0.1:1/db?sslmode=require&sslmode=disable' => 'sslmode',
-            'mssql://u:p@127.0.0.1:1/db?encrypt=false&encrypt=false' => 'encrypt',
-        ] as $url => $key) {
+        ];
+        if (self::mssqlDriverInstalled()) {
+            $cases['mssql://u:p@127.0.0.1:1/db?encrypt=false&encrypt=false'] = 'encrypt';
+        }
+        foreach ($cases as $url => $key) {
             $this->assertSame(
                 "DatabaseUrl: option '{$key}' is given more than once",
                 $this->refusal(fn() => Database::create($url))
@@ -264,7 +278,7 @@ class DatabaseUrlOptionsContractTest extends TestCase
 
     private function mssqlUrlOrSkip(): string
     {
-        if (!self::mssqlDriverIsSqlsrv() && !in_array('dblib', \PDO::getAvailableDrivers(), true)) {
+        if (!self::mssqlDriverInstalled()) {
             $this->markTestSkipped('[needs:mssql] neither ext-sqlsrv nor pdo_dblib is installed');
         }
         return $this->serviceUrlOrSkip('TINA4_TEST_MSSQL_URL', 'mssql');

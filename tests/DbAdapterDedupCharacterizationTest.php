@@ -102,7 +102,7 @@ class DbAdapterDedupCharacterizationTest extends TestCase
     public function testMysqlParsesFullUrl(): void
     {
         $this->assertSame(
-            ['host' => 'h', 'port' => 3307, 'username' => 'u', 'password' => 'p', 'database' => 'db'],
+            ['host' => 'h', 'port' => 3307, 'username' => 'u', 'password' => 'p', 'database' => 'db', 'options' => []],
             $this->parse($this->mysql(), 'mysql://u:p@h:3307/db')
         );
     }
@@ -125,7 +125,7 @@ class DbAdapterDedupCharacterizationTest extends TestCase
     public function testMysqlBareHostUsesConstructorParams(): void
     {
         $this->assertSame(
-            ['host' => 'somehost', 'port' => 3399, 'username' => 'cu', 'password' => 'cp', 'database' => 'cdb'],
+            ['host' => 'somehost', 'port' => 3399, 'username' => 'cu', 'password' => 'cp', 'database' => 'cdb', 'options' => []],
             $this->parse($this->mysql(3399), 'somehost')
         );
     }
@@ -140,8 +140,12 @@ class DbAdapterDedupCharacterizationTest extends TestCase
     public function testMssqlParsesFullUrl(): void
     {
         $this->assertSame(
-            ['host' => 'h', 'port' => 1434, 'username' => 'sa', 'password' => 'pw', 'database' => 'db'],
-            $this->parse($this->mssql(), 'mssql://sa:pw@h:1434/db')
+            // ADR-0109 / tina4-nodejs#229: the query is options, never the database name.
+            [
+                'host' => 'h', 'port' => 1434, 'username' => 'sa', 'password' => 'pw', 'database' => 'db',
+                'options' => ['encrypt' => ['true']],
+            ],
+            $this->parse($this->mssql(), 'mssql://sa:pw@h:1434/db?encrypt=true')
         );
     }
 
@@ -153,7 +157,7 @@ class DbAdapterDedupCharacterizationTest extends TestCase
     public function testMssqlBareHostUsesConstructorParams(): void
     {
         $this->assertSame(
-            ['host' => 'sqlhost', 'port' => 1444, 'username' => 'cu', 'password' => 'cp', 'database' => 'cdb'],
+            ['host' => 'sqlhost', 'port' => 1444, 'username' => 'cu', 'password' => 'cp', 'database' => 'cdb', 'options' => []],
             $this->parse($this->mssql(1444), 'sqlhost')
         );
     }
