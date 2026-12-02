@@ -108,7 +108,28 @@ PHP);
         return true;
     }
 
-    /** @return array{0: int, 1: bool} exit code, whether the port ever opened */
+    /**
+     * Whether OUR app answers on the port (its /ping), not merely whether the
+     * port accepts: on Windows a free 127.0.0.1 port can still be held by an
+     * orphaned server listening on 0.0.0.0, and a bare connect would count it.
+     */
+    private function servesOurApp(int $port): bool
+    {
+        if (!$this->portOpen($port)) {
+            return false;
+        }
+        $sock = @stream_socket_client("tcp://127.0.0.1:{$port}", $errno, $errstr, 1);
+        if ($sock === false) {
+            return false;
+        }
+        stream_set_timeout($sock, 2);
+        fwrite($sock, "GET /ping HTTP/1.1\r\nHost: 127.0.0.1:{$port}\r\nConnection: close\r\n\r\n");
+        $raw = (string)stream_get_contents($sock);
+        fclose($sock);
+        return str_starts_with($raw, 'HTTP/1.') && str_contains($raw, ' 200 ') && str_contains($raw, '"ok":true');
+    }
+
+    /** @return array{0: int, 1: bool} exit code, whether our app ever served */
     private function runToExit(mixed $proc, int $port, float $timeout = 30.0): array
     {
         $served = false;
@@ -118,7 +139,7 @@ PHP);
             if (!$status['running']) {
                 return [$status['exitcode'], $served];
             }
-            if ($this->portOpen($port)) {
+            if ($this->servesOurApp($port)) {
                 $served = true;
                 return [-1, $served];
             }
