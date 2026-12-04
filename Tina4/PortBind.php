@@ -85,45 +85,93 @@ final class PortBind
     public static function isFree(string $host, int $port): bool
     {
         $ip = self::ipLiteral($host);
-
         if (self::exclusiveAvailable() && $ip !== null) {
-            // An exclusive bind on the address itself, AND on the wildcard of its
-            // family: Windows lets a specific address bind beside a wildcard
-            // listener (and vice versa), so either one being held means busy.
-            $wildcard = str_contains($ip, ':') ? '::' : '0.0.0.0';
-            foreach (array_unique([$ip, $wildcard]) as $address) {
-                $socket = self::exclusiveSocket($address, $port, 0, false);
-                if (is_string($socket)) {
-                    return false;
-                }
-                socket_close($socket);
-            }
-
-            return true;
+            return self::exclusivelyBindable($ip, $port);
+        }
+        if (!self::plainlyBindable($host, $port)) {
+            return false;
         }
 
-        // Bind WITHOUT listening: a listening probe would accept (and then drop)
-        // any client that connected during the check.
+        // Windows without ext-sockets: the plain bind cannot see a listener, so
+        // ask the port itself whether something accepts connections.
+        return PHP_OS_FAMILY !== 'Windows' || !self::answers($ip, $port);
+    }
+
+    /**
+     * An exclusive bind on the address itself AND on the wildcard of its
+     * family: Windows lets a specific address bind beside a wildcard listener
+     * (and vice versa), so either one being held means busy.
+     */
+    private static function exclusivelyBindable(string $ip, int $port): bool
+    {
+        $wildcard = str_contains($ip, ':') ? '::' : '0.0.0.0';
+        foreach (array_unique([$ip, $wildcard]) as $address) {
+            $socket = self::exclusiveSocket($address, $port, 0, false);
+            if (is_string($socket)) {
+                return false;
+            }
+            socket_close($socket);
+        }
+
+        return true;
+    }
+
+    /**
+     * Bind WITHOUT listening: a listening probe would accept (and then drop)
+     * any client that connected during the check.
+     */
+    private static function plainlyBindable(string $host, int $port): bool
+    {
         $probe = @stream_socket_server("tcp://{$host}:{$port}", $errno, $errstr, STREAM_SERVER_BIND);
         if ($probe === false) {
             return false;
         }
         fclose($probe);
 
-        if (PHP_OS_FAMILY === 'Windows') {
-            // No ext-sockets: the bind above cannot see a listener here, so ask
-            // the port itself whether something accepts connections.
-            $target = ($ip === null || $ip === '0.0.0.0') ? '127.0.0.1' : (($ip === '::') ? '::1' : $ip);
-            $target = str_contains($target, ':') ? "[{$target}]" : $target;
-            $client = @stream_socket_client("tcp://{$target}:{$port}", $errno, $errstr, 0.25);
-            if ($client !== false) {
-                fclose($client);
+        return true;
+    }
 
-                return false;
-            }
+    /** Does something accept a TCP connection on the address (loopback for a wildcard)? */
+    private static function answers(?string $ip, int $port): bool
+    {
+        $target = match ($ip) {
+            null, '0.0.0.0' => '127.0.0.1',
+            '::', '::1' => '[::1]',
+            default => str_contains($ip, ':') ? "[{$ip}]" : $ip,
+        };
+        $client = @stream_socket_client("tcp://{$target}:{$port}", $errno, $errstr, 0.25);
+        if ($client === false) {
+            return false;
         }
+        fclose($client);
 
         return true;
+    }
+
+    /**
+     * An exclusive listener handed to the stream layer, kept alive alongside
+     * its stream, or false with $error set.
+     *
+     * @return resource|false
+     */
+    private static function exclusiveStream(string $ip, int $port, int $backlog, ?string &$error): mixed
+    {
+        $socket = self::exclusiveSocket($ip, $port, $backlog, true);
+        if (is_string($socket)) {
+            $error = $socket;
+
+            return false;
+        }
+        $stream = socket_export_stream($socket);
+        if ($stream === false) {
+            $error = 'socket_export_stream() failed';
+            socket_close($socket);
+
+            return false;
+        }
+        self::$exported[(int) $stream] = $socket;
+
+        return $stream;
     }
 
     /**
@@ -140,23 +188,7 @@ final class PortBind
     {
         $ip = self::ipLiteral($host);
         if (self::exclusiveAvailable() && $ip !== null) {
-            $socket = self::exclusiveSocket($ip, $port, (int) ($socketOptions['backlog'] ?? 128), true);
-            if (is_string($socket)) {
-                $error = $socket;
-
-                return false;
-            }
-            $stream = socket_export_stream($socket);
-            if ($stream === false) {
-                $error = 'socket_export_stream() failed';
-                socket_close($socket);
-
-                return false;
-            }
-
-            self::$exported[(int) $stream] = $socket;
-
-            return $stream;
+            return self::exclusiveStream($ip, $port, (int) ($socketOptions['backlog'] ?? 128), $error);
         }
 
         $stream = @stream_socket_server(
