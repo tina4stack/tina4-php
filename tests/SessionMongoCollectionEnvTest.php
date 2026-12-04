@@ -81,7 +81,7 @@ class SessionMongoCollectionEnvTest extends TestCase
         $this->originalEnv = getenv(self::ENV_VAR);
 
         $this->mongoUri = getenv('TINA4_SESSION_MONGO_URI')
-            ?: (getenv('TINA4_MONGO_URI') ?: 'mongodb://127.0.0.1:27017');
+            ?: (\ServiceEnv::mongoUri());
 
         // The observation client is ext-mongodb's raw driver (no composer
         // library needed). Its absence is reported in wording RequireServicesGate

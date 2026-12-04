@@ -32,11 +32,10 @@ use Tina4\MqttError;
 
 class MqttTest extends TestCase
 {
-    private const BROKER = 'mqtt://127.0.0.1:1883';
 
-    private static function brokerUp(string $host = '127.0.0.1', int $port = 1883): bool
+    private static function brokerUp(): bool
     {
-        $s = @fsockopen($host, $port, $e, $s2, 1);
+        $s = @fsockopen(\ServiceEnv::host(\ServiceEnv::mqttUrl()), \ServiceEnv::port(\ServiceEnv::mqttUrl()), $e, $s2, 1);
         if ($s) {
             fclose($s);
             return true;
@@ -47,7 +46,7 @@ class MqttTest extends TestCase
     private function requireBroker(): void
     {
         if (!self::brokerUp()) {
-            $this->markTestSkipped('no MQTT broker on 127.0.0.1:1883');
+            $this->markTestSkipped('[needs:mqtt] no MQTT broker at ' . \ServiceEnv::mqttUrl() . ' (TINA4_TEST_MQTT_URL)');
         }
     }
 
@@ -185,7 +184,7 @@ class MqttTest extends TestCase
     public function testConnectAndDisconnect(): void
     {
         $this->requireBroker();
-        $m = new Mqtt(url: self::BROKER, clientId: 'tina4-phpunit-conn');
+        $m = new Mqtt(url: \ServiceEnv::mqttUrl(), clientId: 'tina4-phpunit-conn');
         $this->assertTrue($m->connected());
         $m->disconnect();
         $this->assertFalse($m->connected());
@@ -194,7 +193,7 @@ class MqttTest extends TestCase
     public function testPublishQos0ReturnsNull(): void
     {
         $this->requireBroker();
-        $m = new Mqtt(url: self::BROKER);
+        $m = new Mqtt(url: \ServiceEnv::mqttUrl());
         $this->assertNull($m->publish($this->topic('q0'), 'hello', 0));
         $m->disconnect();
     }
@@ -202,7 +201,7 @@ class MqttTest extends TestCase
     public function testPublishQos1ReturnsPacketIdAndPubacks(): void
     {
         $this->requireBroker();
-        $m = new Mqtt(url: self::BROKER);
+        $m = new Mqtt(url: \ServiceEnv::mqttUrl());
         $pid = $m->publish($this->topic('q1'), 'hello', 1);
         $this->assertIsInt($pid);
         $this->assertGreaterThanOrEqual(1, $pid);
@@ -213,7 +212,7 @@ class MqttTest extends TestCase
     public function testSubscribeReturnsGrantedQos(): void
     {
         $this->requireBroker();
-        $m = new Mqtt(url: self::BROKER);
+        $m = new Mqtt(url: \ServiceEnv::mqttUrl());
         $this->assertSame(1, $m->subscribe($this->topic('sub'), 1));
         $m->disconnect();
     }
@@ -222,9 +221,9 @@ class MqttTest extends TestCase
     {
         $this->requireBroker();
         $t = $this->topic('telemetry');
-        $sub = new Mqtt(url: self::BROKER, clientId: 'tina4-phpunit-sub');
+        $sub = new Mqtt(url: \ServiceEnv::mqttUrl(), clientId: 'tina4-phpunit-sub');
         $sub->subscribe($t, 1);
-        $pub = new Mqtt(url: self::BROKER, clientId: 'tina4-phpunit-pub');
+        $pub = new Mqtt(url: \ServiceEnv::mqttUrl(), clientId: 'tina4-phpunit-pub');
         $pub->publish($t, '{"kwh":12.5}', 1);
         $msg = $sub->receive(5);
         $this->assertSame($t, $msg->topic);
@@ -239,9 +238,9 @@ class MqttTest extends TestCase
     {
         $this->requireBroker();
         $base = $this->topic('dev');
-        $sub = new Mqtt(url: self::BROKER, clientId: 'tina4-phpunit-wild');
+        $sub = new Mqtt(url: \ServiceEnv::mqttUrl(), clientId: 'tina4-phpunit-wild');
         $sub->subscribe($base . '/+/telemetry', 1);
-        $pub = new Mqtt(url: self::BROKER);
+        $pub = new Mqtt(url: \ServiceEnv::mqttUrl());
         $pub->publish($base . '/meter-42/telemetry', 'x', 1);
         $msg = $sub->receive(5);
         $this->assertSame($base . '/meter-42/telemetry', $msg->topic);
@@ -253,9 +252,9 @@ class MqttTest extends TestCase
     {
         $this->requireBroker();
         $t = $this->topic('state');
-        $pub = new Mqtt(url: self::BROKER);
+        $pub = new Mqtt(url: \ServiceEnv::mqttUrl());
         $pub->publish($t, 'online', 1, true);
-        $late = new Mqtt(url: self::BROKER, clientId: 'tina4-phpunit-late');
+        $late = new Mqtt(url: \ServiceEnv::mqttUrl(), clientId: 'tina4-phpunit-late');
         $late->subscribe($t, 1);
         $msg = $late->receive(5);
         $this->assertSame('online', $msg->payload);
@@ -269,10 +268,10 @@ class MqttTest extends TestCase
     {
         $this->requireBroker();
         $t = $this->topic('clearme');
-        $pub = new Mqtt(url: self::BROKER);
+        $pub = new Mqtt(url: \ServiceEnv::mqttUrl());
         $pub->publish($t, 'value', 1, true);
         $pub->publish($t, '', 1, true);   // documented reset
-        $late = new Mqtt(url: self::BROKER, clientId: 'tina4-phpunit-cleared');
+        $late = new Mqtt(url: \ServiceEnv::mqttUrl(), clientId: 'tina4-phpunit-cleared');
         $late->subscribe($t, 1);
         $this->expectException(Throwable::class);   // nothing retained -> times out
         try {
@@ -286,7 +285,7 @@ class MqttTest extends TestCase
     public function testPingRoundTrip(): void
     {
         $this->requireBroker();
-        $m = new Mqtt(url: self::BROKER);
+        $m = new Mqtt(url: \ServiceEnv::mqttUrl());
         $this->assertTrue($m->ping(5));
         $m->disconnect();
     }
@@ -295,9 +294,9 @@ class MqttTest extends TestCase
     {
         $this->requireBroker();
         $t = $this->topic('consume');
-        $sub = new Mqtt(url: self::BROKER, clientId: 'tina4-phpunit-consume');
+        $sub = new Mqtt(url: \ServiceEnv::mqttUrl(), clientId: 'tina4-phpunit-consume');
         $sub->subscribe($t, 1);
-        $pub = new Mqtt(url: self::BROKER);
+        $pub = new Mqtt(url: \ServiceEnv::mqttUrl());
         for ($i = 0; $i < 3; $i++) {
             $pub->publish($t, "msg-{$i}", 1);
         }
@@ -316,7 +315,7 @@ class MqttTest extends TestCase
         // PUBACK when the same connection both publishes and subscribes.
         $this->requireBroker();
         $t = $this->topic('selfpub');
-        $c = new Mqtt(url: self::BROKER, clientId: 'tina4-phpunit-selfpub');
+        $c = new Mqtt(url: \ServiceEnv::mqttUrl(), clientId: 'tina4-phpunit-selfpub');
         $c->subscribe($t, 1);
         // publish to our own subscription at QoS 1: the broker may push the
         // PUBLISH before our PUBACK -- waitForAcknowledgement must loop past it.
@@ -331,10 +330,10 @@ class MqttTest extends TestCase
     {
         $this->requireBroker();
         $willTopic = $this->topic('will');
-        $watcher = new Mqtt(url: self::BROKER, clientId: 'tina4-phpunit-watch');
+        $watcher = new Mqtt(url: \ServiceEnv::mqttUrl(), clientId: 'tina4-phpunit-watch');
         $watcher->subscribe($willTopic, 1);
         $dying = new Mqtt(
-            url: self::BROKER,
+            url: \ServiceEnv::mqttUrl(),
             clientId: 'tina4-phpunit-dying',
             keepalive: 1,
             willTopic: $willTopic,
@@ -350,7 +349,7 @@ class MqttTest extends TestCase
     public function testWriteAfterDisconnectRaises(): void
     {
         $this->requireBroker();
-        $m = new Mqtt(url: self::BROKER);
+        $m = new Mqtt(url: \ServiceEnv::mqttUrl());
         $m->disconnect();
         $this->expectException(MqttError::class);
         $m->publish('t', 'x', 0);

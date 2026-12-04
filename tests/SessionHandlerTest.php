@@ -40,10 +40,6 @@ use Tina4\Session\DatabaseSessionHandler;
 
 class SessionHandlerTest extends TestCase
 {
-    private const MONGO_PORT = 27017;
-    private const VALKEY_PORT = 6380;
-    private const REDIS_PORT = 6379;
-    private const PG_PORT = 55432;
 
     /** Return a unique session id so concurrent / repeated runs never collide. */
     private function sid(string $prefix): string
@@ -56,14 +52,15 @@ class SessionHandlerTest extends TestCase
     {
         $sock = @fsockopen($host, $port, $errno, $errstr, 2);
         if (!$sock) {
-            $this->markTestSkipped("{$name} not reachable at {$host}:{$port} ({$errstr})");
+            $need = ['MongoDB' => 'mongo', 'Valkey' => 'valkey', 'Redis' => 'redis', 'PostgreSQL' => 'postgres'][$name] ?? strtolower($name);
+            $this->markTestSkipped("[needs:{$need}] {$name} not reachable at {$host}:{$port} ({$errstr})");
         }
         fclose($sock);
     }
 
     private function mongoHost(): string
     {
-        $uri = getenv('TINA4_MONGO_URI') ?: 'mongodb://localhost:27017';
+        $uri = \ServiceEnv::mongoUri();
         return parse_url($uri, PHP_URL_HOST) ?: 'localhost';
     }
 
@@ -133,7 +130,7 @@ class SessionHandlerTest extends TestCase
     private function mongoHandler(int $ttl = 1800, string $collection = 'php_test_sessions'): MongoSessionHandler
     {
         return new MongoSessionHandler([
-            'url' => getenv('TINA4_MONGO_URI') ?: 'mongodb://localhost:27017',
+            'url' => \ServiceEnv::mongoUri(),
             'database' => 'tina4_session_test',
             'collection' => $collection,
             'ttl' => $ttl,
@@ -142,7 +139,7 @@ class SessionHandlerTest extends TestCase
 
     public function testMongoWriteReadDestroyCycle(): void
     {
-        $this->requireService($this->mongoHost(), self::MONGO_PORT, 'MongoDB');
+        $this->requireService($this->mongoHost(), \ServiceEnv::port(\ServiceEnv::mongoUri()) ?: 27017, 'MongoDB');
 
         $handler = $this->mongoHandler();
         $id = $this->sid('mongo-cycle');
@@ -160,7 +157,7 @@ class SessionHandlerTest extends TestCase
 
     public function testMongoReadMissingSessionReturnsEmpty(): void
     {
-        $this->requireService($this->mongoHost(), self::MONGO_PORT, 'MongoDB');
+        $this->requireService($this->mongoHost(), \ServiceEnv::port(\ServiceEnv::mongoUri()) ?: 27017, 'MongoDB');
 
         $handler = $this->mongoHandler();
         $this->assertSame([], $handler->read($this->sid('mongo-missing')));
@@ -169,7 +166,7 @@ class SessionHandlerTest extends TestCase
 
     public function testMongoWriteOverwritesExistingSession(): void
     {
-        $this->requireService($this->mongoHost(), self::MONGO_PORT, 'MongoDB');
+        $this->requireService($this->mongoHost(), \ServiceEnv::port(\ServiceEnv::mongoUri()) ?: 27017, 'MongoDB');
 
         $handler = $this->mongoHandler();
         $id = $this->sid('mongo-overwrite');
@@ -185,7 +182,7 @@ class SessionHandlerTest extends TestCase
 
     public function testMongoRoundTripsNestedDataAndScalars(): void
     {
-        $this->requireService($this->mongoHost(), self::MONGO_PORT, 'MongoDB');
+        $this->requireService($this->mongoHost(), \ServiceEnv::port(\ServiceEnv::mongoUri()) ?: 27017, 'MongoDB');
 
         $handler = $this->mongoHandler(1800, 'php_test_sessions_nested');
         $id = $this->sid('mongo-nested');
@@ -208,7 +205,7 @@ class SessionHandlerTest extends TestCase
 
     public function testMongoExpiredSessionIsPurgedOnRead(): void
     {
-        $this->requireService($this->mongoHost(), self::MONGO_PORT, 'MongoDB');
+        $this->requireService($this->mongoHost(), \ServiceEnv::port(\ServiceEnv::mongoUri()) ?: 27017, 'MongoDB');
 
         // ttl=1s: write, wait past expiry, read must return empty AND remove the row.
         $writer = $this->mongoHandler(1, 'php_test_sessions_ttl');
@@ -287,8 +284,8 @@ class SessionHandlerTest extends TestCase
     private function valkeyHandler(int $ttl = 60, string $prefix = 'tina4test:valkey:'): ValkeySessionHandler
     {
         return new ValkeySessionHandler([
-            'host' => 'localhost',
-            'port' => self::VALKEY_PORT,
+            'host' => \ServiceEnv::host(\ServiceEnv::valkeyUrl()),
+            'port' => \ServiceEnv::port(\ServiceEnv::valkeyUrl()),
             'ttl' => $ttl,
             'keyPrefix' => $prefix,
         ]);
@@ -296,7 +293,7 @@ class SessionHandlerTest extends TestCase
 
     public function testValkeyWriteReadDestroyCycle(): void
     {
-        $this->requireService('localhost', self::VALKEY_PORT, 'Valkey');
+        $this->requireService(\ServiceEnv::host(\ServiceEnv::valkeyUrl()), \ServiceEnv::port(\ServiceEnv::valkeyUrl()), 'Valkey');
 
         $handler = $this->valkeyHandler();
         $id = $this->sid('valkey-cycle');
@@ -314,7 +311,7 @@ class SessionHandlerTest extends TestCase
 
     public function testValkeyReadMissingSessionReturnsEmpty(): void
     {
-        $this->requireService('localhost', self::VALKEY_PORT, 'Valkey');
+        $this->requireService(\ServiceEnv::host(\ServiceEnv::valkeyUrl()), \ServiceEnv::port(\ServiceEnv::valkeyUrl()), 'Valkey');
 
         $handler = $this->valkeyHandler();
         $id = $this->sid('valkey-missing');
@@ -325,7 +322,7 @@ class SessionHandlerTest extends TestCase
 
     public function testValkeyTouchKeepsSessionAlive(): void
     {
-        $this->requireService('localhost', self::VALKEY_PORT, 'Valkey');
+        $this->requireService(\ServiceEnv::host(\ServiceEnv::valkeyUrl()), \ServiceEnv::port(\ServiceEnv::valkeyUrl()), 'Valkey');
 
         $handler = $this->valkeyHandler(ttl: 1000);
         $id = $this->sid('valkey-touch');
@@ -341,7 +338,7 @@ class SessionHandlerTest extends TestCase
 
     public function testValkeyWriteOverwritesExistingSession(): void
     {
-        $this->requireService('localhost', self::VALKEY_PORT, 'Valkey');
+        $this->requireService(\ServiceEnv::host(\ServiceEnv::valkeyUrl()), \ServiceEnv::port(\ServiceEnv::valkeyUrl()), 'Valkey');
 
         $handler = $this->valkeyHandler();
         $id = $this->sid('valkey-overwrite');
@@ -432,8 +429,8 @@ class SessionHandlerTest extends TestCase
     private function redisHandler(int $ttl = 60, string $prefix = 'tina4test:redis:'): RedisSessionHandler
     {
         return new RedisSessionHandler([
-            'host' => 'localhost',
-            'port' => self::REDIS_PORT,
+            'host' => \ServiceEnv::host(\ServiceEnv::redisUrl()),
+            'port' => \ServiceEnv::port(\ServiceEnv::redisUrl()),
             'ttl' => $ttl,
             'keyPrefix' => $prefix,
         ]);
@@ -441,7 +438,7 @@ class SessionHandlerTest extends TestCase
 
     public function testRedisWriteReadDestroyCycle(): void
     {
-        $this->requireService('localhost', self::REDIS_PORT, 'Redis');
+        $this->requireService(\ServiceEnv::host(\ServiceEnv::redisUrl()), \ServiceEnv::port(\ServiceEnv::redisUrl()), 'Redis');
 
         $handler = $this->redisHandler();
         $id = $this->sid('redis-cycle');
@@ -459,7 +456,7 @@ class SessionHandlerTest extends TestCase
 
     public function testRedisReadMissingSessionReturnsEmpty(): void
     {
-        $this->requireService('localhost', self::REDIS_PORT, 'Redis');
+        $this->requireService(\ServiceEnv::host(\ServiceEnv::redisUrl()), \ServiceEnv::port(\ServiceEnv::redisUrl()), 'Redis');
 
         $handler = $this->redisHandler();
         $this->assertSame([], $handler->read($this->sid('redis-missing')));
@@ -468,7 +465,7 @@ class SessionHandlerTest extends TestCase
 
     public function testRedisTouchKeepsSessionAlive(): void
     {
-        $this->requireService('localhost', self::REDIS_PORT, 'Redis');
+        $this->requireService(\ServiceEnv::host(\ServiceEnv::redisUrl()), \ServiceEnv::port(\ServiceEnv::redisUrl()), 'Redis');
 
         $handler = $this->redisHandler(ttl: 1000);
         $id = $this->sid('redis-touch');
@@ -643,9 +640,10 @@ class SessionHandlerTest extends TestCase
 
     public function testDatabaseWriteReadDestroyCyclePostgres(): void
     {
-        $this->requireService('localhost', self::PG_PORT, 'PostgreSQL');
+        $pg = \PgTestEnv::resolve();
+        $this->requireService($pg->host, $pg->port, 'PostgreSQL');
 
-        $db = Database::create('postgres://localhost:' . self::PG_PORT . '/tina4_php', username: 'tina4', password: 'tina4');
+        $db = Database::create($pg->url('tina4_php'), username: $pg->user, password: $pg->pass);
         $this->assertNotNull($db, 'PostgreSQL connection must be available');
 
         $handler = new DatabaseSessionHandler(['db' => $db, 'ttl' => 1800]);

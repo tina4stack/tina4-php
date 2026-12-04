@@ -188,29 +188,29 @@ class CacheBackendsTest extends TestCase
 
     public function testRedisBackend(): void
     {
-        if (!$this->reachable('localhost', 6379)) {
-            $this->markTestSkipped('redis not running');
+        if (!\ServiceEnv::reachable(\ServiceEnv::redisUrl())) {
+            $this->markTestSkipped('[needs:redis] redis not reachable at ' . \ServiceEnv::redisUrl() . ' (TINA4_TEST_REDIS_URL)');
         }
         // DB index 1 for parallel isolation.
-        $this->roundtrip(CacheFactory::create('redis', 'redis://localhost:6379/1'), 'redis');
+        $this->roundtrip(CacheFactory::create('redis', \ServiceEnv::rebuild(\ServiceEnv::redisUrl(), 'redis', '/1')), 'redis');
     }
 
     public function testValkeyBackend(): void
     {
-        if (!$this->reachable('localhost', 6380)) {
-            $this->markTestSkipped('valkey not running');
+        if (!\ServiceEnv::reachable(\ServiceEnv::valkeyUrl())) {
+            $this->markTestSkipped('[needs:valkey] valkey not reachable at ' . \ServiceEnv::valkeyUrl() . ' (TINA4_TEST_VALKEY_URL)');
         }
         // DB index 1 for parallel isolation.
-        $this->roundtrip(CacheFactory::create('valkey', 'valkey://localhost:6380/1'), 'valkey');
+        $this->roundtrip(CacheFactory::create('valkey', \ServiceEnv::rebuild(\ServiceEnv::valkeyUrl(), 'valkey', '/1')), 'valkey');
     }
 
     public function testMemcachedBackend(): void
     {
-        if (!$this->reachable('localhost', 11211)) {
-            $this->markTestSkipped('memcached not running');
+        if (!\ServiceEnv::reachable(\ServiceEnv::memcachedUrl())) {
+            $this->markTestSkipped('[needs:memcached] memcached not reachable at ' . \ServiceEnv::memcachedUrl() . ' (TINA4_TEST_MEMCACHED_URL)');
         }
         // Uniquely-prefixed keys + targeted delete (NO flush_all — shared box).
-        $be = CacheFactory::create('memcached', 'memcached://localhost:11211');
+        $be = CacheFactory::create('memcached', \ServiceEnv::memcachedUrl());
         $this->assertSame('memcached', $be->name());
         $key = 'phpcb_' . uniqid();
         $be->set($key, ['v' => 1, 'name' => 'Alice'], 60);
@@ -224,33 +224,33 @@ class CacheBackendsTest extends TestCase
 
     public function testMongodbBackend(): void
     {
-        if (!$this->reachable('localhost', 27017)) {
-            $this->markTestSkipped('mongodb not running');
+        if (!\ServiceEnv::reachable(\ServiceEnv::mongoUri())) {
+            $this->markTestSkipped('[needs:mongo] mongodb not reachable at ' . \ServiceEnv::mongoUri() . ' (TINA4_TEST_MONGO_URI)');
         }
         // Dedicated collection for parallel isolation.
-        $this->roundtrip(new MongoBackend('mongodb://localhost:27017', 1000, 'tina4_cache_php'), 'mongodb');
+        $this->roundtrip(new MongoBackend(\ServiceEnv::mongoUri(), 1000, 'tina4_cache_php'), 'mongodb');
     }
 
     // ── Authenticated redis from the harness (redis-auth, port 6381) ─
 
     public function testRedisAuthRoundtrip(): void
     {
-        if (!$this->reachable('localhost', 6381)) {
-            $this->markTestSkipped('auth redis not running');
+        if (!\ServiceEnv::reachable(\ServiceEnv::redisAuthUrl())) {
+            $this->markTestSkipped('[needs:redis] auth redis not reachable at ' . \ServiceEnv::host(\ServiceEnv::redisAuthUrl()) . ':' . \ServiceEnv::port(\ServiceEnv::redisAuthUrl()) . ' (TINA4_TEST_REDIS_AUTH_URL)');
         }
         // Real authenticated round-trip — must connect (not fall back to file).
-        $be = CacheFactory::create('redis', 'redis://:s3cret@localhost:6381/1');
+        $be = CacheFactory::create('redis', \ServiceEnv::rebuild(\ServiceEnv::redisAuthUrl(), 'redis', '/1'));
         $this->assertSame('redis', $be->name());
         $this->roundtrip($be, 'redis');
     }
 
     public function testRedisWrongPasswordFallsBackToFile(): void
     {
-        if (!$this->reachable('localhost', 6381)) {
-            $this->markTestSkipped('auth redis not running');
+        if (!\ServiceEnv::reachable(\ServiceEnv::redisAuthUrl())) {
+            $this->markTestSkipped('[needs:redis] auth redis not reachable at ' . \ServiceEnv::host(\ServiceEnv::redisAuthUrl()) . ':' . \ServiceEnv::port(\ServiceEnv::redisAuthUrl()) . ' (TINA4_TEST_REDIS_AUTH_URL)');
         }
         $dir = sys_get_temp_dir() . '/tina4_cache_test_' . uniqid();
-        $be = CacheFactory::create('redis', 'redis://:wrongpass@localhost:6381/1', null, $dir);
+        $be = CacheFactory::create('redis', \ServiceEnv::rebuild(\ServiceEnv::redisAuthUrl(), 'redis', '/1', ':wrongpass'), null, $dir);
         $this->assertSame('file', $be->name()); // bad auth → graceful fallback, not a no-op
         $be->set('k', ['v' => 1], 60);
         $this->assertSame(['v' => 1], $be->get('k'));
@@ -284,16 +284,17 @@ class CacheBackendsTest extends TestCase
 
     public function testPersistentRedisBackendSharedAcrossInstances(): void
     {
-        if (!$this->reachable('localhost', 6379)) {
-            $this->markTestSkipped('redis not running');
+        if (!\ServiceEnv::reachable(\ServiceEnv::redisUrl())) {
+            $this->markTestSkipped('[needs:redis] redis not reachable at ' . \ServiceEnv::redisUrl() . ' (TINA4_TEST_REDIS_URL)');
         }
         // DB index 1 for parallel isolation.
+        $cacheUrl = \ServiceEnv::rebuild(\ServiceEnv::redisUrl(), 'redis', '/1');
         $_ENV['TINA4_DB_CACHE'] = 'true';
         $_ENV['TINA4_DB_CACHE_BACKEND'] = 'redis';
-        $_ENV['TINA4_DB_CACHE_URL'] = 'redis://localhost:6379/1';
+        $_ENV['TINA4_DB_CACHE_URL'] = $cacheUrl;
         putenv('TINA4_DB_CACHE=true');
         putenv('TINA4_DB_CACHE_BACKEND=redis');
-        putenv('TINA4_DB_CACHE_URL=redis://localhost:6379/1');
+        putenv('TINA4_DB_CACHE_URL=' . $cacheUrl);
 
         // File-backed sqlite so a second, separate connection sees the table.
         $path = sys_get_temp_dir() . '/tina4_cache_shared_' . uniqid() . '.db';
@@ -333,7 +334,7 @@ class CacheBackendsTest extends TestCase
     public function testNegativeMemcachedSizeIgnoresAnotherTenantsKeys(): void
     {
         $this->skipUnlessMemcached();
-        $b = new \Tina4\Cache\MemcachedBackend('memcached://127.0.0.1:11211');
+        $b = new \Tina4\Cache\MemcachedBackend(\ServiceEnv::memcachedUrl());
         $b->clear();
         $this->assertSame(0, $b->stats()['size']);
 
@@ -362,7 +363,7 @@ class CacheBackendsTest extends TestCase
     public function testNegativeMemcachedClearDoesNotWipeAnotherTenantsKeys(): void
     {
         $this->skipUnlessMemcached();
-        $b = new \Tina4\Cache\MemcachedBackend('memcached://127.0.0.1:11211');
+        $b = new \Tina4\Cache\MemcachedBackend(\ServiceEnv::memcachedUrl());
         $b->clear();
         $b->set('ours', ['a' => 1], 60);
 
@@ -398,21 +399,21 @@ class CacheBackendsTest extends TestCase
     /** A raw second client on the same server — deliberately NOT the backend. */
     private function rawMemcached()
     {
-        $sock = @fsockopen('127.0.0.1', 11211, $e, $s, 3);
+        $sock = @fsockopen(\ServiceEnv::host(\ServiceEnv::memcachedUrl()), \ServiceEnv::port(\ServiceEnv::memcachedUrl()), $e, $s, 3);
         if ($sock === false) {
-            $this->markTestSkipped('memcached not reachable');
+            $this->markTestSkipped('[needs:memcached] memcached not reachable at ' . \ServiceEnv::memcachedUrl());
         }
         return $sock;
     }
 
     private function skipUnlessMemcached(): void
     {
-        $probe = @fsockopen('127.0.0.1', 11211, $e, $s, 2);
+        $probe = @fsockopen(\ServiceEnv::host(\ServiceEnv::memcachedUrl()), \ServiceEnv::port(\ServiceEnv::memcachedUrl()), $e, $s, 2);
         if ($probe === false) {
             if (getenv('TINA4_REQUIRE_SERVICES')) {
                 $this->fail('TINA4_REQUIRE_SERVICES is set but memcached is unreachable');
             }
-            $this->markTestSkipped('memcached not reachable at 127.0.0.1:11211');
+            $this->markTestSkipped('[needs:memcached] memcached not reachable at ' . \ServiceEnv::memcachedUrl());
         }
         fclose($probe);
     }

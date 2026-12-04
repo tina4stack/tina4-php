@@ -812,7 +812,7 @@ class QueueBackendTest extends TestCase
         if (!extension_loaded('mongodb') || !class_exists('MongoDB\\Client')) {
             $this->markTestSkipped('mongo client (ext-mongodb / mongodb library) not installed — skipping live Mongo queue behaviour test');
         }
-        $this->mongoTestUri = getenv('TINA4_MONGO_URI') ?: 'mongodb://localhost:27017';
+        $this->mongoTestUri = \ServiceEnv::mongoUri();
         if (!$this->mongoReachable($this->mongoTestUri)) {
             $this->markTestSkipped('mongo not reachable at ' . $this->mongoTestUri . ' — skipping live Mongo queue behaviour test');
         }
