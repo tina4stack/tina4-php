@@ -29,7 +29,7 @@ namespace Tina4;
  *   TINA4_SESSION_HANDLER  — 'file', 'redis', 'valkey', 'mongodb', or 'database' (default: 'file')
  *   TINA4_SESSION_PATH     — file storage path (default: 'data/sessions')
  *   TINA4_SESSION_TTL      — seconds of inactivity before a session expires (default: 3600;
- *                            see configuredTtl())
+ *                            0 = never expires; see configuredTtl())
  *   TINA4_SESSION_REDIS_URL — Redis connection URL (default: 'tcp://127.0.0.1:6379')
  */
 class Session
@@ -155,6 +155,15 @@ class Session
     private bool $ended = false;
 
     /**
+     * @var bool Whether start() kept the cookie's id because the store did not
+     *           answer the read (ADR-0021 s6). The store has not confirmed the
+     *           id, so for the rest of this request nothing is written under
+     *           it and no cookie is sent: the browser keeps the cookie it holds
+     *           and resumes once the store answers.
+     */
+    private bool $unconfirmed = false;
+
+    /**
      * @param string $backend 'file' or 'redis'
      * @param array  $config  Override defaults: 'path', 'ttl', 'redis_url'
      */
@@ -176,10 +185,13 @@ class Session
      * the setting, so the stored deadline and the cookie never disagree:
      *
      *   - unset or blank: 3600;
-     *   - a whole number above zero: that many seconds;
-     *   - anything else (0, -1, abc, 1e3, 12.5): 3600, with one warning naming
-     *     the setting. -1 used to keep no session at all and text gave a cookie
-     *     that had already expired.
+     *   - a whole number of zero or more: that many seconds. 0 means the session
+     *     never expires: the record keeps no deadline and the cookie carries no
+     *     Expires, so the browser keeps it until it closes. (0 used to be
+     *     replaced by 3600.);
+     *   - anything else (-1, abc, 1e3, 12.5): 3600, with one warning naming the
+     *     setting. -1 used to keep no session at all and text gave a cookie that
+     *     had already expired.
      */
     public static function configuredTtl(): int
     {
@@ -188,12 +200,12 @@ class Session
             return 3600;
         }
         $value = trim($raw);
-        if (ctype_digit($value) && (int)$value > 0) {
+        if (ctype_digit($value)) {
             return (int)$value;
         }
         if (!isset(self::$ttlWarned[$raw])) {
             self::$ttlWarned[$raw] = true;
-            Log::warning("TINA4_SESSION_TTL=\"{$raw}\" is not a whole number of seconds above 0; using 3600");
+            Log::warning("TINA4_SESSION_TTL=\"{$raw}\" is not a whole number of seconds (0 or more); using 3600");
         }
         return 3600;
     }
@@ -239,23 +251,30 @@ class Session
             $sessionId = null;
         }
 
+        $this->stored = false;
+        $this->unconfirmed = false;
         if ($sessionId !== null) {
             $this->sessionId = $sessionId;
             $this->load();
+            $this->stored = $this->backendHadRecord;
+            // An id kept through a failed read (below) is not confirmed by the
+            // store: nothing is written under it for this request and no cookie
+            // goes out. A save would otherwise store an id the client chose, or
+            // write a near-empty record over the user's real one.
+            $this->unconfirmed = $this->backendReadFailed;
 
             // Strict mode (OWASP; PHP's own session.use_strict_mode=1 default):
-            // only an id the STORE has confirmed may be adopted. An id the
-            // backend has never seen is discarded, so a session id planted in
-            // the browser cannot be ridden once its owner logs in.
+            // only an id the STORE has actually issued may be adopted. A
+            // well-formed id the backend has never seen is discarded, so an
+            // attacker cannot plant a session id in the victim's browser and
+            // then ride it once the victim logs in (session fixation).
             //
-            // A FAILED read confirms nothing either, so the id is not adopted
-            // then: a fresh one is minted. That logs nobody out during an
-            // outage: a fresh session gets no cookie unless it is stored
-            // (isStored()), so the browser keeps its real cookie and resumes
-            // once the store answers. Adopting the id let a save later in the
-            // request write under an id the client chose, and write a
-            // near-empty record over the user's real one.
-            if (!$this->backendHadRecord) {
+            // A FAILED read is deliberately NOT treated as "no such session":
+            // during a backend outage that would mint a brand-new id on every
+            // request, logging out every user and orphaning their stored
+            // sessions. Absence must be asserted by the store, not inferred
+            // from its silence (ADR-0021 s6).
+            if (!$this->backendHadRecord && !$this->backendReadFailed) {
                 $sessionId = null;
             }
         }
@@ -265,7 +284,6 @@ class Session
             $this->data = ['_meta' => ['created_at' => time(), 'last_accessed' => time()]];
         }
 
-        $this->stored = $sessionId !== null;
         $this->loaded = $this->stored ? self::fingerprints($this->data) : [];
         $this->cleared = false;
         $this->ended = false;
@@ -430,7 +448,10 @@ class Session
         $oldData = $this->data;
         $oldId = $this->sessionId;
 
+        $oldUnconfirmed = $this->unconfirmed;
+
         $this->sessionId = bin2hex(random_bytes(16));
+        $this->unconfirmed = false;
         $this->data = $oldData;
         $this->data['_meta']['last_accessed'] = time();
         $this->dirty = true;
@@ -438,8 +459,12 @@ class Session
         $this->stored = false;
         $this->save();
 
-        // Best-effort removal of the old record (log + swallow on failure).
-        $this->safeDestroy($oldId);
+        // Best-effort removal of the old record (log + swallow on failure). An
+        // id kept through a failed read names a record this request never saw:
+        // it is left alone rather than destroyed with nothing carried.
+        if (!$oldUnconfirmed) {
+            $this->safeDestroy($oldId);
+        }
 
         return $this->sessionId;
     }
@@ -555,7 +580,11 @@ class Session
             $parts[] = 'Secure';
         }
         $parts[] = "SameSite={$sameSite}";
-        $parts[] = "Max-Age={$this->ttl}";
+        // A lifetime of 0 never expires: no Max-Age, so the browser keeps the
+        // cookie until it closes. Max-Age=0 would delete it at once.
+        if ($this->ttl > 0) {
+            $parts[] = "Max-Age={$this->ttl}";
+        }
 
         return implode('; ', $parts);
     }
@@ -568,6 +597,18 @@ class Session
     public function isStarted(): bool
     {
         return $this->started;
+    }
+
+    /**
+     * Whether start() kept the cookie's id through a failed store read. Such a
+     * session is never written and never given a cookie (not even an expiring
+     * one) for the rest of the request.
+     *
+     * @return bool
+     */
+    public function isUnconfirmed(): bool
+    {
+        return $this->unconfirmed;
     }
 
     /**
@@ -855,6 +896,13 @@ class Session
         // static files, 404s and /health included.
         if ($this->isFresh()) {
             return true;
+        }
+
+        // The id came from the cookie through a failed read (start()): the store
+        // has not confirmed it, so nothing is written under it. False, with the
+        // dirty flag kept, as for any write the backend did not take.
+        if ($this->unconfirmed) {
+            return false;
         }
 
         $record = null;
@@ -1172,6 +1220,10 @@ class Session
             $this->data = ['_meta' => ['created_at' => time(), 'last_accessed' => time()]];
             return;
         }
+        if (!is_file($path)) {
+            // Something other than a record sits in its place: a failed read.
+            throw new \RuntimeException('Failed to read session file: ' . $path);
+        }
 
         // Suppressed: a failure is reported by the exception below, the same
         // way saveToFile() reports one.
@@ -1292,8 +1344,9 @@ class Session
     private function removeFromFile(): void
     {
         $path = $this->getFilePath();
-        if (file_exists($path)) {
-            unlink($path);
+        if (file_exists($path) && !@unlink($path)) {
+            // Reported through safeDestroy()'s log-and-degrade policy.
+            throw new \RuntimeException('Failed to remove session file: ' . $path);
         }
     }
 

@@ -306,21 +306,18 @@ class AuthSessionContractTest extends TestCase
      * id it actually issued.
      */
     /**
-     * A backend OUTAGE degrades: it never adopts the cookie's id, and it never
-     * replaces the browser's cookie.
+     * A backend OUTAGE must degrade, never rotate the session id.
      *
-     * The id from the cookie is adopted only when the store confirms it. A store
-     * that does not ANSWER confirms nothing, so the request runs with an empty
-     * session under a fresh id. That fresh session is never given a cookie while
-     * its write fails (isStored()), so the browser keeps the cookie it holds and
-     * resumes its real session once the store answers again: nobody is logged
-     * out over a blip. Adopting the id instead let a save later in the same
-     * request write under an id the client chose.
+     * Strict mode discards an id the store does not KNOW. A store that does not
+     * ANSWER is not evidence of that, and treating it as such rotates the id on
+     * every request for the whole outage - logging every user out over a blip
+     * and orphaning their stored sessions. The documented policy is log-loud +
+     * degrade.
      *
      * The outage is REAL, not simulated: the redis backend is pointed at a
      * closed port, so the handler genuinely fails to connect.
      */
-    public function testBackendOutageNeverAdoptsTheCookieIdAndKeepsTheBrowserCookie(): void
+    public function testBackendOutageDoesNotRotateTheSessionId(): void
     {
         $priorHost = getenv('TINA4_SESSION_REDIS_HOST') ?: null;
         $priorPort = getenv('TINA4_SESSION_REDIS_PORT') ?: null;
@@ -336,16 +333,11 @@ class AuthSessionContractTest extends TestCase
                 $seen[] = $session->start($supplied);
             }
 
-            $this->assertNotContains(
-                $supplied,
+            $this->assertSame(
+                [$supplied, $supplied, $supplied],
                 $seen,
-                'an id the store did not confirm was adopted: ' . implode(', ', $seen)
+                'session id rotated during a backend outage: ' . implode(', ', $seen)
             );
-
-            $during = new Session('redis');
-            $during->start($supplied);
-            $during->set('theme', 'dark');
-            $this->assertFalse($during->isStored(), 'a session whose write failed must get no cookie');
         } finally {
             if ($priorHost === null) { putenv('TINA4_SESSION_REDIS_HOST'); } else { putenv("TINA4_SESSION_REDIS_HOST={$priorHost}"); }
             if ($priorPort === null) { putenv('TINA4_SESSION_REDIS_PORT'); } else { putenv("TINA4_SESSION_REDIS_PORT={$priorPort}"); }

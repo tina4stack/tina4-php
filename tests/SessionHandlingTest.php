@@ -25,13 +25,16 @@ use Tina4\TestResponse;
  *    comes from a proxy listed in TINA4_TRUSTED_PROXIES; TINA4_SESSION_SECURE=true
  *    forces it on for a TLS proxy that is not listed. Both cookies: tina4_session
  *    and the native PHPSESSID;
- *  - a TINA4_SESSION_TTL that is not a whole number above zero (0 included) is
- *    replaced by the default 3600, for the stored deadline and the cookie alike;
+ *  - TINA4_SESSION_TTL=0 means never expires on both sides: the record keeps no
+ *    deadline and the cookie carries no Expires, so the browser keeps it until
+ *    it closes; a value that is not a whole number of zero or more is replaced
+ *    by the default 3600;
  *  - ending a session sends a cookie that tells the browser to drop it;
  *  - every response for a stored session sends the cookie again, so the
  *    browser's copy slides with the stored deadline;
- *  - a session id the client chose is never adopted when the store fails to
- *    answer the read, and the native session under a web server never adopts a
+ *  - when the store fails to answer the read, the cookie's id is kept (not
+ *    rotated) but nothing is written under it and no cookie of any kind is sent
+ *    for that request; the native session under a web server never adopts a
  *    PHPSESSID it did not issue;
  *  - the file store is swept whichever of its two names selected it;
  *  - two requests of one session that save at the same instant, in two
@@ -44,6 +47,8 @@ use Tina4\TestResponse;
 class SessionHandlingTest extends TestCase
 {
     private static bool $routes = false;
+    /** @var callable|null Run by /session-handling/outage-write after its set(): the store answering again. */
+    public static $recover = null;
     private string $store = '';
     /** @var array<string, string|false> */
     private array $savedEnv = [];
@@ -80,6 +85,18 @@ class SessionHandlingTest extends TestCase
             Router::get('/session-handling/logout', function ($request, $response) {
                 $request->session->destroy();
                 return $response->json(['logged_out' => true]);
+            });
+            Router::get('/session-handling/outage-write', function ($request, $response) {
+                $request->session->set('theme', 'dark');
+                if (self::$recover !== null) {
+                    (self::$recover)();
+                }
+                return $response->json(['id' => $request->session->getSessionId()]);
+            });
+            Router::get('/session-handling/outage-logout', function ($request, $response) {
+                $kept = $request->session->getSessionId();
+                $request->session->destroy();
+                return $response->json(['id' => $kept]);
             });
             Router::get('/session-handling/fresh-logout', function ($request, $response) {
                 $request->session->set('x', 1);
@@ -220,14 +237,29 @@ class SessionHandlingTest extends TestCase
 
     // ── TINA4_SESSION_TTL values ─────────────────────────────────────────
 
+    public function testTtlZeroKeepsTheRecordAndSendsACookieTheBrowserKeeps(): void
+    {
+        putenv('TINA4_SESSION_TTL=0');
+        $line = self::cookie($this->send('/session-handling/touch')->getList('set-cookie'));
+        $this->assertNotNull($line);
+        $this->assertNull(self::secondsLeft($line), $line);
+        $stored = array_map(
+            static fn ($f) => json_decode((string)file_get_contents($f), true)['_meta']['expires_at'] ?? 'none',
+            glob($this->store . '/*.json') ?: []
+        );
+        $this->assertSame([0], $stored);
+        $again = $this->send('/session-handling/read', ['Cookie' => self::pair($line)]);
+        $this->assertSame(['seen' => 1], $again->json());
+    }
+
     /** @return array<string, array{string}> */
     public static function ttlValuesThatAreNotWholeNumbers(): array
     {
-        return ['0' => ['0'], '-1' => ['-1'], 'abc' => ['abc'], '1e3' => ['1e3'], '12.5' => ['12.5'], 'blank' => [' ']];
+        return ['-1' => ['-1'], 'abc' => ['abc'], '1e3' => ['1e3'], '12.5' => ['12.5'], 'blank' => [' ']];
     }
 
     #[DataProvider('ttlValuesThatAreNotWholeNumbers')]
-    public function testTtlThatIsNotAWholeNumberAboveZeroUsesTheDefault(string $value): void
+    public function testTtlThatIsNotAWholeNumberUsesTheDefault(string $value): void
     {
         putenv("TINA4_SESSION_TTL={$value}");
         $first = $this->send('/session-handling/touch');
@@ -237,12 +269,6 @@ class SessionHandlingTest extends TestCase
         $left = self::secondsLeft($line);
         $this->assertNotNull($left, $line);
         $this->assertEqualsWithDelta(3600, $left, 5, $line);
-        $stored = array_map(
-            static fn ($f) => (int)(json_decode((string)file_get_contents($f), true)['_meta']['expires_at'] ?? 0) - time(),
-            glob($this->store . '/*.json') ?: []
-        );
-        $this->assertCount(1, $stored);
-        $this->assertEqualsWithDelta(3600, $stored[0], 5);
         $again = $this->send('/session-handling/read', ['Cookie' => self::pair($line)]);
         $this->assertSame(['seen' => 1], $again->json());
     }
@@ -277,10 +303,95 @@ class SessionHandlingTest extends TestCase
 
     // ── A store whose read fails ─────────────────────────────────────────
 
-    public function testAClientChosenIdIsNotAdoptedWhenTheStoreReadFails(): void
+    /** Path of the record for $sid in the file store under test. */
+    private function record(string $sid): string
+    {
+        return $this->store . '/' . hash('sha256', $sid) . '.json';
+    }
+
+    /**
+     * Make the read of $sid's record fail for real: a directory where its file
+     * should be. Returns the step that puts the record back (the store
+     * answering again).
+     */
+    private function block(string $sid): \Closure
+    {
+        $record = $this->record($sid);
+        $aside = $record . '.aside';
+        if (is_file($record)) {
+            rename($record, $aside);
+        }
+        mkdir($record, 0777, true);
+        return static function () use ($record, $aside): void {
+            if (is_dir($record)) {
+                rmdir($record);
+            }
+            if (is_file($aside)) {
+                rename($aside, $record);
+            }
+        };
+    }
+
+    /** @return array<string, array{string}> */
+    public static function writeOutcomes(): array
+    {
+        return ['read fails, write fails' => ['fails'], 'read fails, write works' => ['works']];
+    }
+
+    #[DataProvider('writeOutcomes')]
+    public function testAFailedReadRequestNeitherSavesNorSendsACookie(string $write): void
+    {
+        $line = self::cookie($this->send('/session-handling/touch')->getList('set-cookie'));
+        $sid = explode('=', self::pair($line), 2)[1];
+        $recover = $this->block($sid);
+        self::$recover = $write === 'works' ? $recover : null;
+        try {
+            $reply = $this->send('/session-handling/outage-write', ['Cookie' => "tina4_session={$sid}"]);
+        } finally {
+            self::$recover = null;
+            $recover();
+        }
+        $this->assertSame(['id' => $sid], $reply->json(), 'the id must not be rotated');
+        $this->assertSame([], $reply->getList('set-cookie'), 'no cookie of any kind');
+        $stored = json_decode((string)file_get_contents($this->record($sid)), true);
+        unset($stored['_meta']);
+        $this->assertSame(['seen' => 1], $stored, "the user's real record must be untouched");
+    }
+
+    #[DataProvider('writeOutcomes')]
+    public function testAFailedReadRequestStoresNothingUnderAClientChosenId(string $write): void
+    {
+        $chosen = 'ClientChosenSessionId0001';
+        $recover = $this->block($chosen);
+        self::$recover = $write === 'works' ? $recover : null;
+        try {
+            $reply = $this->send('/session-handling/outage-write', ['Cookie' => "tina4_session={$chosen}"]);
+        } finally {
+            self::$recover = null;
+            $recover();
+        }
+        $this->assertSame([], $reply->getList('set-cookie'));
+        $this->assertFileDoesNotExist($this->record($chosen));
+    }
+
+    public function testALogoutDuringAFailedReadSendsNoCookie(): void
+    {
+        $line = self::cookie($this->send('/session-handling/touch')->getList('set-cookie'));
+        $sid = explode('=', self::pair($line), 2)[1];
+        $recover = $this->block($sid);
+        try {
+            $reply = $this->send('/session-handling/outage-logout', ['Cookie' => "tina4_session={$sid}"]);
+        } finally {
+            $recover();
+        }
+        $this->assertSame(['id' => $sid], $reply->json());
+        $this->assertSame([], $reply->getList('set-cookie'));
+    }
+
+    public function testAnUnreachableDatabaseStoreKeepsTheIdAndSendsNoCookie(): void
     {
         // The database store with a database that cannot be opened: a plain
-        // file sits where its folder should be.
+        // file sits where its folder should be. Read and write both fail.
         $blocker = \TempPath::file('tina4-session-blocker-');
         file_put_contents($blocker, 'x');
         putenv('TINA4_SESSION_BACKEND=database');
@@ -288,10 +399,12 @@ class SessionHandlingTest extends TestCase
 
         $chosen = 'ClientChosenSessionId0001';
         $session = new Session();
-        $this->assertNotSame($chosen, $session->start($chosen));
+        $this->assertSame($chosen, $session->start($chosen), 'an outage must not rotate the id');
+        $this->assertTrue($session->isUnconfirmed());
 
-        $reply = $this->send('/session-handling/read', ['Cookie' => "tina4_session={$chosen}"]);
-        $this->assertNull(self::cookie($reply->getList('set-cookie')), 'a cookie went out during the outage');
+        $reply = $this->send('/session-handling/outage-write', ['Cookie' => "tina4_session={$chosen}"]);
+        $this->assertSame(['id' => $chosen], $reply->json());
+        $this->assertSame([], $reply->getList('set-cookie'), 'a cookie went out during the outage');
     }
 
     // ── The file store's two names ───────────────────────────────────────

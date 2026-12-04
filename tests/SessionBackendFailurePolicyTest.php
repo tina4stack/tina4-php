@@ -346,10 +346,7 @@ class SessionBackendFailurePolicyTest extends TestCase
         $this->markLog();
         $id = $session->start('sess-read-1'); // resuming -> triggers a real read
 
-        // The request still gets a session, under a fresh id: an id the store
-        // did not confirm is never adopted.
-        $this->assertNotSame('', $id, 'the request must still get a session id');
-        $this->assertNotSame('sess-read-1', $id, 'an id the store did not confirm must not be adopted');
+        $this->assertSame('sess-read-1', $id, 'the request must still get a session id');
         $this->assertTrue($session->isStarted());
         $this->assertSame([], $session->all(), 'must degrade to empty, not crash');
 
