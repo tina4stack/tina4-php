@@ -130,6 +130,14 @@ class Auth
      */
     public const JWT_LEEWAY_SECONDS = 60;
 
+    /**
+     * The largest PBKDF2 iteration count a stored password hash may carry, and
+     * that hashPassword will write. 260000 is the default; the ceiling leaves
+     * room for a stronger setting while keeping one check to a few seconds, so
+     * a stored value can never make a sign-in run for minutes.
+     */
+    public const MAX_PASSWORD_ITERATIONS = 5000000;
+
     // ── Dev secret bootstrap ───────────────────────────────────────
 
     /**
@@ -696,11 +704,15 @@ class Auth
      *
      * @param string      $password   The plaintext password
      * @param string|null $salt       Optional salt (hex-encoded); random if null
-     * @param int         $iterations PBKDF2 iteration count
+     * @param int         $iterations PBKDF2 iteration count, a whole number from 1 to MAX_PASSWORD_ITERATIONS
      * @return string Format: "pbkdf2_sha256$iterations$salt$hash"
+     * @throws \ValueError When $iterations is outside 1..MAX_PASSWORD_ITERATIONS
      */
     public static function hashPassword(string $password, ?string $salt = null, int $iterations = 260000): string
     {
+        if ($iterations < 1 || $iterations > self::MAX_PASSWORD_ITERATIONS) {
+            throw new \ValueError('iterations must be a whole number from 1 to ' . self::MAX_PASSWORD_ITERATIONS);
+        }
         if ($salt === null) {
             $salt = bin2hex(random_bytes(16));
         }
@@ -727,9 +739,13 @@ class Auth
 
         [, $iterations, $salt, $expectedHash] = $parts;
         // A stored value that is not a well-formed hash is refused, never thrown:
-        // the iteration count must be a plain positive whole number ("1000x" or
-        // "0" used to be read as 1000 or passed to hash_pbkdf2, which throws).
-        if (!ctype_digit($iterations) || (int)$iterations < 1 || $salt === '' || $expectedHash === '') {
+        // the iteration count must be plain digits and a whole number from 1 to
+        // MAX_PASSWORD_ITERATIONS ("1000x" or "0" used to be read as 1000 or passed
+        // to hash_pbkdf2, which throws; a 20-digit count was cast to the largest
+        // integer and the check never finished). The cast saturates, never wraps,
+        // so a longer digit string still compares above the ceiling.
+        if (!ctype_digit($iterations) || (int)$iterations < 1 || (int)$iterations > self::MAX_PASSWORD_ITERATIONS
+            || $salt === '' || $expectedHash === '') {
             return false;
         }
 
