@@ -838,6 +838,7 @@ classes with a leading backslash:
 ```php
 $token = $request->bearerToken();                              // reads "Authorization: Bearer …", or null
 $auth  = $token ? \Tina4\Auth::validToken($token) : null;      // verified payload, or null
+if (!\Tina4\Auth::isIdentityPayload($auth)) { $auth = null; } // validToken() also accepts a form token, which is not a login
 ```
 
 **Never authorise with `Auth::getPayload($token)`** — it only base64-decodes the claims; it does

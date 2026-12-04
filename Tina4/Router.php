@@ -2338,6 +2338,15 @@ class Router
             // Auth::validToken resolves TINA4_SECRET itself ($_ENV first, then
             // getenv); pre-resolving here with getenv() alone would disagree
             // with Auth::getToken and reject valid tokens.
+            //
+            // TINA4_API_KEY is accepted in the Bearer slot only, as .env.example
+            // documents. It attaches no user, so a route with a role or
+            // permission guard still refuses it (rbacForbidden below).
+            $bearer = $request->bearerToken();
+            if ($bearer !== null && Auth::validateApiKey($bearer)) {
+                return self::rbacForbidden($route, $request, $response);
+            }
+
             $payload = null;
             $tokenSource = null;
             $token = null;
@@ -2363,13 +2372,13 @@ class Router
             // Attach decoded JWT payload to the request for downstream use
             $request->user = $payload;
 
-            // When a body token validates, return a FreshToken header so
-            // frond.js can use the Authorization header on subsequent requests
+            // When a body token validates, hand the same token back as
+            // FreshToken so frond.js can send it in the Authorization header from
+            // now on. It is NOT re-signed with a new lifetime: renewal here would
+            // let one token be kept alive for ever, so it keeps the expiry it
+            // arrived with.
             if ($tokenSource === 'body') {
-                $freshToken = Auth::refreshToken($token);
-                if ($freshToken !== null) {
-                    $response->header('FreshToken', $freshToken);
-                }
+                $response->header('FreshToken', $token);
             }
         }
 

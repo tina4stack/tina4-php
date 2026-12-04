@@ -132,11 +132,12 @@ class AuthV3Test extends TestCase
         $this->assertEqualsWithDelta($payload['iat'] + 3600, $payload['exp'], 5);
     }
 
-    public function testGenerateTokenNoExpWhenZero(): void
+    public function testGenerateTokenWithZeroLifetimeHasAlreadyExpired(): void
     {
         $token = Auth::getToken(['sub' => '123'], 0);
         $payload = Auth::getPayload($token);
-        $this->assertArrayNotHasKey('exp', $payload);
+        $this->assertSame($payload['iat'], $payload['exp']);
+        $this->assertNull(Auth::validToken($token));
     }
 
     public function testGenerateTokenPreservesCustomClaims(): void

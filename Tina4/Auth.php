@@ -63,6 +63,15 @@ class Auth
     public const MIN_SECRET_BYTES = 32;
 
     /**
+     * Token lifetime in MINUTES when a caller passes none and no setting is
+     * usable. See tokenLifetimeMinutes().
+     */
+    public const DEFAULT_TOKEN_LIFETIME_MINUTES = 60;
+
+    /** @var array<string, true> Bad lifetime settings already reported once. */
+    private static array $reportedBadLifetimes = [];
+
+    /**
      * Supported HMAC algorithms mapped to the hash_hmac digest that signs them.
      *
      * The digest is looked up here rather than hardcoded, so the "alg" the header
@@ -294,6 +303,49 @@ class Auth
     }
 
     /**
+     * The default token lifetime in MINUTES: TINA4_TOKEN_EXPIRES_IN, else the
+     * older name TINA4_TOKEN_LIMIT, else 60. One rule for every helper that
+     * mints a token (getToken, refreshToken and Frond's form tokens). A setting
+     * that is not a positive whole number is reported once and the default is
+     * used, so a typo can never make tokens immortal.
+     */
+    public static function tokenLifetimeMinutes(): int
+    {
+        foreach (['TINA4_TOKEN_EXPIRES_IN', 'TINA4_TOKEN_LIMIT'] as $name) {
+            $raw = DotEnv::getEnv($name);
+            if ($raw === null || trim($raw) === '') {
+                continue;
+            }
+            $value = trim($raw);
+            if (ctype_digit($value) && (int)$value > 0) {
+                return (int)$value;
+            }
+            if (!isset(self::$reportedBadLifetimes["$name=$raw"])) {
+                self::$reportedBadLifetimes["$name=$raw"] = true;
+                self::logWarning("Auth: {$name}='{$raw}' is not a positive whole number of minutes; tokens use the default lifetime of "
+                    . self::DEFAULT_TOKEN_LIFETIME_MINUTES . ' minutes.');
+            }
+            return self::DEFAULT_TOKEN_LIFETIME_MINUTES;
+        }
+        return self::DEFAULT_TOKEN_LIFETIME_MINUTES;
+    }
+
+    /**
+     * The token from an "Authorization: Bearer <token>" value, or null.
+     *
+     * The scheme name is matched without regard to case (RFC 9110 s11.1) and
+     * blanks around the scheme and the token are ignored, so "bearer x",
+     * "BEARER x" and "Bearer  x" all yield "x".
+     */
+    public static function bearerFromHeader(?string $value): ?string
+    {
+        if ($value === null || !preg_match('/^\s*bearer\s+(\S(?:.*\S)?)\s*$/is', $value, $m)) {
+            return null;
+        }
+        return $m[1];
+    }
+
+    /**
      * True when a VERIFIED payload may stand for a caller's identity.
      *
      * A payload whose "type" claim is a reserved non-identity purpose (a Frond
@@ -404,17 +456,21 @@ class Auth
      *
      * @param array           $payload   Claims to include in the token
      * @param string|int|null $secret    Signing secret, or expiresIn int for back-compat (null = read from SECRET env var)
-     * @param int             $expiresIn Token lifetime in MINUTES (0 = no expiry, default 60)
+     * @param int|null        $expiresIn Token lifetime in MINUTES; null = TINA4_TOKEN_EXPIRES_IN, then
+     *                                   TINA4_TOKEN_LIMIT, then 60. Every token carries exp: a lifetime
+     *                                   of 0 or less gives a token that has already expired.
      * @param string|null     $algorithm Signing algorithm; null = TINA4_JWT_ALGORITHM, then HS256
      * @return string Encoded JWT (header.payload.signature)
      * @throws \InvalidArgumentException When $algorithm / TINA4_JWT_ALGORITHM names an unsupported algorithm
      * @throws \RuntimeException When RS256 is asked for on a build without ext-openssl
+     * @throws \JsonException When the payload cannot be JSON-encoded (for example a string that is
+     *   not valid UTF-8): a token with an empty payload would otherwise be signed and handed out
      *
      * @deprecated since 3.11.22 — $expiresIn was previously seconds; it is now MINUTES
      *             to match Python (tina4_python.auth.get_token) and Ruby. Existing callers
      *             passing seconds will produce tokens that live ~60x longer than intended.
      */
-    public static function getToken(array $payload, #[\SensitiveParameter] string|int|null $secret = null, int $expiresIn = 60, ?string $algorithm = null): string
+    public static function getToken(array $payload, #[\SensitiveParameter] string|int|null $secret = null, ?int $expiresIn = null, ?string $algorithm = null): string
     {
         // Back-compat: if secret is an int it was passed as expiresIn (old 2-arg form)
         if (is_int($secret)) {
@@ -429,16 +485,16 @@ class Auth
         $algorithm = self::resolveAlgorithm($algorithm);
         $header = ['alg' => $algorithm, 'typ' => 'JWT'];
 
+        $expiresIn ??= self::tokenLifetimeMinutes();
         $now = time();
         $payload['iat'] = $now;
-        if ($expiresIn > 0) {
-            // expiresIn is MINUTES (parity with Python/Ruby) — convert to seconds for exp claim
-            $payload['exp'] = $now + ($expiresIn * 60);
-        }
+        // expiresIn is MINUTES (parity with Python/Ruby) — convert to seconds for
+        // the exp claim. Always stamped: a token without exp would never expire.
+        $payload['exp'] = $now + ($expiresIn * 60);
 
         $segments = [];
-        $segments[] = self::base64urlEncode(json_encode($header, JSON_UNESCAPED_SLASHES));
-        $segments[] = self::base64urlEncode(json_encode($payload, JSON_UNESCAPED_SLASHES));
+        $segments[] = self::base64urlEncode(json_encode($header, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+        $segments[] = self::base64urlEncode(json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
 
         $signingInput = implode('.', $segments);
         $signature = self::sign($signingInput, $secret, $algorithm);
@@ -500,6 +556,16 @@ class Auth
         if (in_array($algorithm, self::RSA_ALGORITHMS, true)) {
             $sigBytes = self::base64urlDecode($signatureB64);
             $publicKey = openssl_pkey_get_public($secret);
+            if ($publicKey === false) {
+                // One configured key must round-trip in a single-service app:
+                // TINA4_SECRET holds the PRIVATE key PEM that signs, so verify
+                // with its public half (the Python and Node behaviour).
+                $privateKey = openssl_pkey_get_private($secret);
+                $details = $privateKey !== false ? openssl_pkey_get_details($privateKey) : false;
+                $publicKey = is_array($details) && isset($details['key'])
+                    ? openssl_pkey_get_public($details['key'])
+                    : false;
+            }
             if ($sigBytes === false || $publicKey === false) {
                 return null;
             }
@@ -528,6 +594,11 @@ class Auth
             return null;
         }
 
+        // Only a JSON object is a token payload. A list has no claims to check,
+        // and a non-empty one would read as a valid login to `if (validToken())`.
+        if (!(json_decode($payloadJson) instanceof \stdClass)) {
+            return null;
+        }
         $payload = json_decode($payloadJson, true);
         if (!is_array($payload)) {
             return null;
@@ -623,9 +694,18 @@ class Auth
         }
 
         [, $iterations, $salt, $expectedHash] = $parts;
-        $iterations = (int)$iterations;
+        // A stored value that is not a well-formed hash is refused, never thrown:
+        // the iteration count must be a plain positive whole number ("1000x" or
+        // "0" used to be read as 1000 or passed to hash_pbkdf2, which throws).
+        if (!ctype_digit($iterations) || (int)$iterations < 1 || $salt === '' || $expectedHash === '') {
+            return false;
+        }
 
-        $computed = hash_pbkdf2('sha256', $password, $salt, $iterations, 64, false);
+        try {
+            $computed = hash_pbkdf2('sha256', $password, $salt, (int)$iterations, 64, false);
+        } catch (\ValueError) {
+            return false;
+        }
 
         return hash_equals($expectedHash, $computed);
     }
@@ -645,13 +725,13 @@ class Auth
     public static function middleware(): callable
     {
         return function (object $request): ?array {
-            $authHeader = $request->header('Authorization') ?? '';
+            $token = self::bearerFromHeader($request->header('Authorization') ?? '');
 
-            if (!str_starts_with($authHeader, 'Bearer ')) {
+            if ($token === null) {
                 return null; // No token — signal 401
             }
 
-            $payload = self::validToken(substr($authHeader, 7));
+            $payload = self::validToken($token);
             // Invalid, expired, or a form token (not an identity, ADR-0079 s1)
             return self::isIdentityPayload($payload) ? $payload : null;
         };
@@ -664,13 +744,13 @@ class Auth
      * Maps to Python: refresh_token(token, expires_in)
      *
      * @param string $token     The existing JWT
-     * @param int    $expiresIn New lifetime in MINUTES (default 60)
+     * @param int|null $expiresIn New lifetime in MINUTES; null = the configured default (see getToken)
      * @return string|null New JWT on success, null if original token is invalid
      *
      * @deprecated since 3.11.22 — $expiresIn was previously seconds; it is now MINUTES
      *             to match Python (tina4_python.auth.refresh_token) and Ruby.
      */
-    public static function refreshToken(string $token, int $expiresIn = 60): ?string
+    public static function refreshToken(string $token, ?int $expiresIn = null): ?string
     {
         $payload = self::validToken($token);
         if ($payload === null) {
@@ -700,10 +780,9 @@ class Auth
      */
     public static function authenticateRequest(array $headers, ?string $secret = null, ?string $algorithm = null): ?array
     {
-        $authHeader = $headers['Authorization'] ?? $headers['authorization'] ?? '';
+        $token = self::bearerFromHeader($headers['Authorization'] ?? $headers['authorization'] ?? '');
 
-        if (str_starts_with($authHeader, 'Bearer ')) {
-            $token = substr($authHeader, 7);
+        if ($token !== null) {
 
             // Try JWT first — both overrides are forwarded; $algorithm used to be
             // accepted and then dropped on the floor, so a caller asking for a
