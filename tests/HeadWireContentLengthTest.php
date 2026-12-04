@@ -75,8 +75,9 @@ class HeadWireContentLengthTest extends TestCase
             'TINA4_OVERRIDE_CLIENT' => 'true', 'TINA4_NO_AI_PORT' => 'true',
         ]);
         $log = $dir . '/serve.log';
-        $cmd = 'exec ' . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($cli)
-            . ' serve --host 127.0.0.1 --port ' . $port . ' --no-browser';
+        // argv form: php runs directly with no shell on every OS (the POSIX `exec`
+        // builtin this used does not exist in cmd.exe).
+        $cmd = [PHP_BINARY, $cli, 'serve', '--host', '127.0.0.1', '--port', (string)$port, '--no-browser'];
         $process = proc_open($cmd, [0 => ['file', \Tina4\Shell::nullDevice(), 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']], $pipes, $dir, $env);
         $this->assertIsResource($process);
         try {

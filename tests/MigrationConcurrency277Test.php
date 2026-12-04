@@ -95,8 +95,9 @@ class MigrationConcurrency277Test extends TestCase
         for ($i = 0; $i < self::WORKERS; $i++) {
             $log = tempnam(sys_get_temp_dir(), 'tina4-277-worker-');
             $logs[] = $log;
-            $cmd = 'exec ' . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($worker)
-                . ' ' . escapeshellarg($dbFile) . ' ' . escapeshellarg($migDir);
+            // argv form: php runs directly with no shell on every OS (the POSIX `exec`
+            // builtin this used does not exist in cmd.exe).
+            $cmd = [PHP_BINARY, $worker, $dbFile, $migDir];
             $procs[] = proc_open(
                 $cmd,
                 [0 => ['file', \Tina4\Shell::nullDevice(), 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']],

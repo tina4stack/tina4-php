@@ -164,7 +164,9 @@ class DevPeerGate279Test extends TestCase
         $fixture = __DIR__ . '/fixtures/dev_peer_gate_279_app.php';
         $log = tempnam(sys_get_temp_dir(), 'tina4-279-');
         $this->logs[] = $log;
-        $cmd = 'exec ' . escapeshellarg(PHP_BINARY) . ' -S 0.0.0.0:' . $port . ' ' . escapeshellarg($fixture);
+        // argv form: php runs directly with no shell on every OS (the POSIX `exec`
+        // builtin this used does not exist in cmd.exe).
+        $cmd = [PHP_BINARY, '-S', '0.0.0.0:' . $port, $fixture];
         $proc = proc_open(
             $cmd,
             [0 => ['file', \Tina4\Shell::nullDevice(), 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']],
