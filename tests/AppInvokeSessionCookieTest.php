@@ -157,9 +157,16 @@ PHP);
 
         $result = $this->runWorker($kind);
 
-        $this->assertCount(1, $result['session_cookies'],
-            "{$kind}: the first visit's response must carry exactly one tina4_session Set-Cookie (and the resumed visit none)");
+        // One tina4_session Set-Cookie per response: the first visit's, and the
+        // resumed visit's for the same id, which moves its expiry forward.
+        $this->assertCount(2, $result['session_cookies'],
+            "{$kind}: each response must carry exactly one tina4_session Set-Cookie");
         $this->assertStringContainsString('HttpOnly', $result['session_cookies'][0]);
+        $this->assertSame(
+            explode(';', $result['session_cookies'][0])[0],
+            explode(';', $result['session_cookies'][1])[0],
+            "{$kind}: the resumed visit's cookie must name the same session"
+        );
         $this->assertSame([1, 2], $result['visits'],
             "{$kind}: the second request, carrying that cookie, must resume the same session");
     }

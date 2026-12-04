@@ -316,8 +316,9 @@ class CorsMiddleware
     /**
      * Whether the request's Origin is the request's own origin.
      *
-     * The own origin is the scheme (X-Forwarded-Proto's first hop, else the
-     * connection) plus the Host header. Both sides are compared as
+     * The own origin is the scheme (Request::isSecure(): the connection, or
+     * X-Forwarded-Proto's first hop from a proxy listed in
+     * TINA4_TRUSTED_PROXIES) plus the Host header. Both sides are compared as
      * scheme://host:port with the default port filled in (http 80, https 443),
      * so http://app.example and http://app.example:80 are the same origin.
      *
@@ -331,7 +332,7 @@ class CorsMiddleware
         if ($requestOrigin === null || $requestOrigin === '' || $host === '') {
             return false;
         }
-        $scheme = Request::isSecureScheme((string) ($request->header('X-Forwarded-Proto') ?? '')) ? 'https' : 'http';
+        $scheme = $request->isSecure() ? 'https' : 'http';
         $own = self::normalizeOrigin("{$scheme}://{$host}");
         return $own !== null && $own === self::normalizeOrigin($requestOrigin);
     }
