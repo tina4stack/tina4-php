@@ -12,6 +12,10 @@
  * Gallery: Templates — render an HTML page with dynamic data via Twig.
  */
 
+// Registered as gallery demos: in debug mode (TINA4_DEBUG=true) they answer
+// without a token so the demo can be tried; otherwise the normal auth rules apply.
+\Tina4\Router::galleryRoutes(function (): void {
+
 \Tina4\Router::get('/gallery/page', function (\Tina4\Request $request, \Tina4\Response $response) {
     return $response->render('gallery_page.twig', [
         'title' => 'Gallery Demo Page',
@@ -21,4 +25,6 @@
             ['name' => 'Auto-Reload', 'description' => 'Templates refresh on save', 'badge' => 'dev mode'],
         ],
     ]);
+});
+
 });
