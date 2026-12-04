@@ -965,6 +965,21 @@ class McpDevTools
     }
 
     /**
+     * $path relative to $projectRoot, always with forward slashes.
+     *
+     * The sandbox joins paths with DIRECTORY_SEPARATOR, so on Windows the
+     * relative path came back as `src\routes\x.php`. Every consumer compares it
+     * with `/` (the post-write `php -l` check gates on `src/`), so the syntax
+     * check silently never ran on Windows and the audit log mixed separators.
+     */
+    private static function projectRelative(string $projectRoot, string $path): string
+    {
+        $relative = str_replace($projectRoot . DIRECTORY_SEPARATOR, '', $path);
+
+        return str_replace('\\', '/', $relative);
+    }
+
+    /**
      * Does $path, once its symlinks are followed, land outside $projectRoot?
      * The trailing separator on both sides defeats the `/proj` vs `/proj-evil`
      * prefix-match pitfall.
@@ -1525,7 +1540,7 @@ class McpDevTools
             $oldLines = substr_count($oldBytes, "\n");
             $newSize = strlen($content);
             $newLines = substr_count($content, "\n");
-            $relPath = str_replace($projectRoot . DIRECTORY_SEPARATOR, '', $p);
+            $relPath = self::projectRelative($projectRoot, $p);
 
             // 4. Truncation guard — refuse suspicious shrinkage on
             //    non-trivial files. Mirrors Python's:
@@ -1622,7 +1637,7 @@ class McpDevTools
                 $agentLog('patch.failed', "{$path}: file_put_contents returned false");
                 return ['error' => "Could not write $path"];
             }
-            $relPath = str_replace($projectRoot . DIRECTORY_SEPARATOR, '', $p);
+            $relPath = self::projectRelative($projectRoot, $p);
             $oldSize = strlen($original);
             $newSize = strlen($updated);
             $backupNote = $backupRel ?: '(none)';
@@ -1684,7 +1699,7 @@ class McpDevTools
             } else {
                 file_put_contents($target, $content);
             }
-            $relPath = str_replace($projectRoot . DIRECTORY_SEPARATOR, '', $target);
+            $relPath = self::projectRelative($projectRoot, $target);
             return ['uploaded' => $relPath, 'bytes' => filesize($target)];
         }, 'Upload a file to src/public/');
 
