@@ -98,6 +98,14 @@ class SessionHandlingTest extends TestCase
                 $request->session->destroy();
                 return $response->json(['id' => $kept]);
             });
+            Router::get('/session-handling/ended-elsewhere', function ($request, $response) {
+                // Another request logs this session out while this one is in flight.
+                $other = new Session();
+                $other->start($request->session->getSessionId());
+                $other->destroy();
+                $request->session->set('late', 1);
+                return $response->json(['ok' => true]);
+            });
             Router::get('/session-handling/fresh-logout', function ($request, $response) {
                 $request->session->set('x', 1);
                 $request->session->destroy();
@@ -283,6 +291,14 @@ class SessionHandlingTest extends TestCase
         $this->assertNotNull($cleared, json_encode($logout->getList('set-cookie')));
         $this->assertSame('tina4_session=', self::pair($cleared));
         $this->assertLessThanOrEqual(0, self::secondsLeft($cleared), $cleared);
+    }
+
+    public function testASessionEndedByAnotherRequestIsForgottenWithNoCookie(): void
+    {
+        $line = self::cookie($this->send('/session-handling/touch')->getList('set-cookie'));
+        $reply = $this->send('/session-handling/ended-elsewhere', ['Cookie' => self::pair($line)]);
+        $this->assertSame([], $reply->getList('set-cookie'));
+        $this->assertSame([], glob($this->store . '/*.json') ?: []);
     }
 
     public function testDestroyOfASessionTheBrowserNeverHeldSendsNoCookie(): void

@@ -1675,9 +1675,9 @@ class Router
      * visit while the server still held the session, logging out a user who
      * was active the whole time.
      *
-     * A request that ended the session its cookie named (destroy(), or a save
-     * that found another request had ended it) gets an expired cookie, so the
-     * browser stops presenting the dead id.
+     * A request that called destroy() on the session its cookie named gets an
+     * expired cookie, so the browser stops presenting the dead id. A session
+     * save() found ended by another request is forgotten with no cookie.
      *
      * @param Session      $session            The session to save
      * @param string|null  $sessionCookie      The id that arrived on the request, if any
@@ -1709,9 +1709,10 @@ class Router
         $sid = $session->getSessionId();
         if ($sid !== '' && $session->isStored()) {
             self::emitSessionCookie($sid, $sessionCookieName, $result, $request);
-        } elseif ($sid === '' && $sessionCookie !== null && $sessionCookie !== '' && !$session->isUnconfirmed()) {
-            // (A session kept through a failed store read gets no cookie at
-            // all, not even this one: ADR-0021 s6.)
+        } elseif ($sid === '' && $sessionCookie !== null && $sessionCookie !== '' && $session->owesLogoutCookie()) {
+            // Only after destroy(): not for a session save() found ended by
+            // another request (ADR-0087), nor one kept through a failed store
+            // read (ADR-0021 s6).
             self::emitSessionCookie('', $sessionCookieName, $result, $request);
         }
     }

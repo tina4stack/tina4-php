@@ -163,6 +163,9 @@ class Session
      */
     private bool $unconfirmed = false;
 
+    /** @var bool Whether destroy() ran in this request: the one case an expired cookie goes out. */
+    private bool $destroyed = false;
+
     /**
      * @param string $backend 'file' or 'redis'
      * @param array  $config  Override defaults: 'path', 'ttl', 'redis_url'
@@ -345,6 +348,18 @@ class Session
             $this->removeStorage();
         }
         $this->forget();
+        $this->destroyed = true;
+    }
+
+    /**
+     * Whether the response owes the browser an expired cookie: only when this
+     * request called destroy(). A session save() found ended by another request
+     * is forgotten with no cookie (ADR-0087), and one kept through a failed
+     * store read gets no cookie at all (ADR-0021 s6).
+     */
+    public function owesLogoutCookie(): bool
+    {
+        return $this->destroyed && !$this->unconfirmed;
     }
 
     /**
