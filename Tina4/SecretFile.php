@@ -58,6 +58,16 @@ final class SecretFile
                 if ($written === false || $written === 0) throw new \RuntimeException('Could not write credential file');
             }
             if (!fflush($output)) throw new \RuntimeException('Could not flush credential file');
+            // Windows refuses to rename a file that is still open (the new inode
+            // here, or the target under our lock): close both first there, or the
+            // publish fails and the secret is never persisted. POSIX keeps the
+            // target locked until after the rename.
+            fclose($output);
+            $output = null;
+            if (PHP_OS_FAMILY === 'Windows' && is_resource($input)) {
+                fclose($input);
+                $input = null;
+            }
             if (!self::same($before, self::target($path))) throw new \RuntimeException('Credential file changed while updating');
             if (!self::same($stat, self::target($temp))) throw new \RuntimeException('Private credential file changed');
             // link is an atomic no-replace publication for a previously missing file.

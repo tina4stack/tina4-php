@@ -26,7 +26,10 @@ class SecretFilePermissionsTest extends TestCase
     #[DataProvider('cases')]
     public function testCredentialWriter(string $writer, string $kind): void
     {
-        if (PHP_OS_FAMILY === 'Windows') $this->markTestSkipped('[needs:os=posix] POSIX file permissions');
+        // Mode bits are POSIX-only (Windows files carry ACLs), so on Windows the
+        // 0600/0644 checks below are the only part not asserted; link refusal and
+        // the written content are checked everywhere.
+        $posixModes = PHP_OS_FAMILY !== 'Windows';
         $saved = getenv(); $savedEnv = $_ENV; $savedServer = $_SERVER;
         $cwd = getcwd();
         $dir = sys_get_temp_dir() . '/credential-files-' . bin2hex(random_bytes(8));
@@ -42,7 +45,7 @@ class SecretFilePermissionsTest extends TestCase
             $path = $writer === 'auth' ? '.env.local' : '.env';
             file_put_contents('unrelated', "KEEP=original\n"); chmod('unrelated', 0644);
             if ($kind === 'existing') { file_put_contents($path, "KEEP=original\n"); chmod($path, 0644); }
-            if ($kind === 'symlink') symlink('unrelated', $path);
+            if ($kind === 'symlink') \TestLink::symlink('unrelated', $path, false);
             if ($kind === 'hardlink') link('unrelated', $path);
             if ($writer === 'auth') {
                 $result = Auth::ensureDevSecret();
@@ -59,7 +62,7 @@ class SecretFilePermissionsTest extends TestCase
             clearstatcache();
             if (in_array($kind, ['symlink', 'hardlink'], true)) {
                 $this->assertSame("KEEP=original\n", file_get_contents('unrelated'));
-                $this->assertSame(0644, fileperms('unrelated') & 0777);
+                if ($posixModes) $this->assertSame(0644, fileperms('unrelated') & 0777);
                 if ($writer === 'auth') {
                     $this->assertSame(getenv('TINA4_SECRET'), $result);
                     $this->assertMatchesRegularExpression('/^[0-9a-f]{64}$/', $result);
@@ -67,7 +70,7 @@ class SecretFilePermissionsTest extends TestCase
                     $this->assertFalse(($result[$writer === 'grounding' ? 'ok' : 'success'] ?? false) === true);
                 }
             } else {
-                $this->assertSame(0600, fileperms($path) & 0777);
+                if ($posixModes) $this->assertSame(0600, fileperms($path) & 0777);
                 $content = file_get_contents($path);
                 if ($kind === 'existing') $this->assertStringContainsString('KEEP=original', $content);
                 $expected = $writer === 'auth' ? "TINA4_SECRET={$result}" : ($writer === 'grounding' ? 'TINA4_MCP_TOKEN=private-token' : 'TINA4_DATABASE_PASSWORD=private-password');
