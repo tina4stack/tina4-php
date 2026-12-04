@@ -72,7 +72,7 @@ class RedisSessionHandler
         $this->password = $config['password'] ?? ($envPass !== false && $envPass !== '' ? $envPass : null);
 
         $this->db = (int)($config['db'] ?? (getenv("TINA4_SESSION_{$env}_DB") ?: 0));
-        $this->ttl = (int)($config['ttl'] ?? (getenv('TINA4_SESSION_TTL') ?: 3600));
+        $this->ttl = isset($config['ttl']) ? (int)$config['ttl'] : \Tina4\Session::configuredTtl();
         $this->keyPrefix = $config['keyPrefix'] ?? (getenv("TINA4_SESSION_{$env}_PREFIX") ?: 'tina4:session:');
     }
 
@@ -118,7 +118,12 @@ class RedisSessionHandler
         // passes it through, so asking for a 60s session really gets 60s.
         $effectiveTtl = $ttl > 0 ? $ttl : $this->ttl;
 
-        $this->sendCommand('SETEX', $key, (string)$effectiveTtl, $value);
+        // TINA4_SESSION_TTL=0 never expires: a plain SET. SETEX refuses 0.
+        if ($effectiveTtl > 0) {
+            $this->sendCommand('SETEX', $key, (string)$effectiveTtl, $value);
+        } else {
+            $this->sendCommand('SET', $key, $value);
+        }
     }
 
     /**
@@ -160,7 +165,12 @@ class RedisSessionHandler
         $this->ensureConnected();
 
         $key = $this->keyPrefix . $sessionId;
-        $this->sendCommand('EXPIRE', $key, (string)$this->ttl);
+        // A lifetime of 0 never expires; EXPIRE 0 would delete the key.
+        if ($this->ttl > 0) {
+            $this->sendCommand('EXPIRE', $key, (string)$this->ttl);
+        } else {
+            $this->sendCommand('PERSIST', $key);
+        }
     }
 
     /**

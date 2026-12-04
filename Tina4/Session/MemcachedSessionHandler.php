@@ -73,7 +73,7 @@ class MemcachedSessionHandler
         $this->host = (string)($config['host'] ?? getenv('TINA4_SESSION_MEMCACHED_HOST') ?: 'localhost');
         $this->port = (int)($config['port'] ?? getenv('TINA4_SESSION_MEMCACHED_PORT') ?: 11211);
         $this->keyPrefix = (string)($config['prefix'] ?? getenv('TINA4_SESSION_MEMCACHED_PREFIX') ?: 'tina4:session:');
-        $this->ttl = (int)($config['ttl'] ?? getenv('TINA4_SESSION_TTL') ?: 3600);
+        $this->ttl = isset($config['ttl']) ? (int)$config['ttl'] : \Tina4\Session::configuredTtl();
         $this->timeout = (float)($config['timeout'] ?? 5);
     }
 
