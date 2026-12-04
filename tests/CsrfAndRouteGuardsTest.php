@@ -200,6 +200,39 @@ class CsrfAndRouteGuardsTest extends TestCase
         $this->assertSame(200, $r->status, $r->body);
     }
 
+    /** @return array<string, array{0: string}> */
+    public static function bearerSchemesInAnyCase(): array
+    {
+        return ['lower case' => ['bearer'], 'upper case' => ['BEARER'], 'mixed case' => ['BeArEr']];
+    }
+
+    #[DataProvider('bearerSchemesInAnyCase')]
+    public function testTheBearerSchemeInAnyCaseSkipsTheFormTokenCheck(string $scheme): void
+    {
+        // The scheme name is case-insensitive (RFC 9110 s11.1): the CSRF check
+        // reads it with the same helper as the route gate.
+        $this->setEnv('TINA4_CSRF', 'true');
+        CsrfMiddleware::attachFromEnv();
+        $token = Auth::getToken(['sub' => 'api-client']);
+
+        $r = (new TestClient())->post('/transfer', json: [], headers: ['Authorization' => "{$scheme} {$token}"]);
+        $this->assertSame(200, $r->status, $r->body);
+        $r = (new TestClient())->post('/public-write', json: [], headers: ['Authorization' => "{$scheme} " . self::API_KEY]);
+        $this->assertSame(200, $r->status, $r->body);
+    }
+
+    public function testAPaddedValueAfterALowerCaseSchemeStillDoesNotSkip(): void
+    {
+        $this->setEnv('TINA4_CSRF', 'true');
+        CsrfMiddleware::attachFromEnv();
+        $client = new TestClient();
+        $cookie = $this->victimCookie($client);
+        $header = ['Authorization' => 'bearer ' . Auth::getToken(['sub' => 'someone-else']) . ' '];
+
+        $r = $client->post('/public-write', json: [], headers: $cookie + $header);
+        $this->assertSame(403, $r->status, $r->body);
+    }
+
     // ── A role or permission guard on a route also marked public ────────
 
     private function guardedPublicRoutes(): void

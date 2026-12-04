@@ -668,11 +668,8 @@ class Request
      */
     public function bearerToken(): ?string
     {
-        $auth = $this->headers['authorization'] ?? '';
-        if (str_starts_with($auth, 'Bearer ')) {
-            return substr($auth, 7);
-        }
-        return null;
+        // The scheme is matched without regard to case, blanks ignored.
+        return Auth::bearerFromHeader($this->headers['authorization'] ?? '');
     }
 
     /**
