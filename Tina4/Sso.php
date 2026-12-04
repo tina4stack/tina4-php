@@ -113,11 +113,9 @@ class Sso
         if (!in_array($this->verify, ['introspection', 'jwks'], true)) {
             throw new SsoError('TINA4_SSO_VERIFY must be introspection or jwks');
         }
-        // Both modes verify the ID token's signature against the provider's JWKS.
-        // ext-openssl is also what registers PHP's https:// stream wrapper, so any
-        // non-loopback provider needs it already.
-        if (!function_exists('openssl_verify')) {
-            throw new SsoError('SSO verifies the ID token signature and needs the openssl extension (ext-openssl). Enable it.');
+        if ($this->verify === 'jwks' && !function_exists('openssl_verify')) {
+            throw new SsoError('jwks verification needs the openssl extension (ext-openssl). '
+                . 'Enable it, or keep TINA4_SSO_VERIFY=introspection, which needs no extension.');
         }
         if ($this->verify === 'introspection' && empty($this->clientSecret)) {
             throw new SsoError('introspection verification requires TINA4_SSO_CLIENT_SECRET');
@@ -170,12 +168,8 @@ class Sso
         if (($result['issuer'] ?? null) !== $this->issuer) {
             throw new SsoError('OIDC discovery issuer does not exactly match configuration');
         }
-        // Both modes verify the ID token against the provider's keys, so both need
-        // jwks_uri; introspection mode also needs the introspection endpoint.
-        $required = ['authorization_endpoint', 'token_endpoint', 'jwks_uri'];
-        if ($this->verify === 'introspection') {
-            $required[] = 'introspection_endpoint';
-        }
+        $required = ['authorization_endpoint', 'token_endpoint'];
+        $required[] = $this->verify === 'introspection' ? 'introspection_endpoint' : 'jwks_uri';
         foreach ($required as $key) {
             if (empty($result[$key])) {
                 throw new SsoError("OIDC discovery is missing {$key}");
@@ -246,17 +240,18 @@ class Sso
     }
 
     /**
-     * The ID token's verified claims, in both modes (ADR-0114, JwksVerifier):
-     * signature against the provider's JWKS, then iss, aud/azp, exp, iat, sub and
-     * (at sign-in) the nonce.
+     * The ID token's verified claims, in both modes (ADR-0114, JwksVerifier): iss,
+     * aud/azp, exp, iat, sub and (at sign-in) the nonce. jwks mode also checks the
+     * signature against the provider's JWKS; introspection mode leaves the signature
+     * to TLS, as the token comes straight from the token endpoint (OIDC Core 3.1.3.7).
      */
-    private function verifyIdToken(mixed $token, ?string $nonce = null): array
+    private function verifyIdToken(mixed $token, ?string $nonce = null, bool $signature = true): array
     {
         $this->jwksVerifier ??= new JwksVerifier(
             $this->issuer, $this->clientId, $this->clockSkew,
             fn (): array => $this->requestJson($this->discover()['jwks_uri']), $this->jwksMaxAge
         );
-        return $this->jwksVerifier->verify($token, $nonce);
+        return $this->jwksVerifier->verify($token, $nonce, $signature);
     }
 
     /**
@@ -365,7 +360,7 @@ class Sso
         if (empty($tokens['access_token']) || empty($tokens['id_token'])) {
             throw new SsoError('OIDC token response is incomplete');
         }
-        $claims = $this->verifyIdToken($tokens['id_token'], (string)($pending['nonce'] ?? ''));
+        $claims = $this->verifyIdToken($tokens['id_token'], (string)($pending['nonce'] ?? ''), $this->verify === 'jwks');
         if ($this->verify === 'introspection') {
             $claims = self::introspectedSubject($this->introspect($tokens['access_token']), $claims);
         }
@@ -447,7 +442,7 @@ class Sso
             } else {
                 $claims = $this->introspect($tokens['access_token']);
                 if (!empty($tokens['id_token'])) {
-                    $claims = self::introspectedSubject($claims, $this->verifyIdToken($tokens['id_token']));
+                    $claims = self::introspectedSubject($claims, $this->verifyIdToken($tokens['id_token'], null, false));
                 }
                 $identity = $this->normalize($this->withUserinfo($claims, $tokens['access_token'], $metadata));
             }
