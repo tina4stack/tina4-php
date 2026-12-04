@@ -88,8 +88,18 @@ final class BootPortProbeTest extends TestCase
         $response = '';
         try {
             $deadline = microtime(true) + 20;
+            $moved = 0;
             while (microtime(true) < $deadline && proc_get_status($proc)['running']) {
-                $client = @stream_socket_client('tcp://127.0.0.2:' . ($port + 1), $errno, $errstr, 0.2);
+                // The server names the port it moved to (the next FREE one,
+                // which need not be $port + 1 on a busy machine).
+                if ($moved === 0) {
+                    if (preg_match('/Port ' . $port . ' is in use, using port (\d+)/', (string) @file_get_contents($log), $m)) {
+                        $moved = (int) $m[1];
+                    }
+                    usleep(50000);
+                    continue;
+                }
+                $client = @stream_socket_client('tcp://127.0.0.2:' . $moved, $errno, $errstr, 0.2);
                 if ($client === false) {
                     usleep(50000);
                     continue;
@@ -109,7 +119,7 @@ final class BootPortProbeTest extends TestCase
 
         $output = (string) @file_get_contents($log);
         $this->assertTrue($running, "the server died instead of moving port: {$output}");
-        $this->assertStringContainsString("Port {$port} is in use, using port " . ($port + 1), $output);
+        $this->assertStringContainsString("Port {$port} is in use, using port ", $output);
         $this->assertStringStartsWith('HTTP/1.1 200', $response, "the server must answer on the next port: {$output}");
     }
 
