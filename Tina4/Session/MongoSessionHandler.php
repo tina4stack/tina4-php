@@ -84,7 +84,7 @@ class MongoSessionHandler
         // outcome, and silent, because writing to the wrong collection is not an
         // error, so the backend-failure policy can never fire.
         $this->collection = $config['collection'] ?? (getenv('TINA4_SESSION_MONGO_COLLECTION') ?: 'sessions');
-        $this->ttl = (int)($config['ttl'] ?? (getenv('TINA4_SESSION_TTL') ?: 3600));
+        $this->ttl = isset($config['ttl']) ? (int)$config['ttl'] : \Tina4\Session::configuredTtl();
 
         // The framework's one URL rule (GHSA-h2mr-m3v3-cq8c): the host named
         // in a connect error is never a piece of the password.

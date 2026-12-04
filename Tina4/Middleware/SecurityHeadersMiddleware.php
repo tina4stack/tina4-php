@@ -75,7 +75,10 @@ class SecurityHeadersMiddleware
         // (first hop) then $_SERVER['HTTPS'], the same source of truth the session
         // cookie's Secure flag uses.
         $hsts = DotEnv::getEnv('TINA4_HSTS', '');
-        $isHttps = Request::isSecureScheme((string)($request->headers['x-forwarded-proto'] ?? ''));
+        // Request::isSecure(): the connection's own scheme, or x-forwarded-proto
+        // only from a proxy listed in TINA4_TRUSTED_PROXIES. The header from any
+        // other sender is ignored.
+        $isHttps = $request->isSecure();
         if ($hsts !== '' && $isHttps) {
             $response->header(
                 'Strict-Transport-Security',

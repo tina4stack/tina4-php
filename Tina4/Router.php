@@ -919,7 +919,7 @@ class Router
         // No session means nothing to persist and no cookie to emit. The
         // request still serves - that is the degrade half of the policy.
         if ($session !== null) {
-            self::saveSessionAndSetCookie($session, $sessionCookie, $sessionCookieName, $result);
+            self::saveSessionAndSetCookie($session, $sessionCookie, $sessionCookieName, $result, $request);
         }
 
         // Compression + ETag + conditional-GET (feature 40, CE-DEC-01/02) — the
@@ -1379,13 +1379,17 @@ class Router
         self::$routerNativeSessionKept = false;
         if (session_status() === PHP_SESSION_NONE && !headers_sent()) {
             self::configureNativeSessionStorage();
-            self::hardenNativeSessionCookie();
+            self::hardenNativeSessionCookie($request);
             if (self::isCliWorker() && $request !== null) {
                 self::startCliWorkerNativeSession($request);
             } elseif (!isset($_COOKIE[session_name()])) {
                 self::startDeferredNativeSession();
             } else {
-                @session_start();
+                // use_strict_mode whatever the host's ini says (PHP's own
+                // default is 0): a PHPSESSID the store never issued is replaced
+                // with a fresh id, never adopted, the same as the CLI-worker
+                // branch below.
+                @session_start(['use_strict_mode' => 1]);
             }
             self::$routerNativeSessionActive = session_status() === PHP_SESSION_ACTIVE;
         }
@@ -1417,7 +1421,7 @@ class Router
      * Harden the native session cookie BEFORE session_start() sends it, and
      * before the router sends it on its own: PHP's ini defaults are bare.
      */
-    private static function hardenNativeSessionCookie(): void
+    private static function hardenNativeSessionCookie(?Request $request = null): void
     {
         // Harden the cookie BEFORE session_start() emits it. PHP's ini
         // defaults (session.cookie_httponly=0, cookie_samesite="",
@@ -1429,11 +1433,9 @@ class Router
         $sameSite = getenv('TINA4_SESSION_SAMESITE') ?: 'Lax';
         // Secure when: explicitly asked for, forced by SameSite=None (browsers
         // reject None without Secure), or the client is really on https.
-        // Request::isSecureScheme() honours x-forwarded-proto, so a TLS-
-        // terminating proxy no longer reads as plain HTTP (#175).
         $nativeSecure = DotEnv::isTruthy(DotEnv::getEnv('TINA4_SESSION_SECURE', 'false'))
             || strcasecmp($sameSite, 'None') === 0
-            || Request::isSecureScheme();
+            || self::clientIsOnHttps($request);
         $cookieParams = session_get_cookie_params();
         session_set_cookie_params([
             'lifetime' => $cookieParams['lifetime'],
@@ -1491,7 +1493,7 @@ class Router
      */
     private static function startDeferredNativeSession(): void
     {
-        @session_start(['use_cookies' => 0]);
+        @session_start(['use_cookies' => 0, 'use_strict_mode' => 1]);
         self::$routerNativeSessionDeferredCookie = true;
         self::$routerNativeSessionSettled = false;
         // A handler that exits, or sends output, never returns to the router,
@@ -1693,20 +1695,29 @@ class Router
     /**
      * Persist Tina4's own session and set its cookie after the handler ran.
      *
-     * The cookie is only re-emitted when the session id actually CHANGED,
-     * compared against the value that arrived on the request - otherwise every
-     * response would carry a redundant Set-Cookie.
+     * Every response for a session the store holds carries its cookie, the
+     * same id included: the save just moved the stored deadline forward, and
+     * the cookie's Expires has to move with it. Sent only when the id changed,
+     * the browser dropped the cookie TINA4_SESSION_TTL seconds after the first
+     * visit while the server still held the session, logging out a user who
+     * was active the whole time.
      *
-     * @param Session     $session            The session to save
-     * @param string|null $sessionCookie      The id that arrived on the request, if any
-     * @param string      $sessionCookieName  The configured cookie name (Session::cookieName())
-     * @param Response    $result             The response a Set-Cookie header is added to
+     * A request that called destroy() on the session its cookie named gets an
+     * expired cookie, so the browser stops presenting the dead id. A session
+     * save() found ended by another request is forgotten with no cookie.
+     *
+     * @param Session      $session            The session to save
+     * @param string|null  $sessionCookie      The id that arrived on the request, if any
+     * @param string       $sessionCookieName  The configured cookie name (Session::cookieName())
+     * @param Response     $result             The response a Set-Cookie header is added to
+     * @param Request|null $request            The request, for the Secure flag
      */
     private static function saveSessionAndSetCookie(
         Session $session,
         ?string $sessionCookie,
         string $sessionCookieName,
-        Response $result
+        Response $result,
+        ?Request $request = null
     ): void {
         // Save session and set cookie after handler runs
         $session->save();
@@ -1719,13 +1730,30 @@ class Router
                 // GC failure is non-critical — silently ignore
             }
         }
-        // A fresh session (minted for this request and never written) was not
-        // stored, so a cookie for it would name nothing: the next request could
-        // not resume it and would be handed another one.
+        // Only a session the store holds gets a cookie. One minted for this
+        // request and never written, or one whose write failed (an outage),
+        // would name nothing, and would replace the cookie the browser holds.
         $sid = $session->getSessionId();
-        if ($sid && $sid !== $sessionCookie && !$session->isFresh()) {
-            self::emitSessionCookie($sid, $sessionCookieName, $result);
+        if ($sid !== '' && $session->isStored()) {
+            self::emitSessionCookie($sid, $sessionCookieName, $result, $request);
+        } elseif ($sid === '' && $sessionCookie !== null && $sessionCookie !== '' && $session->owesLogoutCookie()) {
+            // Only after destroy(): not for a session save() found ended by
+            // another request (ADR-0087), nor one kept through a failed store
+            // read (ADR-0021 s6).
+            self::emitSessionCookie('', $sessionCookieName, $result, $request);
         }
+    }
+
+    /**
+     * Whether the client reached this request over https: the connection's own
+     * scheme, or X-Forwarded-Proto from a proxy listed in TINA4_TRUSTED_PROXIES
+     * (Request::isSecure()). A header from any other sender is ignored, so a
+     * client cannot turn the cookie's Secure flag on or off. Behind a TLS proxy
+     * that is not listed, TINA4_SESSION_SECURE=true forces Secure on.
+     */
+    private static function clientIsOnHttps(?Request $request): bool
+    {
+        return $request !== null ? $request->isSecure() : Request::isSecureScheme('');
     }
 
     /**
@@ -1767,22 +1795,26 @@ class Router
      *
      * TINA4_SESSION_TTL, _SAMESITE and _SECURE are all honoured here. Secure is
      * forced on when SameSite=None, because browsers reject `SameSite=None`
-     * without it and the cookie would be silently dropped.
+     * without it and the cookie would be silently dropped. A TTL of 0 sends no
+     * Expires: the browser keeps the cookie until it closes. An empty $sid
+     * sends an already-expired cookie, which tells the browser to drop it.
      *
-     * @param string   $sid                The session id to write
-     * @param string   $sessionCookieName  The configured cookie name
-     * @param Response $result             Response a Set-Cookie is added to on the header path
+     * @param string       $sid                The session id to write, or '' to clear the cookie
+     * @param string       $sessionCookieName  The configured cookie name
+     * @param Response     $result             Response a Set-Cookie is added to on the header path
+     * @param Request|null $request            The request, for the Secure flag
      */
-    private static function emitSessionCookie(string $sid, string $sessionCookieName, Response $result): void
+    private static function emitSessionCookie(string $sid, string $sessionCookieName, Response $result, ?Request $request = null): void
     {
-            $ttl = (int)(getenv('TINA4_SESSION_TTL') ?: 3600);
+            $ttl = Session::configuredTtl();
             $sameSite = getenv('TINA4_SESSION_SAMESITE') ?: 'Lax';
             // Same rule as the native PHPSESSID cookie above: explicit opt-in,
-            // forced by SameSite=None, or the client is really on https (which
-            // Request::isSecureScheme() detects through a TLS proxy, #175).
+            // forced by SameSite=None, or the client is really on https.
             $secure = DotEnv::isTruthy(DotEnv::getEnv('TINA4_SESSION_SECURE', 'false'))
                 || strcasecmp($sameSite, 'None') === 0
-                || Request::isSecureScheme();
+                || self::clientIsOnHttps($request);
+            // 0 = until the browser closes; a negative time = already expired.
+            $expiresAt = $sid === '' ? 1 : ($ttl > 0 ? time() + $ttl : 0);
 
             if (headers_sent() || $result->isTesting() || $result->isRawSocket() || self::isCliWorker()) {
                 // Built-in server mode: headers are managed via the Response object,
@@ -1824,22 +1856,36 @@ class Router
                 // worker and send the Response it RETURNS. headers_sent() never
                 // flips there, so native setcookie() went into the void and no
                 // first visit ever got its session cookie.
-                $expires = gmdate('D, d M Y H:i:s T', time() + $ttl);
-                $cookie = "{$sessionCookieName}={$sid}; Expires={$expires}; Path=/; HttpOnly; SameSite={$sameSite}";
-                if ($secure) {
-                    $cookie .= '; Secure';
-                }
-                $result->header('Set-Cookie', $cookie);
+                $result->header('Set-Cookie', self::sessionCookieLine($sessionCookieName, $sid, $expiresAt, $sameSite, $secure));
             } else {
                 // Apache/nginx/FPM mode: use PHP's native setcookie()
                 setcookie($sessionCookieName, $sid, [
-                    'expires' => time() + $ttl,
+                    'expires' => $expiresAt,
                     'path' => '/',
                     'httponly' => true,
                     'samesite' => $sameSite,
                     'secure' => $secure,
                 ]);
             }
+    }
+
+    /**
+     * The Set-Cookie value for the session cookie, for the routes that put it on
+     * the Response. $expiresAt 0 sends no Expires (the browser keeps the cookie
+     * until it closes); an empty $sid is sent with Max-Age=0, which tells the
+     * browser to drop the cookie.
+     */
+    private static function sessionCookieLine(string $name, string $sid, int $expiresAt, string $sameSite, bool $secure): string
+    {
+        $cookie = "{$name}={$sid}; ";
+        if ($expiresAt !== 0) {
+            $cookie .= 'Expires=' . gmdate('D, d M Y H:i:s T', $expiresAt) . '; ';
+        }
+        if ($sid === '') {
+            $cookie .= 'Max-Age=0; ';
+        }
+        $cookie .= "Path=/; HttpOnly; SameSite={$sameSite}";
+        return $secure ? $cookie . '; Secure' : $cookie;
     }
 
     /**
