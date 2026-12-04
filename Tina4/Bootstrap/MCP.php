@@ -1430,7 +1430,7 @@ class McpDevTools
                         'path' => $route['pattern'] ?? '',
                         // The gate's own rule: reported !noAuth before, so every
                         // public GET read as protected to an AI agent.
-                        'auth_required' => Router::routeRequiresAuth($method, $route['pattern'] ?? '', $route),
+                        'auth_required' => Router::routeNeedsToken($route, $method),
                         'middleware' => array_map([self::class, 'describeMiddleware'], $route['middleware'] ?? []),
                     ];
                 }

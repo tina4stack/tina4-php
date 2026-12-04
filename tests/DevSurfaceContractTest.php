@@ -397,7 +397,9 @@ class DevSurfaceContractTest extends TestCase
     public function testGalleryRoutesAreNotExemptOutsideDebug(): void
     {
         $this->env('TINA4_DEBUG', 'false');
-        Router::post('/api/gallery/products', fn(Request $request, Response $response) => $response->json(['created' => true]));
+        Router::galleryRoutes(function (): void {
+            Router::post('/api/gallery/products', fn(Request $request, Response $response) => $response->json(['created' => true]));
+        });
         $resp = $this->dispatch('POST', '/api/gallery/products', [], '127.0.0.1', ['name' => 'x']);
         $this->assertSame(401, $resp->getStatusCode(), 'a production /api/gallery/ write skipped auth');
 

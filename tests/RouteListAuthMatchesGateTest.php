@@ -54,6 +54,7 @@ class RouteListAuthMatchesGateTest extends TestCase
         Router::put('/put', $h);
         Router::patch('/patch-noauth', $h)->noAuth();
         Router::delete('/delete', $h);
+        Router::post('/post-role-noauth', $h)->role('admin')->noAuth();
     }
 
     protected function tearDown(): void
@@ -103,6 +104,7 @@ class RouteListAuthMatchesGateTest extends TestCase
             'plain PUT' => ['PUT', '/put', true],
             'noAuth PATCH' => ['PATCH', '/patch-noauth', false],
             'plain DELETE' => ['DELETE', '/delete', true],
+            'guarded noAuth POST' => ['POST', '/post-role-noauth', true],
         ];
     }
 
