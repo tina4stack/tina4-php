@@ -24,8 +24,8 @@ use Tina4\Response;
 /**
  * Sliding-window rate limiter, per client address.
  *
- * App::start() attaches it globally once TINA4_RATE_LIMIT is set (see
- * attachFromEnv()). Configuration via environment variables:
+ * On by default: App::start() attaches it globally (see attachFromEnv()).
+ * Configuration via environment variables:
  *   TINA4_RATE_LIMIT   — max requests per window (default: 100; `off`, `false`
  *                        or `0` switches limiting off)
  *   TINA4_RATE_WINDOW  — window duration in seconds (default: 60)
@@ -61,7 +61,7 @@ class RateLimiter
     }
 
     /**
-     * Attach the global limiter when TINA4_RATE_LIMIT is set (and not `off`).
+     * Attach the global limiter unless TINA4_RATE_LIMIT switches it off.
      *
      * Called once by App::start(), before the CSRF and security-header
      * middleware, so it is the first framework check a request meets. Skipped
