@@ -151,9 +151,7 @@ class CacheMemcachedExptimeTest extends TestCase
      */
     private function requireServerClockInSync(): void
     {
-        $stats = $this->memcachedTalk("stats
-", "END
-");
+        $stats = $this->memcachedTalk("stats\r\n", "END\r\n");
         if (preg_match('/STAT time (\d+)/', $stats, $matches) !== 1) {
             return; // no clock reported: let the assertion speak
         }
