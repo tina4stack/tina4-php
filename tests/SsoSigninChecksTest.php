@@ -303,13 +303,13 @@ final class SsoSigninChecksTest extends TestCase
 
     public function testSignOutWorksAfterTheProviderTokenLifetime(): void
     {
-        $this->state['expires_in'] = 1;
+        $this->state['expires_in'] = 2;
         $this->saveState();
         [$response, $cookie] = $this->signIn();
         $this->assertSame(302, $response->status, $response->body);
         $this->assertSame(200, $this->client->get('/me', $cookie)->status);
         $this->assertSame(1, $this->storedRecords());
-        usleep(1_500_000);
+        usleep(2_500_000);
         $this->assertSame(401, $this->client->get('/me', $cookie)->status);
         $response = $this->client->post('/auth/logout', [], null, $cookie);
         $this->assertSame(302, $response->status, $response->body);

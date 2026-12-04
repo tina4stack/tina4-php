@@ -2159,9 +2159,11 @@ class Router
      * FreshToken response header and the other two do not.
      *
      * @param Request $request The incoming request
+     * @param bool $withSession False leaves the session token out: a live SSO
+     *        identity takes the session's place in the order
      * @return array<int, array{0: string, 1: string}> [token, source] pairs
      */
-    private static function extractAuthTokens(Request $request): array
+    private static function extractAuthTokens(Request $request, bool $withSession = true): array
     {
         $candidates = [];
 
@@ -2174,7 +2176,7 @@ class Router
             $candidates[] = [$request->body['formToken'], 'body'];
         }
 
-        if ($request->session !== null && $request->session->has('token')) {
+        if ($withSession && $request->session !== null && $request->session->has('token')) {
             $sessionToken = $request->session->get('token');
             if (is_string($sessionToken) && $sessionToken !== '') {
                 $candidates[] = [$sessionToken, 'session'];
@@ -2335,10 +2337,7 @@ class Router
             $payload = null;
             $tokenSource = null;
             $token = null;
-            foreach (self::extractAuthTokens($request) as [$candidate, $source]) {
-                if ($source === 'session' && $ssoIdentity !== null) {
-                    break;
-                }
+            foreach (self::extractAuthTokens($request, $ssoIdentity === null) as [$candidate, $source]) {
                 $candidatePayload = Auth::validToken($candidate);
                 if ($candidatePayload !== null && !Auth::isIdentityPayload($candidatePayload)) {
                     continue;
