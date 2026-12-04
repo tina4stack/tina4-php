@@ -23,7 +23,13 @@ class Sso
      */
     public const MAX_CLOCK_SKEW = 300;
     public const MAX_JWKS_MAX_AGE = 86400;
+    /** After a failed discovery fetch the next one waits this long. */
+    public const DISCOVERY_RETRY_SECONDS = 60;
+    /** How long a discovery document fetched under a web server is reused from the file cache. */
+    public const DISCOVERY_CACHE_SECONDS = 3600;
     private array $metadata = [];
+    /** @var array{at: int, unavailable: bool, message: string}|null The last failed discovery in this process. */
+    private ?array $discoveryFailure = null;
     public readonly string $issuer;
     public readonly string $clientId;
     public readonly ?string $clientSecret;
@@ -171,12 +177,95 @@ class Sso
         return $result;
     }
 
+    /**
+     * The provider's validated discovery document, fetched on first use and cached.
+     *
+     * A fetch that fails throws SsoProviderUnavailable; a document that is wrong
+     * (another issuer, a missing or insecure endpoint) throws SsoError. Either way
+     * the next fetch waits DISCOVERY_RETRY_SECONDS ($force skips the wait). Under
+     * a web server every request is a new process, so the document and the last
+     * failure are kept in a file (TINA4_CACHE_DIR, default data/cache) for
+     * DISCOVERY_CACHE_SECONDS; when a refetch fails, the expired document is
+     * served instead.
+     */
     public function discover(bool $force = false): array
     {
         if ($this->metadata !== [] && !$force) {
             return $this->metadata;
         }
-        $result = $this->requestJson($this->issuer . '/.well-known/openid-configuration');
+        $now = time();
+        $shared = PHP_SAPI !== 'cli';
+        $entry = $shared ? $this->readDiscoveryCache() : null;
+        $stale = is_array($entry['metadata'] ?? null) ? $entry['metadata'] : null;
+        if (!$force && $stale !== null && $now - (int)($entry['fetched_at'] ?? 0) < self::DISCOVERY_CACHE_SECONDS) {
+            return $this->metadata = $stale;
+        }
+        $failure = $shared && isset($entry['failure']) ? $entry['failure'] : $this->discoveryFailure;
+        if (!$force && is_array($failure) && $now - (int)$failure['at'] < self::DISCOVERY_RETRY_SECONDS) {
+            if ($stale !== null && $failure['unavailable']) {
+                return $this->metadata = $stale;
+            }
+            throw $failure['unavailable'] ? new SsoProviderUnavailable($failure['message']) : new SsoError($failure['message']);
+        }
+        try {
+            $result = $this->discoverDocument();
+        } catch (SsoError $e) {
+            $this->discoveryFailure = ['at' => $now, 'unavailable' => $e instanceof SsoProviderUnavailable, 'message' => $e->getMessage()];
+            if ($shared) {
+                $this->writeDiscoveryCache(['fetched_at' => $entry['fetched_at'] ?? null, 'metadata' => $stale, 'failure' => $this->discoveryFailure]);
+            }
+            if ($stale !== null && $e instanceof SsoProviderUnavailable) {
+                return $this->metadata = $stale;
+            }
+            throw $e;
+        }
+        $this->discoveryFailure = null;
+        if ($shared) {
+            $this->writeDiscoveryCache(['fetched_at' => $now, 'metadata' => $result, 'failure' => null]);
+        }
+        return $this->metadata = $result;
+    }
+
+    /** Forget a failed discovery, so the next use fetches at once (start-up tries once and moves on). */
+    private function clearDiscoveryFailure(): void
+    {
+        $this->discoveryFailure = null;
+    }
+
+    private function discoveryCachePath(): string
+    {
+        $dir = DotEnv::getEnv('TINA4_CACHE_DIR') ?: 'data/cache';
+        return rtrim((string)$dir, '/\\') . DIRECTORY_SEPARATOR . 'sso-discovery-'
+            . hash('sha256', $this->issuer . '|' . $this->verify) . '.json';
+    }
+
+    private function readDiscoveryCache(): ?array
+    {
+        $raw = @file_get_contents($this->discoveryCachePath());
+        $entry = $raw === false ? null : json_decode($raw, true);
+        return is_array($entry) ? $entry : null;
+    }
+
+    private function writeDiscoveryCache(array $entry): void
+    {
+        $path = $this->discoveryCachePath();
+        $dir = dirname($path);
+        if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
+            return;
+        }
+        $tmp = $path . '.' . bin2hex(random_bytes(6)) . '.tmp';
+        if (@file_put_contents($tmp, json_encode($entry, JSON_UNESCAPED_SLASHES)) === false || !@rename($tmp, $path)) {
+            @unlink($tmp);
+        }
+    }
+
+    private function discoverDocument(): array
+    {
+        try {
+            $result = $this->requestJson($this->issuer . '/.well-known/openid-configuration');
+        } catch (SsoError $e) {
+            throw new SsoProviderUnavailable('OIDC provider is unavailable', 0, $e);
+        }
         if (($result['issuer'] ?? null) !== $this->issuer) {
             throw new SsoError('OIDC discovery issuer does not exactly match configuration');
         }
@@ -188,7 +277,7 @@ class Sso
             }
             self::secureUrl($result[$key], $key);
         }
-        return $this->metadata = $result;
+        return $result;
     }
 
     public static function safeReturn(?string $value): string
@@ -495,13 +584,36 @@ class Sso
         if ($collisions !== []) {
             throw new SsoError('SSO route collision: ' . implode(', ', $collisions));
         }
-        $sso = self::fromIssuer();
-        Router::get('/auth/login', static function ($request, $response) use ($sso) {
-            return $response->redirect($sso->login($request, $request->query['return_to'] ?? '/'));
+        // Configuration errors fail here. Under the CLI (the built-in server,
+        // Swoole, PSR-7 workers) discovery is tried once: a wrong document stops
+        // the start-up, but a provider that cannot be reached only logs a warning
+        // and the application serves. Under a web server this runs on every
+        // request, so nothing is fetched here: ordinary routes never contact the
+        // provider, and the SSO routes fetch discovery when they are used.
+        $sso = new self();
+        if (PHP_SAPI === 'cli') {
+            try {
+                $sso->discover();
+            } catch (SsoProviderUnavailable) {
+                $sso->clearDiscoveryFailure();
+                Log::warning('SSO: the identity provider could not be reached at start-up; serving anyway, '
+                    . 'and the SSO routes will fetch its discovery document when first used');
+            }
+        }
+        $unavailable = static fn ($response) => $response->error(
+            'SSO_PROVIDER_UNAVAILABLE', 'The identity provider could not be reached', 503);
+        Router::get('/auth/login', static function ($request, $response) use ($sso, $unavailable) {
+            try {
+                return $response->redirect($sso->login($request, $request->query['return_to'] ?? '/'));
+            } catch (SsoProviderUnavailable) {
+                return $unavailable($response);
+            }
         });
-        Router::get('/auth/callback', static function ($request, $response) use ($sso) {
+        Router::get('/auth/callback', static function ($request, $response) use ($sso, $unavailable) {
             try {
                 return $response->redirect($sso->callback($request)['return_to']);
+            } catch (SsoProviderUnavailable) {
+                return $unavailable($response);
             } catch (SsoError $e) {
                 return $response->json(['error' => 'SSO_CALLBACK_FAILED', 'message' => $e->getMessage()], 400);
             }
