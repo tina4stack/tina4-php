@@ -134,6 +134,18 @@ class Request
         return $https !== '' && strcasecmp($https, 'off') !== 0;
     }
 
+    /**
+     * Whether the client reached this request over https: the connection's own
+     * scheme, or X-Forwarded-Proto when the peer is a proxy listed in
+     * TINA4_TRUSTED_PROXIES. The same decision $url is built from, so the
+     * session cookies' Secure flag and the URL never disagree, and a header an
+     * unlisted client sent never turns Secure on or off.
+     */
+    public function isSecure(): bool
+    {
+        return str_starts_with($this->url, 'https://');
+    }
+
     public static function fromGlobals(): self
     {
         return new self();
@@ -668,11 +680,8 @@ class Request
      */
     public function bearerToken(): ?string
     {
-        $auth = $this->headers['authorization'] ?? '';
-        if (str_starts_with($auth, 'Bearer ')) {
-            return substr($auth, 7);
-        }
-        return null;
+        // The scheme is matched without regard to case, blanks ignored.
+        return Auth::bearerFromHeader($this->headers['authorization'] ?? '');
     }
 
     /**

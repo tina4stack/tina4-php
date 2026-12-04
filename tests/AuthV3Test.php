@@ -27,6 +27,23 @@ class AuthV3Test extends TestCase
         $_ENV['TINA4_SECRET'] = $this->secret;
     }
 
+    /**
+     * A token signed like Auth::getToken signs, carrying the given claims as-is
+     * (getToken always stamps its own iat/exp, so an already-expired token for a
+     * test is signed here). HS256 with $secret, or RS256 with a private-key PEM.
+     */
+    private static function signClaims(array $claims, string $secret, string $algorithm = 'HS256'): string
+    {
+        $b64 = static fn(string $s): string => rtrim(strtr(base64_encode($s), '+/', '-_'), '=');
+        $input = $b64(json_encode(['alg' => $algorithm, 'typ' => 'JWT'])) . '.' . $b64(json_encode($claims));
+        if ($algorithm === 'RS256') {
+            openssl_sign($input, $signature, openssl_pkey_get_private($secret), OPENSSL_ALGO_SHA256);
+        } else {
+            $signature = hash_hmac('sha256', $input, $secret, true);
+        }
+        return $input . '.' . $b64($signature);
+    }
+
     protected function tearDown(): void
     {
         unset($_ENV['TINA4_SECRET']);
@@ -132,11 +149,12 @@ class AuthV3Test extends TestCase
         $this->assertEqualsWithDelta($payload['iat'] + 3600, $payload['exp'], 5);
     }
 
-    public function testGenerateTokenNoExpWhenZero(): void
+    public function testGenerateTokenWithZeroLifetimeUsesTheDefaultLifetime(): void
     {
         $token = Auth::getToken(['sub' => '123'], 0);
         $payload = Auth::getPayload($token);
-        $this->assertArrayNotHasKey('exp', $payload);
+        $this->assertSame(3600, $payload['exp'] - $payload['iat']);
+        $this->assertNotNull(Auth::validToken($token));
     }
 
     public function testGenerateTokenPreservesCustomClaims(): void
@@ -194,7 +212,7 @@ class AuthV3Test extends TestCase
     public function testVerifyTokenExpired(): void
     {
         // Generate a token with exp set in the past
-        $token = Auth::getToken(['sub' => '123', 'exp' => time() - 10], 0);
+        $token = self::signClaims(['sub' => '123', 'iat' => time() - 70, 'exp' => time() - 10], $this->secret);
 
         $this->assertNull(Auth::validToken($token));
     }
@@ -232,7 +250,7 @@ class AuthV3Test extends TestCase
     public function testDecodeTokenWorksWithExpiredToken(): void
     {
         // Expired tokens should still decode (no verification)
-        $token = Auth::getToken(['sub' => '789', 'exp' => time() - 100], 0);
+        $token = self::signClaims(['sub' => '789', 'iat' => time() - 160, 'exp' => time() - 100], $this->secret);
         $payload = Auth::getPayload($token);
 
         $this->assertNotNull($payload);
@@ -430,7 +448,7 @@ class AuthV3Test extends TestCase
 
     public function testMiddlewareExpiredToken(): void
     {
-        $token = Auth::getToken(['sub' => 'user-1', 'exp' => time() - 10], 0);
+        $token = self::signClaims(['sub' => 'user-1', 'iat' => time() - 70, 'exp' => time() - 10], $this->secret);
 
         $middleware = Auth::middleware();
         $request = $this->requestWithAuthHeader("Bearer $token");
@@ -611,7 +629,7 @@ class AuthV3Test extends TestCase
         putenv('TINA4_SECRET=' . $privateKey); $_ENV['TINA4_SECRET'] = $privateKey;
         $_ENV['TINA4_JWT_ALGORITHM'] = 'RS256';
 
-        $token = Auth::getToken(['sub' => 'test', 'exp' => time() - 10], 0);
+        $token = self::signClaims(['sub' => 'test', 'iat' => time() - 70, 'exp' => time() - 10], $privateKey, 'RS256');
 
         putenv('TINA4_SECRET=' . $publicKey); $_ENV['TINA4_SECRET'] = $publicKey;
         $result = Auth::validToken($token); // Expired

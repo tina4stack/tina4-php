@@ -465,16 +465,20 @@ Max upload size: `TINA4_MAX_UPLOAD_SIZE` env var (default 10MB).
 ### Auth
 
 ```php
-// expires_in is in MINUTES (default 60). Reads TINA4_SECRET from env if not passed.
-// $algorithm=null resolves TINA4_JWT_ALGORITHM, then HS256.
-Auth::getToken($payload, $secret=null, $expiresIn=60, $algorithm=null): string
-Auth::validToken($token, $secret=null, $algorithm=null): ?array
+// $expiresIn is in MINUTES; null = TINA4_TOKEN_EXPIRES_IN, then TINA4_TOKEN_LIMIT, then 60
+// (one rule for every helper and for Frond form tokens; a bad setting falls back to 60).
+// Every token carries exp: a lifetime of 0 means that default; a negative one falls back to it (one warning).
+// Reads TINA4_SECRET from env if not passed. $algorithm=null resolves TINA4_JWT_ALGORITHM, then HS256.
+// A payload json_encode cannot encode throws \JsonException.
+Auth::getToken($payload, $secret=null, $expiresIn=null, $algorithm=null): string
+Auth::validToken($token, $secret=null, $algorithm=null): ?array  // JSON-object payloads only; also accepts a form token
+Auth::isIdentityPayload($payload): bool  // gate a login on this, not on validToken() alone
 Auth::getPayload($token): ?array
-Auth::refreshToken($token, $expiresIn=60): ?string
+Auth::refreshToken($token, $expiresIn=null): ?string
 Auth::hashPassword($password, $salt=null, $iterations=260000): string  // PBKDF2-SHA256, $ delimiter
 Auth::checkPassword($password, $hash): bool
 Auth::validateApiKey($provided, $expected=null): bool  // reads TINA4_API_KEY from env
-Auth::authenticateRequest($headers, $secret=null, $algorithm=null): ?array  // Bearer JWT, falls back to API key
+Auth::authenticateRequest($headers, $secret=null, $algorithm=null): ?array  // Bearer JWT (scheme in any case), falls back to API key; refuses form tokens
 Auth::ensureDevSecret($cwd=null): ?string  // dev-secret bootstrap (run once at boot)
 Auth::JWT_LEEWAY_SECONDS  // 60 — clock skew tolerated on the nbf claim
 ```
@@ -554,6 +558,8 @@ Backends: file, redis, valkey, mongodb, memcached, database.
 **An unrecognised backend name RAISES at startup**, naming the bad value and the valid ones. It used to fall through to the file backend silently, so a typo in `TINA4_SESSION_BACKEND` produced a running app writing sessions to local disk while the operator believed they were in Redis. The name is normalised (trimmed + lowercased), so ` Redis ` resolves; unset or blank still means file. Aliases: `filesystem`, `mongo`, `memcache`, `db`.
 
 **Backend-failure policy (all 4 frameworks): log-loud + degrade.** A backend (Redis/Valkey/Mongo/DB) that becomes unreachable mid-request is logged via `\Tina4\Log::error` and degraded rather than crashing the app or losing data silently: a read failure yields an empty session (the request still serves), and `save()` returns `false` (best-effort, dirty flag retained for a later retry). A genuinely empty session (no data yet) is NOT an error and is never logged. Set `TINA4_SESSION_STRICT=true` to re-throw instead. Call `regenerate()` right after a successful login or privilege change to defeat session fixation. The `DatabaseSessionHandler` binds every query (parameterised) — the `session_id` cookie value can never be SQL-injected.
+
+**Session cookie (all 4 frameworks).** Every response for a stored session sends the cookie again, so its lifetime slides with the stored deadline (`TINA4_SESSION_TTL` seconds of inactivity; `0` = never expires, sent with no Max-Age so the browser keeps it until it closes; a value that is not a whole number of 0 or more uses 3600 and logs a warning). `destroy()` sends an expired cookie. When the store fails to answer the read, the cookie's id is kept (ADR-0021: an outage never rotates ids) but the session is marked unconfirmed: nothing is written under that id and no cookie of any kind is sent for that request, so the browser keeps its cookie and resumes once the store answers. `Secure` follows the real connection, or `X-Forwarded-Proto` only from a proxy listed in `TINA4_TRUSTED_PROXIES`; behind a TLS proxy that is not listed, set `TINA4_SESSION_SECURE=true`. Two saves of one session at the same instant in one process both keep their changes; across processes the record is always whole, but the later save can drop the earlier one's change (last writer wins).
 
 ### Database extras
 
@@ -688,7 +694,7 @@ $frond->unsandbox(): self
 
 ```php
 $auth = new \Tina4\Auth();
-Auth::getToken(array $payload, string|int|null $secret = null, int $expiresIn = 60, ?string $algorithm = null): string
+Auth::getToken(array $payload, string|int|null $secret = null, ?int $expiresIn = null, ?string $algorithm = null): string
 Auth::validToken(string $token, ?string $secret = null, ?string $algorithm = null): ?array
 Auth::getPayload(string $token): ?array
 ```
@@ -698,7 +704,9 @@ Auth::getPayload(string $token): ?array
 `RS256` (opt-in, needs ext-openssl — `\RuntimeException` at the point of use when
 it is absent). An unsupported value throws `\InvalidArgumentException`.
 `validToken()` pins the header's `alg` to the configured algorithm and honours
-the `nbf` claim (see the Auth section above).
+the `nbf` claim (see the Auth section above). With `RS256` one configured key is
+enough: when `TINA4_SECRET` holds the private-key PEM, verification uses its
+public half.
 
 ### Api — External HTTP client
 

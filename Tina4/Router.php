@@ -139,6 +139,9 @@ class Router
     /** @var bool True while devAdminRoutes() runs: routes added then are the dev dashboard's own */
     private static bool $registeringDevAdmin = false;
 
+    /** @var bool True while galleryRoutes() runs: routes added then are the shipped gallery demos */
+    private static bool $registeringGallery = false;
+
     /**
      * Memoised continuations for string middleware specs ("ResponseCache:300")
      * so one ResponseCache instance (and its backend) is reused across requests
@@ -327,6 +330,28 @@ class Router
     }
 
     /**
+     * Register the shipped gallery demo routes.
+     *
+     * In debug mode a route added inside the callback skips the auth gate, so
+     * a deployed demo can be tried without a token. Only these routes do: a
+     * route of the application's own under /gallery/ or /api/gallery/ keeps the
+     * normal auth rules, debug or not. Outside debug mode the demos take the
+     * normal rules too.
+     *
+     * @param callable $callback Closure that registers the demo routes
+     */
+    public static function galleryRoutes(callable $callback): void
+    {
+        $previous = self::$registeringGallery;
+        self::$registeringGallery = true;
+        try {
+            $callback();
+        } finally {
+            self::$registeringGallery = $previous;
+        }
+    }
+
+    /**
      * Add middleware to the last registered route.
      *
      * @param array<callable> $middleware
@@ -426,7 +451,9 @@ class Router
      * Opt out of secure-by-default auth on a write route (POST/PUT/PATCH/DELETE).
      *
      * Write routes require a valid Bearer JWT by default. Call noAuth() to
-     * mark the route as publicly accessible without a token.
+     * mark the route as publicly accessible without a token. A ->role() or
+     * ->can() guard on the same route still applies and still needs a token,
+     * in either order.
      *
      * @return $this
      */
@@ -892,7 +919,7 @@ class Router
         // No session means nothing to persist and no cookie to emit. The
         // request still serves - that is the degrade half of the policy.
         if ($session !== null) {
-            self::saveSessionAndSetCookie($session, $sessionCookie, $sessionCookieName, $result);
+            self::saveSessionAndSetCookie($session, $sessionCookie, $sessionCookieName, $result, $request);
         }
 
         // Compression + ETag + conditional-GET (feature 40, CE-DEC-01/02) — the
@@ -1352,13 +1379,17 @@ class Router
         self::$routerNativeSessionKept = false;
         if (session_status() === PHP_SESSION_NONE && !headers_sent()) {
             self::configureNativeSessionStorage();
-            self::hardenNativeSessionCookie();
+            self::hardenNativeSessionCookie($request);
             if (self::isCliWorker() && $request !== null) {
                 self::startCliWorkerNativeSession($request);
             } elseif (!isset($_COOKIE[session_name()])) {
                 self::startDeferredNativeSession();
             } else {
-                @session_start();
+                // use_strict_mode whatever the host's ini says (PHP's own
+                // default is 0): a PHPSESSID the store never issued is replaced
+                // with a fresh id, never adopted, the same as the CLI-worker
+                // branch below.
+                @session_start(['use_strict_mode' => 1]);
             }
             self::$routerNativeSessionActive = session_status() === PHP_SESSION_ACTIVE;
         }
@@ -1390,7 +1421,7 @@ class Router
      * Harden the native session cookie BEFORE session_start() sends it, and
      * before the router sends it on its own: PHP's ini defaults are bare.
      */
-    private static function hardenNativeSessionCookie(): void
+    private static function hardenNativeSessionCookie(?Request $request = null): void
     {
         // Harden the cookie BEFORE session_start() emits it. PHP's ini
         // defaults (session.cookie_httponly=0, cookie_samesite="",
@@ -1402,11 +1433,9 @@ class Router
         $sameSite = getenv('TINA4_SESSION_SAMESITE') ?: 'Lax';
         // Secure when: explicitly asked for, forced by SameSite=None (browsers
         // reject None without Secure), or the client is really on https.
-        // Request::isSecureScheme() honours x-forwarded-proto, so a TLS-
-        // terminating proxy no longer reads as plain HTTP (#175).
         $nativeSecure = DotEnv::isTruthy(DotEnv::getEnv('TINA4_SESSION_SECURE', 'false'))
             || strcasecmp($sameSite, 'None') === 0
-            || Request::isSecureScheme();
+            || self::clientIsOnHttps($request);
         $cookieParams = session_get_cookie_params();
         session_set_cookie_params([
             'lifetime' => $cookieParams['lifetime'],
@@ -1464,7 +1493,7 @@ class Router
      */
     private static function startDeferredNativeSession(): void
     {
-        @session_start(['use_cookies' => 0]);
+        @session_start(['use_cookies' => 0, 'use_strict_mode' => 1]);
         self::$routerNativeSessionDeferredCookie = true;
         self::$routerNativeSessionSettled = false;
         // A handler that exits, or sends output, never returns to the router,
@@ -1666,20 +1695,29 @@ class Router
     /**
      * Persist Tina4's own session and set its cookie after the handler ran.
      *
-     * The cookie is only re-emitted when the session id actually CHANGED,
-     * compared against the value that arrived on the request - otherwise every
-     * response would carry a redundant Set-Cookie.
+     * Every response for a session the store holds carries its cookie, the
+     * same id included: the save just moved the stored deadline forward, and
+     * the cookie's Expires has to move with it. Sent only when the id changed,
+     * the browser dropped the cookie TINA4_SESSION_TTL seconds after the first
+     * visit while the server still held the session, logging out a user who
+     * was active the whole time.
      *
-     * @param Session     $session            The session to save
-     * @param string|null $sessionCookie      The id that arrived on the request, if any
-     * @param string      $sessionCookieName  The configured cookie name (Session::cookieName())
-     * @param Response    $result             The response a Set-Cookie header is added to
+     * A request that called destroy() on the session its cookie named gets an
+     * expired cookie, so the browser stops presenting the dead id. A session
+     * save() found ended by another request is forgotten with no cookie.
+     *
+     * @param Session      $session            The session to save
+     * @param string|null  $sessionCookie      The id that arrived on the request, if any
+     * @param string       $sessionCookieName  The configured cookie name (Session::cookieName())
+     * @param Response     $result             The response a Set-Cookie header is added to
+     * @param Request|null $request            The request, for the Secure flag
      */
     private static function saveSessionAndSetCookie(
         Session $session,
         ?string $sessionCookie,
         string $sessionCookieName,
-        Response $result
+        Response $result,
+        ?Request $request = null
     ): void {
         // Save session and set cookie after handler runs
         $session->save();
@@ -1692,13 +1730,30 @@ class Router
                 // GC failure is non-critical — silently ignore
             }
         }
-        // A fresh session (minted for this request and never written) was not
-        // stored, so a cookie for it would name nothing: the next request could
-        // not resume it and would be handed another one.
+        // Only a session the store holds gets a cookie. One minted for this
+        // request and never written, or one whose write failed (an outage),
+        // would name nothing, and would replace the cookie the browser holds.
         $sid = $session->getSessionId();
-        if ($sid && $sid !== $sessionCookie && !$session->isFresh()) {
-            self::emitSessionCookie($sid, $sessionCookieName, $result);
+        if ($sid !== '' && $session->isStored()) {
+            self::emitSessionCookie($sid, $sessionCookieName, $result, $request);
+        } elseif ($sid === '' && $sessionCookie !== null && $sessionCookie !== '' && $session->owesLogoutCookie()) {
+            // Only after destroy(): not for a session save() found ended by
+            // another request (ADR-0087), nor one kept through a failed store
+            // read (ADR-0021 s6).
+            self::emitSessionCookie('', $sessionCookieName, $result, $request);
         }
+    }
+
+    /**
+     * Whether the client reached this request over https: the connection's own
+     * scheme, or X-Forwarded-Proto from a proxy listed in TINA4_TRUSTED_PROXIES
+     * (Request::isSecure()). A header from any other sender is ignored, so a
+     * client cannot turn the cookie's Secure flag on or off. Behind a TLS proxy
+     * that is not listed, TINA4_SESSION_SECURE=true forces Secure on.
+     */
+    private static function clientIsOnHttps(?Request $request): bool
+    {
+        return $request !== null ? $request->isSecure() : Request::isSecureScheme('');
     }
 
     /**
@@ -1740,22 +1795,26 @@ class Router
      *
      * TINA4_SESSION_TTL, _SAMESITE and _SECURE are all honoured here. Secure is
      * forced on when SameSite=None, because browsers reject `SameSite=None`
-     * without it and the cookie would be silently dropped.
+     * without it and the cookie would be silently dropped. A TTL of 0 sends no
+     * Expires: the browser keeps the cookie until it closes. An empty $sid
+     * sends an already-expired cookie, which tells the browser to drop it.
      *
-     * @param string   $sid                The session id to write
-     * @param string   $sessionCookieName  The configured cookie name
-     * @param Response $result             Response a Set-Cookie is added to on the header path
+     * @param string       $sid                The session id to write, or '' to clear the cookie
+     * @param string       $sessionCookieName  The configured cookie name
+     * @param Response     $result             Response a Set-Cookie is added to on the header path
+     * @param Request|null $request            The request, for the Secure flag
      */
-    private static function emitSessionCookie(string $sid, string $sessionCookieName, Response $result): void
+    private static function emitSessionCookie(string $sid, string $sessionCookieName, Response $result, ?Request $request = null): void
     {
-            $ttl = (int)(getenv('TINA4_SESSION_TTL') ?: 3600);
+            $ttl = Session::configuredTtl();
             $sameSite = getenv('TINA4_SESSION_SAMESITE') ?: 'Lax';
             // Same rule as the native PHPSESSID cookie above: explicit opt-in,
-            // forced by SameSite=None, or the client is really on https (which
-            // Request::isSecureScheme() detects through a TLS proxy, #175).
+            // forced by SameSite=None, or the client is really on https.
             $secure = DotEnv::isTruthy(DotEnv::getEnv('TINA4_SESSION_SECURE', 'false'))
                 || strcasecmp($sameSite, 'None') === 0
-                || Request::isSecureScheme();
+                || self::clientIsOnHttps($request);
+            // 0 = until the browser closes; a negative time = already expired.
+            $expiresAt = $sid === '' ? 1 : ($ttl > 0 ? time() + $ttl : 0);
 
             if (headers_sent() || $result->isTesting() || $result->isRawSocket() || self::isCliWorker()) {
                 // Built-in server mode: headers are managed via the Response object,
@@ -1797,22 +1856,36 @@ class Router
                 // worker and send the Response it RETURNS. headers_sent() never
                 // flips there, so native setcookie() went into the void and no
                 // first visit ever got its session cookie.
-                $expires = gmdate('D, d M Y H:i:s T', time() + $ttl);
-                $cookie = "{$sessionCookieName}={$sid}; Expires={$expires}; Path=/; HttpOnly; SameSite={$sameSite}";
-                if ($secure) {
-                    $cookie .= '; Secure';
-                }
-                $result->header('Set-Cookie', $cookie);
+                $result->header('Set-Cookie', self::sessionCookieLine($sessionCookieName, $sid, $expiresAt, $sameSite, $secure));
             } else {
                 // Apache/nginx/FPM mode: use PHP's native setcookie()
                 setcookie($sessionCookieName, $sid, [
-                    'expires' => time() + $ttl,
+                    'expires' => $expiresAt,
                     'path' => '/',
                     'httponly' => true,
                     'samesite' => $sameSite,
                     'secure' => $secure,
                 ]);
             }
+    }
+
+    /**
+     * The Set-Cookie value for the session cookie, for the routes that put it on
+     * the Response. $expiresAt 0 sends no Expires (the browser keeps the cookie
+     * until it closes); an empty $sid is sent with Max-Age=0, which tells the
+     * browser to drop the cookie.
+     */
+    private static function sessionCookieLine(string $name, string $sid, int $expiresAt, string $sameSite, bool $secure): string
+    {
+        $cookie = "{$name}={$sid}; ";
+        if ($expiresAt !== 0) {
+            $cookie .= 'Expires=' . gmdate('D, d M Y H:i:s T', $expiresAt) . '; ';
+        }
+        if ($sid === '') {
+            $cookie .= 'Max-Age=0; ';
+        }
+        $cookie .= "Path=/; HttpOnly; SameSite={$sameSite}";
+        return $secure ? $cookie . '; Secure' : $cookie;
     }
 
     /**
@@ -2151,6 +2224,28 @@ class Router
     }
 
     /**
+     * Decide the request from the Authorization: Bearer slot alone, when it
+     * can: a token that fails verification is a 401 (rendered), and the
+     * configured TINA4_API_KEY authenticates with no user, so only the RBAC
+     * guards are left (their 403, or null to let the request through). Returns
+     * false when the Bearer slot is empty or holds a token that verifies, and
+     * the rest of the gate decides.
+     */
+    private static function bearerDecision(Request $request, Response $response, array $route): Response|null|false
+    {
+        $bearer = $request->bearerToken();
+        if ($bearer === null) {
+            return false;
+        }
+        if (Auth::validateApiKey($bearer)) {
+            return self::rbacForbidden($route, $request, $response);
+        }
+        return Auth::validToken($bearer) === null
+            ? self::renderError($response, 401, 'Unauthorized', $request)
+            : false;
+    }
+
+    /**
      * The request's candidate auth tokens, in priority order.
      *
      * Three transports, and the ORDER is the contract: an explicit
@@ -2260,6 +2355,47 @@ class Router
     }
 
     /**
+     * Whether the gate asks for a token on this route for this HTTP method.
+     *
+     * Public so everything that reports a route's auth (the Swagger document,
+     * route lists) reads the same rule the gate enforces. $route is a
+     * registered route or a Router::getRoutes() entry.
+     *
+     * - A route is the dashboard's when DevAdmin registered it, not when its
+     *   path starts with "/__dev": that prefix test also opened any write route
+     *   of the application's own named /__developer, /__devices or /__dev/anything.
+     *   The dashboard's routes never need a token.
+     * - ADR-0078: the gallery demo routes skip auth ONLY in debug mode. A demo
+     *   is a route registered through galleryRoutes(), not any route whose path
+     *   starts with /gallery/ or /api/gallery/: the application's own routes
+     *   under those paths take the normal auth rules, debug or not.
+     * - A role or permission guard always needs a token, whatever order
+     *   ->noAuth() and ->role()/->can() were chained in: without one the guard
+     *   could never be satisfied.
+     * - Write routes need one unless ->noAuth(); reads only when ->secure().
+     *
+     * @param array  $route  The route (registered entry or getRoutes() entry)
+     * @param string $method The HTTP method (any case); it decides read vs write
+     * @return bool True when a request must carry a token
+     */
+    public static function routeNeedsToken(array $route, string $method): bool
+    {
+        if (!empty($route['devAdmin'])) {
+            return false;
+        }
+        if (!empty($route['gallery']) && DotEnv::isTruthy(DotEnv::getEnv('TINA4_DEBUG', 'false'))) {
+            return false;
+        }
+        if (!empty($route['roles']) || !empty($route['perms'])) {
+            return true;
+        }
+        if (in_array(strtoupper($method), ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
+            return empty($route['noAuth']);
+        }
+        return !empty($route['secure']);
+    }
+
+    /**
      * Enforce the secure-by-default auth gate for a matched route.
      *
      * The dev dashboard's own routes (registered through devAdminRoutes())
@@ -2292,31 +2428,20 @@ class Router
         // attached. Middleware is now purely additive — developers
         // explicitly open routes with ->noAuth() and lock GETs with
         // ->secure().
-        // A route is the dashboard's when DevAdmin registered it, not when its
-        // path starts with "/__dev": that prefix test also opened any write
-        // route of the application's own named /__developer, /__devices or
-        // /__dev/anything.
-        // ADR-0082: the gallery demo routes skip auth ONLY in debug mode. In
-        // production a route under /gallery/ or /api/gallery/ is an ordinary
-        // route and takes the normal auth rules.
-        $isDebugMode = DotEnv::isTruthy(DotEnv::getEnv('TINA4_DEBUG', 'false'));
-        $isDevAdmin = !empty($route['devAdmin'])
-            || ($isDebugMode && (str_starts_with($request->path, '/api/gallery/') || str_starts_with($request->path, '/gallery/')));
-        $isWriteMethod = in_array($request->method, ['POST', 'PUT', 'PATCH', 'DELETE'], true);
-        $requiresAuth = false;
-
-        if ($isDevAdmin) {
-            // Dev admin routes never require auth
-            $requiresAuth = false;
-        } elseif ($isWriteMethod) {
-            // Write routes require auth unless ->noAuth()
-            $requiresAuth = empty($route['noAuth']);
-        } else {
-            // Read routes require auth only when explicitly marked secure
-            $requiresAuth = !empty($route['secure']);
-        }
+        $requiresAuth = self::routeNeedsToken($route, (string)$request->method);
 
         if ($requiresAuth) {
+            // The Bearer slot is judged first. A Bearer token that fails
+            // verification is always a 401, even next to a live SSO session or a
+            // valid session token: a credential that is presented and fails is
+            // never skipped in favour of another. TINA4_API_KEY is accepted in
+            // the Bearer slot only, as .env.example documents; it attaches no
+            // user, so a route with a role or permission guard still refuses it.
+            $decided = self::bearerDecision($request, $response, $route);
+            if ($decided !== false) {
+                return $decided;
+            }
+
             // A provider-verified OIDC identity counts only while it is live
             // (ADR-0079 s5).
             $ssoIdentity = Sso::liveSessionIdentity($request->session?->get('_tina4_sso'));
@@ -2334,23 +2459,28 @@ class Router
             // it is skipped and the next slot is tried (ADR-0079 s1). So a
             // logged-in user posting a rendered form (form token in the body,
             // auth token in the session) is still authenticated by the session.
+            // The body slot carries form tokens, so a body token that FAILS
+            // verification (an expired or invalid form token) is skipped too, as
+            // if no body token had been sent (ADR-0079 s1.3).
             //
             // Auth::validToken resolves TINA4_SECRET itself ($_ENV first, then
             // getenv); pre-resolving here with getenv() alone would disagree
             // with Auth::getToken and reject valid tokens.
+
             $payload = null;
             $tokenSource = null;
             $token = null;
             foreach (self::extractAuthTokens($request) as [$candidate, $source]) {
                 $candidatePayload = Auth::validToken($candidate);
-                if ($candidatePayload !== null && !Auth::isIdentityPayload($candidatePayload)) {
-                    continue;
-                }
-                if ($candidatePayload === null) {
+                if ($candidatePayload === null && $source !== 'body') {
                     // ERR-DEC-02 (#342): a browser gets errors/401.twig, an API
                     // client the JSON envelope — the same negotiation every other
                     // framework error uses. Was an unconditional JSON body.
                     return self::renderError($response, 401, 'Unauthorized', $request);
+                }
+                if (!Auth::isIdentityPayload($candidatePayload)) {
+                    // A form token, or a body token that failed (ADR-0079 s1.3).
+                    continue;
                 }
                 [$payload, $tokenSource, $token] = [$candidatePayload, $source, $candidate];
                 break;
@@ -2363,13 +2493,13 @@ class Router
             // Attach decoded JWT payload to the request for downstream use
             $request->user = $payload;
 
-            // When a body token validates, return a FreshToken header so
-            // frond.js can use the Authorization header on subsequent requests
+            // When a body token validates, hand the same token back as
+            // FreshToken so frond.js can send it in the Authorization header from
+            // now on. It is NOT re-signed with a new lifetime: renewal here would
+            // let one token be kept alive for ever, so it keeps the expiry it
+            // arrived with.
             if ($tokenSource === 'body') {
-                $freshToken = Auth::refreshToken($token);
-                if ($freshToken !== null) {
-                    $response->header('FreshToken', $freshToken);
-                }
+                $response->header('FreshToken', $token);
             }
         }
 
@@ -2801,7 +2931,16 @@ class Router
                     // Swagger generator's empty($route['noAuth']) was always true and
                     // a ->noAuth() write route was still documented as requiring auth.
                     'noAuth' => $route['noAuth'] ?? false,
-                    'auth_required' => $route['secure'] && !($route['noAuth'] ?? false),
+                    // The gate's own rule (routeNeedsToken): a plain write route is
+                    // protected though it is not marked secure, and a guarded route
+                    // needs a token even when it is also marked noAuth.
+                    'auth_required' => self::routeNeedsToken($route, $method),
+                    // What routeNeedsToken() reads besides noAuth / secure, so a
+                    // consumer (Swagger) can apply the gate's own rule.
+                    'roles' => $route['roles'] ?? [],
+                    'perms' => $route['perms'] ?? [],
+                    'devAdmin' => $route['devAdmin'] ?? false,
+                    'gallery' => $route['gallery'] ?? false,
                     'handler' => $handler,
                     'module' => $module,
                     'callback' => $route['callback'],
@@ -3129,6 +3268,7 @@ class Router
             'secure' => $secure,
             'noAuth' => $noAuth,
             'devAdmin' => self::$registeringDevAdmin,
+            'gallery' => self::$registeringGallery,
             'catchAll' => $parsed['catchAll'],
             'catchAllName' => $parsed['catchAllName'],
             'swagger' => $swagger,

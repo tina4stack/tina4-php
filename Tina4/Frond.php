@@ -3951,10 +3951,10 @@ class Frond
 
             // Sign via Auth's own fail-closed secret resolution: a null secret
             // makes Auth resolve TINA4_SECRET (blank when unset — NO built-in
-            // default, and never a mutation of the process env). expiresIn is in
-            // MINUTES, so pass the TTL straight through as the third argument.
-            $ttlMinutes = (int)(DotEnv::getEnv('TINA4_TOKEN_LIMIT', '60') ?? '60');
-            return Auth::getToken($payload, null, $ttlMinutes);
+            // default, and never a mutation of the process env). The lifetime is
+            // the one rule every token uses: TINA4_TOKEN_EXPIRES_IN, then
+            // TINA4_TOKEN_LIMIT, then 60 minutes (a bad value falls back to 60).
+            return Auth::getToken($payload, null, Auth::tokenLifetimeMinutes());
         };
 
         // formToken / form_token — returns full <input> element

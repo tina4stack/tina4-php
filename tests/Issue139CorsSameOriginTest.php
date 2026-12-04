@@ -66,7 +66,7 @@ PHP);
     }
 
     /** Start the app with TINA4_CORS_ORIGINS set (or unset when null). */
-    private function serve(?string $corsOrigins): string
+    private function serve(?string $corsOrigins, array $extraEnv = []): string
     {
         $env = [
             ...\ChildEnv::platform(), 'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
@@ -82,6 +82,7 @@ PHP);
         if ($corsOrigins !== null) {
             $env['TINA4_CORS_ORIGINS'] = $corsOrigins;
         }
+        $env = array_merge($env, $extraEnv);
         $this->server = TestServer::startScript($this->projectDir . '/index.php', [], $env, $this->projectDir);
         return $this->server->base();
     }
@@ -148,7 +149,9 @@ PHP);
     /** http:80 and https:443 are the default ports: an Origin that omits or spells them out is the same origin. */
     public function testDefaultPortsAreTheSameOrigin(): void
     {
-        $base = $this->serve(null);
+        // The test client stands in for the TLS proxy, so it is listed:
+        // X-Forwarded-Proto counts only from TINA4_TRUSTED_PROXIES.
+        $base = $this->serve(null, ['TINA4_TRUSTED_PROXIES' => '127.0.0.1']);
 
         self::post($base, ['Host' => 'app.example', 'Origin' => 'http://app.example:80']);
         self::post($base, ['Host' => 'app.example:443', 'X-Forwarded-Proto' => 'https', 'Origin' => 'https://app.example']);

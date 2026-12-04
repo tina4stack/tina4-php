@@ -18,6 +18,7 @@
 namespace Tina4\Middleware;
 
 use Tina4\Auth;
+use Tina4\DotEnv;
 use Tina4\Middleware;
 use Tina4\Request;
 use Tina4\Response;
@@ -43,7 +44,10 @@ use Tina4\Session;
  *     blank (there is NO built-in default), and a blank HMAC key is publicly
  *     reproducible — so no token can be trusted and every write is rejected
  *     (403). This is the SEC-01 no-default-secret guarantee.
- *   - Skips requests with a valid Authorization: Bearer header (API clients).
+ *   - Skips requests whose Authorization: Bearer value is a valid identity
+ *     token or the TINA4_API_KEY (API clients).
+ *   - TINA4_CSRF is read through DotEnv::getEnv ($_ENV, then getenv), like
+ *     every other setting.
  *   - Checks request->body["formToken"] then request->headers["X-Form-Token"].
  *   - Rejects if token found in request->query["formToken"] (log warning, 403).
  *   - Validates token with Auth::validToken using the resolved SECRET, and
@@ -65,9 +69,11 @@ class CsrfMiddleware
      */
     public static function beforeCsrf(Request $request, Response $response): array
     {
-        // Check if CSRF is explicitly disabled via env
-        $csrfEnv = getenv('TINA4_CSRF');
-        if ($csrfEnv !== false && in_array(strtolower($csrfEnv), ['false', '0', 'no'], true)) {
+        // Check if CSRF is explicitly disabled via env. Read through
+        // DotEnv::getEnv like every other setting ($_ENV first, then getenv),
+        // so a value a loader left only in $_ENV is honoured too.
+        $csrfEnv = DotEnv::getEnv('TINA4_CSRF');
+        if ($csrfEnv !== null && in_array(strtolower(trim($csrfEnv)), ['false', '0', 'no'], true)) {
             return [$request, $response];
         }
 
@@ -117,11 +123,23 @@ class CsrfMiddleware
         $authHeader = $request->headers['Authorization']
             ?? $request->headers['authorization']
             ?? '';
-        if (str_starts_with($authHeader, 'Bearer ')) {
-            $bearerToken = trim(substr($authHeader, 7));
+        // The scheme is read with the shared helper, so "bearer" and "BEARER"
+        // count like "Bearer" (RFC 9110 s11.1). A value with whitespace around
+        // it still does not excuse the request from the form-token check: only
+        // "<scheme> <token>" with exactly one space and no padding skips it.
+        $bearerToken = Auth::bearerFromHeader($authHeader) ?? '';
+        if ($bearerToken !== '' && $authHeader !== substr($authHeader, 0, 6) . ' ' . $bearerToken) {
+            $bearerToken = '';
+        }
+        if ($bearerToken !== '') {
             // Only an IDENTITY token marks an API client; a form token in the
             // Bearer slot is not one and does not skip the check (ADR-0079 s1).
             if ($bearerToken !== '' && Auth::isIdentityPayload(Auth::validToken($bearerToken, $secret))) {
+                return [$request, $response];
+            }
+            // The TINA4_API_KEY authenticates a client, not a browser: no form
+            // token is asked of it either.
+            if ($bearerToken !== '' && Auth::validateApiKey($bearerToken)) {
                 return [$request, $response];
             }
         }
@@ -258,8 +276,8 @@ class CsrfMiddleware
      */
     public static function attachFromEnv(): bool
     {
-        $raw = getenv('TINA4_CSRF');
-        $value = $raw === false ? '' : strtolower(trim($raw));
+        $raw = DotEnv::getEnv('TINA4_CSRF');
+        $value = $raw === null ? '' : strtolower(trim($raw));
         if (in_array($value, ['true', '1', 'yes', 'on'], true)) {
             Middleware::use(self::class);
             return true;
