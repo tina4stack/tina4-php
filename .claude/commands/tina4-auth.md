@@ -97,7 +97,8 @@ use Tina4\Auth;
 
 // Uses SECRET from .env
 $token = Auth::getToken(["userId" => 1]);           // Create JWT
-$valid = Auth::validToken($token);                   // Returns true/false
+$valid = Auth::validToken($token);                   // Verified payload array, or null
+$isLogin = Auth::isIdentityPayload($valid);          // validToken() also accepts a form token: gate on this
 $payload = Auth::getPayload($token);                 // Returns array or null
 $newToken = Auth::refreshToken($token);              // Refresh before expiry
 

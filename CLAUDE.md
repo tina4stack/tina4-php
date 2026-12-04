@@ -465,16 +465,20 @@ Max upload size: `TINA4_MAX_UPLOAD_SIZE` env var (default 10MB).
 ### Auth
 
 ```php
-// expires_in is in MINUTES (default 60). Reads TINA4_SECRET from env if not passed.
-// $algorithm=null resolves TINA4_JWT_ALGORITHM, then HS256.
-Auth::getToken($payload, $secret=null, $expiresIn=60, $algorithm=null): string
-Auth::validToken($token, $secret=null, $algorithm=null): ?array
+// $expiresIn is in MINUTES; null = TINA4_TOKEN_EXPIRES_IN, then TINA4_TOKEN_LIMIT, then 60
+// (one rule for every helper and for Frond form tokens; a bad setting falls back to 60).
+// Every token carries exp: a lifetime of 0 means that default; a negative one falls back to it (one warning).
+// Reads TINA4_SECRET from env if not passed. $algorithm=null resolves TINA4_JWT_ALGORITHM, then HS256.
+// A payload json_encode cannot encode throws \JsonException.
+Auth::getToken($payload, $secret=null, $expiresIn=null, $algorithm=null): string
+Auth::validToken($token, $secret=null, $algorithm=null): ?array  // JSON-object payloads only; also accepts a form token
+Auth::isIdentityPayload($payload): bool  // gate a login on this, not on validToken() alone
 Auth::getPayload($token): ?array
-Auth::refreshToken($token, $expiresIn=60): ?string
+Auth::refreshToken($token, $expiresIn=null): ?string
 Auth::hashPassword($password, $salt=null, $iterations=260000): string  // PBKDF2-SHA256, $ delimiter
 Auth::checkPassword($password, $hash): bool
 Auth::validateApiKey($provided, $expected=null): bool  // reads TINA4_API_KEY from env
-Auth::authenticateRequest($headers, $secret=null, $algorithm=null): ?array  // Bearer JWT, falls back to API key
+Auth::authenticateRequest($headers, $secret=null, $algorithm=null): ?array  // Bearer JWT (scheme in any case), falls back to API key; refuses form tokens
 Auth::ensureDevSecret($cwd=null): ?string  // dev-secret bootstrap (run once at boot)
 Auth::JWT_LEEWAY_SECONDS  // 60 — clock skew tolerated on the nbf claim
 ```
@@ -690,7 +694,7 @@ $frond->unsandbox(): self
 
 ```php
 $auth = new \Tina4\Auth();
-Auth::getToken(array $payload, string|int|null $secret = null, int $expiresIn = 60, ?string $algorithm = null): string
+Auth::getToken(array $payload, string|int|null $secret = null, ?int $expiresIn = null, ?string $algorithm = null): string
 Auth::validToken(string $token, ?string $secret = null, ?string $algorithm = null): ?array
 Auth::getPayload(string $token): ?array
 ```
@@ -700,7 +704,9 @@ Auth::getPayload(string $token): ?array
 `RS256` (opt-in, needs ext-openssl — `\RuntimeException` at the point of use when
 it is absent). An unsupported value throws `\InvalidArgumentException`.
 `validToken()` pins the header's `alg` to the configured algorithm and honours
-the `nbf` claim (see the Auth section above).
+the `nbf` claim (see the Auth section above). With `RS256` one configured key is
+enough: when `TINA4_SECRET` holds the private-key PEM, verification uses its
+public half.
 
 ### Api — External HTTP client
 
