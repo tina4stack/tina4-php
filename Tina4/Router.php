@@ -2885,7 +2885,10 @@ class Router
                     // Swagger generator's empty($route['noAuth']) was always true and
                     // a ->noAuth() write route was still documented as requiring auth.
                     'noAuth' => $route['noAuth'] ?? false,
-                    'auth_required' => $route['secure'] && !($route['noAuth'] ?? false),
+                    // The gate's own rule (routeNeedsToken): a plain write route is
+                    // protected though it is not marked secure, and a guarded route
+                    // needs a token even when it is also marked noAuth.
+                    'auth_required' => self::routeNeedsToken($route, $method),
                     // What routeNeedsToken() reads besides noAuth / secure, so a
                     // consumer (Swagger) can apply the gate's own rule.
                     'roles' => $route['roles'] ?? [],
