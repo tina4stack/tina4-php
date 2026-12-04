@@ -616,36 +616,44 @@ class DatabaseCredentialLeakTest extends TestCase
     {
         $this->requireLivePostgres();
 
-        putenv('PGPASSWORD=' . self::pgPassword());
+        // Both halves run in a child whose environment carries PGPASSWORD from
+        // birth, as a real deployment's does. putenv() at runtime is not enough
+        // on Windows: libpq.dll reads its own C runtime's copy of the
+        // environment, which a later putenv() in php never reaches - so there
+        // the negative case would pass for the wrong reason.
+        $childEnv = array_replace(getenv() ?: [], ['PGPASSWORD' => self::pgPassword()]);
+        $autoload = 'require ' . var_export(dirname(__DIR__) . '/vendor/autoload.php', true) . ";\n";
 
         // NEGATIVE: "user:@host" states an empty password. It must be refused.
-        try {
-            $adapter = new PostgresAdapter($this->pgUrl(''));
-            $adapter->close();
-            $this->fail('an explicitly empty password must not fall back to PGPASSWORD');
-        } catch (\RuntimeException $e) {
-            // The driver's own words: it did NOT reach for PGPASSWORD.
-            $this->assertStringContainsString('PostgresAdapter', $e->getMessage());
-            $this->assertMatchesRegularExpression(
-                '/no password supplied|password authentication failed/i',
-                $e->getMessage()
-            );
-        }
+        $refused = \PhpChild::run([PHP_BINARY], $autoload
+            . "try {\n"
+            . '    $a = new \Tina4\Database\PostgresAdapter(' . var_export($this->pgUrl(''), true) . ");\n"
+            . "    \$a->close();\n    echo \"CONNECTED\\n\";\n"
+            . "} catch (\\RuntimeException \$e) {\n    echo 'REFUSED ' . \$e->getMessage() . \"\\n\";\n}\n", $childEnv);
+        $this->assertStringNotContainsString('CONNECTED', $refused['stdout'], 'an explicitly empty password must not fall back to PGPASSWORD');
+        // The driver's own words: it did NOT reach for PGPASSWORD.
+        $this->assertStringContainsString('REFUSED PostgresAdapter', $refused['stdout'], $refused['stderr']);
+        $this->assertMatchesRegularExpression('/no password supplied|password authentication failed/i', $refused['stdout']);
 
         // POSITIVE: no password component at all — absent, so the environment
         // is allowed to supply one and the connection succeeds.
-        $absent = new PostgresAdapter(sprintf(
+        $url = sprintf(
             'postgres://%s@%s:%d/%s',
             rawurlencode(self::pgUser()),
             self::pgHost(),
             self::pgPort(),
             self::pgDatabase()
-        ));
-        $this->assertSame(
-            self::pgDatabase(),
-            $absent->fetchOne('select current_database() as db')['db']
         );
-        $absent->close();
+        $source = 'require ' . var_export(dirname(__DIR__) . '/vendor/autoload.php', true) . ";\n"
+            . '$absent = new \Tina4\Database\PostgresAdapter(' . var_export($url, true) . ");\n"
+            . "echo 'DB=' . \$absent->fetchOne('select current_database() as db')['db'] . \"\\n\";\n"
+            . "\$absent->close();\n";
+        $child = \PhpChild::run([PHP_BINARY], $source, $childEnv);
+        $this->assertStringContainsString(
+            'DB=' . self::pgDatabase(),
+            $child['stdout'],
+            "the absent-password connection must use PGPASSWORD; stderr: {$child['stderr']}"
+        );
     }
 
     /**
