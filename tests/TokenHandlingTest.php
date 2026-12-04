@@ -14,8 +14,12 @@
  *
  *   - TINA4_API_KEY sent as Bearer opens a secured route with no user attached;
  *     a role guard still refuses it.
- *   - Every token the framework mints carries exp; a lifetime of 0 or less
- *     expires at once.
+ *   - A Bearer token that is presented and fails verification is a 401, even
+ *     next to a valid session or a live SSO session. The body slot is the one
+ *     carve-out (ADR-0079 s1.3): a body token that fails (an expired or invalid
+ *     form token) is skipped, as if no body token had been sent.
+ *   - Every token the framework mints carries exp; a lifetime of 0 means the
+ *     configured default, and a negative one falls back to it.
  *   - One lifetime rule for every helper: the argument (minutes), else
  *     TINA4_TOKEN_EXPIRES_IN, else TINA4_TOKEN_LIMIT, else 60. A setting that is
  *     not a positive whole number falls back to 60.
@@ -63,6 +67,24 @@ class TokenHandlingTest extends TestCase
             $request->session->set('token', Auth::getToken(['sub' => 'u1']));
             return $response->json(['ok' => true]);
         });
+        Router::get('/tok/sso-login', function ($request, $response) {
+            // A live provider-verified identity, as the SSO callback stores it.
+            $request->session->set('_tina4_sso', ['identity' => ['issuer' => 'https://id.test', 'subject' => 's1'], 'expires_at' => 0]);
+            return $response->json(['ok' => true]);
+        });
+    }
+
+    private static function sessionCookie(TestClient $client, string $path = '/tok/login'): string
+    {
+        return explode(';', $client->get($path)->getList('set-cookie')[0])[0];
+    }
+
+    private static function expiredFormToken(): string
+    {
+        $b64 = static fn(string $s): string => rtrim(strtr(base64_encode($s), '+/', '-_'), '=');
+        $input = $b64('{"alg":"HS256","typ":"JWT"}') . '.'
+            . $b64(json_encode(['type' => 'form', 'nonce' => 'n', 'iat' => time() - 3600, 'exp' => time() - 3540]));
+        return $input . '.' . $b64(hash_hmac('sha256', $input, self::SECRET, true));
     }
 
     protected function tearDown(): void
@@ -131,6 +153,45 @@ class TokenHandlingTest extends TestCase
         $this->assertSame(401, (new TestClient())->post('/tok/write', json: ['formToken' => self::API_KEY])->status);
     }
 
+    // ── A failed Bearer is a 401; a failed body token is skipped ───
+
+    public function testInvalidBearerIs401EvenWithAValidSession(): void
+    {
+        $client = new TestClient();
+        $cookie = self::sessionCookie($client);
+        $this->assertSame(200, $client->post('/tok/write', json: [], headers: ['Cookie' => $cookie])->status);
+        $this->assertSame(401, $client->post('/tok/write', json: [], headers: self::bearer('not-a-token') + ['Cookie' => $cookie])->status);
+    }
+
+    public function testInvalidBearerIs401EvenWithALiveSsoSession(): void
+    {
+        $client = new TestClient();
+        $cookie = self::sessionCookie($client, '/tok/sso-login');
+        $this->assertSame(200, $client->post('/tok/write', json: [], headers: ['Cookie' => $cookie])->status);
+        $this->assertSame(401, $client->post('/tok/write', json: [], headers: self::bearer('not-a-token') + ['Cookie' => $cookie])->status);
+    }
+
+    public function testExpiredFormTokenInTheBodyFallsThroughToTheSession(): void
+    {
+        $client = new TestClient();
+        $cookie = self::sessionCookie($client);
+        $token = self::expiredFormToken();
+        $this->assertNull(Auth::validToken($token));
+        $this->assertSame(200, $client->post('/tok/write', json: ['formToken' => $token], headers: ['Cookie' => $cookie])->status);
+    }
+
+    public function testInvalidBodyTokenFallsThroughToTheSession(): void
+    {
+        $client = new TestClient();
+        $cookie = self::sessionCookie($client);
+        $this->assertSame(200, $client->post('/tok/write', json: ['formToken' => 'not-a-token'], headers: ['Cookie' => $cookie])->status);
+    }
+
+    public function testInvalidBodyTokenAloneIsStill401(): void
+    {
+        $this->assertSame(401, (new TestClient())->post('/tok/write', json: ['formToken' => 'not-a-token'])->status);
+    }
+
     // ── Every minted token expires ─────────────────────────────────
 
     public static function nonPositiveLifetimes(): array
@@ -139,12 +200,15 @@ class TokenHandlingTest extends TestCase
     }
 
     #[DataProvider('nonPositiveLifetimes')]
-    public function testLifetimeOfZeroOrLessExpiresAtOnce(int $lifetime): void
+    public function testLifetimeOfZeroOrLessMeansTheConfiguredDefault(int $lifetime): void
     {
         $token = Auth::getToken(['sub' => 'u1'], null, $lifetime);
-        $this->assertArrayHasKey('exp', self::claims($token));
-        $this->assertNull(Auth::validToken($token));
-        $this->assertSame(401, (new TestClient())->get('/tok/secure', headers: self::bearer($token))->status);
+        $this->assertSame(3600, self::lifetime($token));
+        $this->assertSame(200, (new TestClient())->get('/tok/secure', headers: self::bearer($token))->status);
+        putenv('TINA4_TOKEN_EXPIRES_IN=5');
+        $this->assertSame(300, self::lifetime(Auth::getToken(['sub' => 'u1'], null, $lifetime)));
+        $this->assertSame(300, self::lifetime(Auth::getToken(['sub' => 'u1'], $lifetime)));
+        $this->assertSame(300, self::lifetime(Auth::refreshToken(Auth::getToken(['sub' => 'u1']), $lifetime)));
     }
 
     public static function badLifetimeSettings(): array

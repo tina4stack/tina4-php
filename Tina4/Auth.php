@@ -331,6 +331,24 @@ class Auth
     }
 
     /**
+     * A requested lifetime in minutes, or the configured default: null or 0
+     * means tokenLifetimeMinutes(), and a negative lifetime falls back to it
+     * too (reported once). A token is never minted without exp, and never
+     * minted already expired by accident.
+     */
+    private static function effectiveLifetime(?int $minutes): int
+    {
+        if ($minutes !== null && $minutes > 0) {
+            return $minutes;
+        }
+        if ($minutes !== null && $minutes < 0 && !isset(self::$reportedBadLifetimes["expiresIn=$minutes"])) {
+            self::$reportedBadLifetimes["expiresIn=$minutes"] = true;
+            self::logWarning("Auth: a token lifetime of {$minutes} minutes is not positive; the configured default lifetime is used instead.");
+        }
+        return self::tokenLifetimeMinutes();
+    }
+
+    /**
      * The token from an "Authorization: Bearer <token>" value, or null.
      *
      * The scheme name is matched without regard to case (RFC 9110 s11.1) and
@@ -456,9 +474,9 @@ class Auth
      *
      * @param array           $payload   Claims to include in the token
      * @param string|int|null $secret    Signing secret, or expiresIn int for back-compat (null = read from SECRET env var)
-     * @param int|null        $expiresIn Token lifetime in MINUTES; null = TINA4_TOKEN_EXPIRES_IN, then
-     *                                   TINA4_TOKEN_LIMIT, then 60. Every token carries exp: a lifetime
-     *                                   of 0 or less gives a token that has already expired.
+     * @param int|null        $expiresIn Token lifetime in MINUTES; null or 0 = TINA4_TOKEN_EXPIRES_IN, then
+     *                                   TINA4_TOKEN_LIMIT, then 60. A negative lifetime falls back to that
+     *                                   default too, with one warning. Every token carries exp.
      * @param string|null     $algorithm Signing algorithm; null = TINA4_JWT_ALGORITHM, then HS256
      * @return string Encoded JWT (header.payload.signature)
      * @throws \InvalidArgumentException When $algorithm / TINA4_JWT_ALGORITHM names an unsupported algorithm
@@ -485,7 +503,7 @@ class Auth
         $algorithm = self::resolveAlgorithm($algorithm);
         $header = ['alg' => $algorithm, 'typ' => 'JWT'];
 
-        $expiresIn ??= self::tokenLifetimeMinutes();
+        $expiresIn = self::effectiveLifetime($expiresIn);
         $now = time();
         $payload['iat'] = $now;
         // expiresIn is MINUTES (parity with Python/Ruby) — convert to seconds for
