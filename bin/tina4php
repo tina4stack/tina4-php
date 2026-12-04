@@ -2561,7 +2561,9 @@ DOCKERFILE;
 
         if ($isProduction) {
             // Check for FrankenPHP only when --production is explicitly requested
-            $frankenphp = trim(shell_exec('which frankenphp 2>/dev/null') ?? '');
+            $frankenphp = trim(shell_exec(
+                (PHP_OS_FAMILY === 'Windows' ? 'where frankenphp ' : 'which frankenphp ') . \Tina4\Shell::discardStderr()
+            ) ?? '');
             if (!empty($frankenphp)) {
                 $serverName = 'frankenphp';
                 $useFrankenPHP = true;

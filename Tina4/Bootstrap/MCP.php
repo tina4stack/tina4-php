@@ -2214,11 +2214,11 @@ class McpDevTools
 
         $server->registerTool('git_status', function () use ($projectRoot) {
             $cmd = function (array $args) use ($projectRoot): string {
-                $full = 'cd ' . escapeshellarg($projectRoot) . ' && git ' . implode(' ', array_map('escapeshellarg', $args)) . ' 2>&1';
+                $full = Shell::inDirectory($projectRoot, 'git ' . implode(' ', array_map('escapeshellarg', $args)) . ' 2>&1');
                 $out = shell_exec($full);
                 return trim($out ?? '');
             };
-            $inside = shell_exec('cd ' . escapeshellarg($projectRoot) . ' && git rev-parse --is-inside-work-tree 2>/dev/null');
+            $inside = shell_exec(Shell::inDirectory($projectRoot, 'git rev-parse --is-inside-work-tree ' . Shell::discardStderr()));
             if (!$inside || trim($inside) !== 'true') {
                 return ['error' => 'Not a git repository'];
             }
