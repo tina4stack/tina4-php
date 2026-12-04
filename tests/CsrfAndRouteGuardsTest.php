@@ -175,6 +175,21 @@ class CsrfAndRouteGuardsTest extends TestCase
         $this->assertStringNotContainsString('victim', $r->body);
     }
 
+    #[DataProvider('oddlySpacedBearers')]
+    public function testABearerValueTheGateWouldReadDifferentlyDoesNotSkipTheFormTokenCheck(string $format): void
+    {
+        // The gate reads the value after "Bearer " untrimmed and refuses a
+        // padded one, so the form-token check must not step aside for it.
+        $this->setEnv('TINA4_CSRF', 'true');
+        CsrfMiddleware::attachFromEnv();
+        $client = new TestClient();
+        $cookie = $this->victimCookie($client);
+        $header = ['Authorization' => sprintf($format, Auth::getToken(['sub' => 'someone-else']))];
+
+        $r = $client->post('/public-write', json: [], headers: $cookie + $header);
+        $this->assertSame(403, $r->status, $r->body);
+    }
+
     public function testAWellFormedBearerTokenStillSkipsTheFormTokenCheck(): void
     {
         $this->setEnv('TINA4_CSRF', 'true');

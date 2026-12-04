@@ -124,7 +124,14 @@ class CsrfMiddleware
             ?? $request->headers['authorization']
             ?? '';
         if (str_starts_with($authHeader, 'Bearer ')) {
-            $bearerToken = trim(substr($authHeader, 7));
+            // Read the value exactly as the route gate reads it
+            // (Request::bearerToken: no trimming). A value with whitespace
+            // around it is one the gate refuses, so it must not excuse the
+            // request from the form-token check either.
+            $bearerToken = substr($authHeader, 7);
+            if ($bearerToken !== trim($bearerToken)) {
+                $bearerToken = '';
+            }
             // Only an IDENTITY token marks an API client; a form token in the
             // Bearer slot is not one and does not skip the check (ADR-0079 s1).
             if ($bearerToken !== '' && Auth::isIdentityPayload(Auth::validToken($bearerToken, $secret))) {
