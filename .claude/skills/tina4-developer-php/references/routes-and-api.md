@@ -227,6 +227,21 @@ never paired with credentials). Same-origin requests need nothing. Also: `TINA4_
 
 ## Rate Limiting
 
-Built-in via `\Tina4\Middleware\RateLimiterMiddleware`. Register it globally
-(`\Tina4\Router::use(\Tina4\Middleware\RateLimiterMiddleware::class);`) or attach it to specific
-routes through the middleware array. Sensible defaults need no configuration; override in `.env`.
+Built-in, and switched on by setting `TINA4_RATE_LIMIT`: `App::start()` then attaches the global
+limiter, no code needed. `TINA4_RATE_LIMIT=100` allows 100 requests per window per client address,
+and `TINA4_RATE_WINDOW` sets the window in seconds (default 60). `TINA4_RATE_LIMIT=off` (or
+`false`, or `0`) switches limiting off, including any limiter you registered, and says so once in
+the log. Any other value that is not a positive whole number is logged once and the default
+(100 requests, 60 seconds) is used, so a typing mistake never locks everyone out.
+
+- For a separate count on chosen routes, attach `\Tina4\Middleware\RateLimiterMiddleware` through
+  the route's middleware array. It runs ahead of the auth gate, so requests with a wrong token are
+  counted too.
+- Counts survive between requests under php-fpm, Apache and `php -S`: they are kept in the shared
+  cache when `TINA4_CACHE_BACKEND` is redis, valkey, memcached, mongodb or database, and otherwise
+  in small locked files under `data/ratelimit/`. In one long-lived process they stay in memory.
+- The client address honours `X-Forwarded-For` only from proxies listed in `TINA4_TRUSTED_PROXIES`.
+  Behind a proxy or load balancer, list it there, or every client shares one limit.
+- With the built-in server's worker pool (`TINA4_SERVE_WORKERS` above 1) and no shared cache, each
+  worker process counts on its own, so the effective limit is the limit times the number of workers.
+- At most 10,000 client addresses are tracked; addresses whose window has passed are dropped.

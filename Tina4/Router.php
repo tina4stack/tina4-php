@@ -105,6 +105,7 @@ class Router
     /** @var array<int, string> Stages run for a matched route, in order. */
     public const ROUTE_STAGES = [
         'runGlobalMiddlewarePass',
+        'runRouteRateLimit',
         'enforceRouteAuth',
         'runRouteMiddleware',
         'invokeRouteHandler',
@@ -2105,9 +2106,14 @@ class Router
     private static function runClassMiddlewareHooks(
         Request &$request,
         Response &$response,
-        string $className
+        string $className,
+        bool $preAuth = false
     ): ?Response {
         foreach (Middleware::discoverMethods($className, 'before') as $method) {
+            // PRE_AUTH_HOOKS run in their own pass ahead of the gate (runRouteRateLimit).
+            if (in_array($method, self::PRE_AUTH_HOOKS, true) !== $preAuth) {
+                continue;
+            }
             try {
                 $mwResult = $className::$method($request, $response);
             } catch (\Throwable $error) {
@@ -2182,6 +2188,35 @@ class Router
         }
 
         return $candidates;
+    }
+
+    /**
+     * Route-middleware hooks that run AHEAD of the auth gate, so a limiter
+     * attached to one route also counts the requests the gate refuses. Without
+     * this a per-route limiter on a protected route never saw a wrong token.
+     */
+    private const PRE_AUTH_HOOKS = ['beforeRateLimit'];
+
+    /**
+     * Run the route's own PRE_AUTH_HOOKS (its rate limiter), before the auth gate.
+     *
+     * @param Request  $request  Rebound when a hook returns a new pair
+     * @param Response $response Rebound when a hook returns a new pair
+     * @param array    $route    The matched route, read for its middleware list
+     * @return Response|null A response to send immediately (a 429), or null to continue
+     */
+    private static function runRouteRateLimit(Request &$request, Response &$response, array $route): ?Response
+    {
+        foreach ($route['middleware'] as $mw) {
+            if (!is_string($mw) || ($className = self::resolveMiddlewareClass($mw)) === null) {
+                continue;
+            }
+            $short = self::runClassMiddlewareHooks($request, $response, $className, true);
+            if ($short !== null) {
+                return $short;
+            }
+        }
+        return null;
     }
 
     /**
@@ -2669,6 +2704,13 @@ class Router
         $classMiddlewares = [];
 
         $shortCircuit = self::runGlobalMiddlewarePass(Middleware::getPostMatch(), $request, $response);
+        if ($shortCircuit !== null) {
+            return self::finaliseResponse($request, $shortCircuit, $globalMiddleware, $result);
+        }
+
+        // The route's own rate limiter counts BEFORE the gate, so a wrong token
+        // is counted too. Its hook is skipped in runRouteMiddleware below.
+        $shortCircuit = self::runRouteRateLimit($request, $response, $route);
         if ($shortCircuit !== null) {
             return self::finaliseResponse($request, $shortCircuit, $globalMiddleware, $result);
         }
