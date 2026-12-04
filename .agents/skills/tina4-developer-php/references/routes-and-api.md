@@ -138,9 +138,14 @@ class AuthCheck
     public static function beforeAuth(Request $request, Response $response): array|Response
     {
         $token = $request->bearerToken();
-        if (!$token || !\Tina4\Auth::validToken($token)) {
+        $payload = $token ? \Tina4\Auth::validToken($token) : null;
+        // validToken() checks the signature and expiry only, so it also accepts a
+        // Frond form token, which any page with {{ form_token() }} hands to
+        // anonymous visitors. Only an identity token is a login.
+        if (!\Tina4\Auth::isIdentityPayload($payload)) {
             return $response->json(["error" => "Unauthorized"], 401);
         }
+        $request->user = $payload;
         return [$request, $response];
     }
 }

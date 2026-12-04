@@ -316,7 +316,10 @@ class SmokeTest extends TestCase
             $this->assertSame('admin', $payload['role']);
 
             // Expired token rejected
-            $expired = Auth::getToken(['sub' => 'x', 'exp' => time() - 10], expiresIn: 0);
+            // (signed by hand: getToken always stamps its own exp)
+            $b64 = static fn(string $s): string => rtrim(strtr(base64_encode($s), '+/', '-_'), '=');
+            $input = $b64('{"alg":"HS256","typ":"JWT"}') . '.' . $b64(json_encode(['sub' => 'x', 'iat' => time() - 70, 'exp' => time() - 10]));
+            $expired = $input . '.' . $b64(hash_hmac('sha256', $input, $secret, true));
             $this->assertNull(Auth::validToken($expired));
 
             // Wrong secret rejected

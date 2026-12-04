@@ -85,6 +85,7 @@ Equivalent lower-level checks:
 ```php
 $token   = $request->bearerToken();                            // the raw token, or null
 $payload = $token ? \Tina4\Auth::validToken($token) : null;    // verify signature + expiry, then decode; or null
+$isLogin = \Tina4\Auth::isIdentityPayload($payload);          // validToken() also accepts a form token: gate on THIS
 $claims  = \Tina4\Auth::getPayload($token);                    // UNVERIFIED decode — never use it to authorise
 ```
 

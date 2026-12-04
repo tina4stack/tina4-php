@@ -390,12 +390,14 @@ class AuthJwtAlgorithmNbfTest extends TestCase
 
     /**
      * NEGATIVE: adding the nbf check must not have displaced the exp check.
-     * expiresIn = 0 means "do not stamp an exp", which lets the payload's own
-     * (already past) exp survive.
+     * The token carries an exp that has already passed (getToken always stamps
+     * its own exp, so this one is signed by hand).
      */
     public function testExpiryIsStillEnforcedAlongsideNbf(): void
     {
-        $token = Auth::getToken(['user_id' => 1, 'exp' => time() - 600], $this->secret, 0);
+        $b64 = static fn(string $s): string => rtrim(strtr(base64_encode($s), '+/', '-_'), '=');
+        $input = $b64('{"alg":"HS256","typ":"JWT"}') . '.' . $b64(json_encode(['user_id' => 1, 'iat' => time() - 660, 'exp' => time() - 600]));
+        $token = $input . '.' . $b64(hash_hmac('sha256', $input, $this->secret, true));
 
         $this->assertNull(Auth::validToken($token, $this->secret));
     }
@@ -403,11 +405,11 @@ class AuthJwtAlgorithmNbfTest extends TestCase
     /** NEGATIVE: an expired token is refused even when its nbf has long passed. */
     public function testExpiredTokenWithPastNbfIsStillRejected(): void
     {
-        $token = Auth::getToken(
-            ['user_id' => 1, 'nbf' => time() - 900, 'exp' => time() - 600],
-            $this->secret,
-            0
-        );
+        // Signed by hand: getToken always stamps its own exp.
+        $b64 = static fn(string $s): string => rtrim(strtr(base64_encode($s), '+/', '-_'), '=');
+        $input = $b64('{"alg":"HS256","typ":"JWT"}') . '.'
+            . $b64(json_encode(['user_id' => 1, 'iat' => time() - 960, 'nbf' => time() - 900, 'exp' => time() - 600]));
+        $token = $input . '.' . $b64(hash_hmac('sha256', $input, $this->secret, true));
 
         $this->assertNull(Auth::validToken($token, $this->secret));
     }
