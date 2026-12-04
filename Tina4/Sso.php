@@ -25,7 +25,7 @@ class Sso
     public readonly string $verify;
     public readonly ?string $postLogoutRedirectUri;
     public readonly array $claimMap;
-    /** Seconds of leeway on ID-token exp/nbf in jwks mode (TINA4_SSO_CLOCK_SKEW, default 60). */
+    /** Seconds of leeway on ID-token exp/iat/nbf (TINA4_SSO_CLOCK_SKEW, default 60). */
     public readonly int $clockSkew;
     /** Seconds fetched signing keys are trusted before the key set is refetched (TINA4_SSO_JWKS_MAX_AGE, default 3600). */
     public readonly int $jwksMaxAge;
@@ -223,20 +223,6 @@ class Sso
         return $this->discover()['authorization_endpoint'] . '?' . $query;
     }
 
-    private static function jwtPayload(string $token): array
-    {
-        $parts = explode('.', $token);
-        if (count($parts) < 2) {
-            throw new SsoError('provider returned an invalid ID token');
-        }
-        $raw = base64_decode(strtr($parts[1], '-_', '+/'), true);
-        $value = $raw === false ? null : json_decode($raw, true);
-        if (!is_array($value)) {
-            throw new SsoError('provider returned an invalid ID token');
-        }
-        return $value;
-    }
-
     private function introspect(string $accessToken): array
     {
         $result = $this->requestJson($this->discover()['introspection_endpoint'], [
@@ -253,14 +239,19 @@ class Sso
         return $result;
     }
 
-    /** jwks mode: the ID token's verified claims (ADR-0114, JwksVerifier). */
-    private function verifyIdToken(mixed $token, ?string $nonce = null): array
+    /**
+     * The ID token's verified claims, in both modes (ADR-0114, JwksVerifier): iss,
+     * aud/azp, exp, iat, sub and (at sign-in) the nonce. jwks mode also checks the
+     * signature against the provider's JWKS; introspection mode leaves the signature
+     * to TLS, as the token comes straight from the token endpoint (OIDC Core 3.1.3.7).
+     */
+    private function verifyIdToken(mixed $token, ?string $nonce = null, bool $signature = true): array
     {
         $this->jwksVerifier ??= new JwksVerifier(
             $this->issuer, $this->clientId, $this->clockSkew,
             fn (): array => $this->requestJson($this->discover()['jwks_uri']), $this->jwksMaxAge
         );
-        return $this->jwksVerifier->verify($token, $nonce);
+        return $this->jwksVerifier->verify($token, $nonce, $signature);
     }
 
     /**
@@ -278,6 +269,23 @@ class Sso
             throw new SsoError('OIDC UserInfo subject does not match the verified token');
         }
         return array_replace($claims, $info);
+    }
+
+    /**
+     * The introspected identity must be the ID token's subject (OIDC Core 3.1.3.7).
+     * An introspection answer without a sub (RFC 7662 makes it optional) takes the
+     * ID token's, so UserInfo is then checked against the verified subject.
+     */
+    private static function introspectedSubject(array $claims, array $idClaims): array
+    {
+        if (!isset($claims['sub'])) {
+            $claims['sub'] = $idClaims['sub'];
+            return $claims;
+        }
+        if ($claims['sub'] !== $idClaims['sub']) {
+            throw new SsoError('OIDC ID token subject does not match the introspected token');
+        }
+        return $claims;
     }
 
     /** jwks mode: verify a returned ID token (no nonce) for the same subject, else keep the identity. */
@@ -332,10 +340,14 @@ class Sso
         $session = $this->session($requestOrSession);
         $query ??= $requestOrSession->query ?? [];
         $pending = $session?->get(self::PENDING_KEY);
-        $session?->delete(self::PENDING_KEY);
-        if (!is_array($pending) || empty($query['code']) || !hash_equals((string)$pending['state'], (string)($query['state'] ?? ''))) {
+        $state = $query['state'] ?? '';
+        // Compare first, consume after: a callback with a wrong state is refused and
+        // leaves the sign-in in progress alone; only the matching one uses it up.
+        if (!is_array($pending) || empty($query['code']) || !is_string($state)
+            || !hash_equals((string)($pending['state'] ?? ''), $state)) {
             throw new SsoError('OIDC callback state is invalid or already consumed');
         }
+        $session->delete(self::PENDING_KEY);
         if (time() - (int)($pending['created_at'] ?? 0) > 600) {
             throw new SsoError('OIDC callback state has expired');
         }
@@ -348,18 +360,11 @@ class Sso
         if (empty($tokens['access_token']) || empty($tokens['id_token'])) {
             throw new SsoError('OIDC token response is incomplete');
         }
-        if ($this->verify === 'jwks') {
-            $claims = $this->withUserinfo(
-                $this->verifyIdToken($tokens['id_token'], (string)($pending['nonce'] ?? '')),
-                $tokens['access_token'], $metadata
-            );
-        } else {
-            $claims = $this->introspect($tokens['access_token']);
-            if (!hash_equals((string)$pending['nonce'], (string)(self::jwtPayload($tokens['id_token'])['nonce'] ?? ''))) {
-                throw new SsoError('OIDC ID token nonce mismatch');
-            }
-            $claims = $this->withUserinfo($claims, $tokens['access_token'], $metadata);
+        $claims = $this->verifyIdToken($tokens['id_token'], (string)($pending['nonce'] ?? ''), $this->verify === 'jwks');
+        if ($this->verify === 'introspection') {
+            $claims = self::introspectedSubject($this->introspect($tokens['access_token']), $claims);
         }
+        $claims = $this->withUserinfo($claims, $tokens['access_token'], $metadata);
         $identity = $this->normalize($claims);
         $session->regenerate();
         $session->set(self::SESSION_KEY, [
@@ -435,7 +440,11 @@ class Sso
             if ($this->verify === 'jwks') {
                 $identity = $this->refreshedIdentity($stored, $tokens, $metadata);
             } else {
-                $identity = $this->normalize($this->withUserinfo($this->introspect($tokens['access_token']), $tokens['access_token'], $metadata));
+                $claims = $this->introspect($tokens['access_token']);
+                if (!empty($tokens['id_token'])) {
+                    $claims = self::introspectedSubject($claims, $this->verifyIdToken($tokens['id_token'], null, false));
+                }
+                $identity = $this->normalize($this->withUserinfo($claims, $tokens['access_token'], $metadata));
             }
             $session->set(self::SESSION_KEY, array_replace($stored, [
                 'identity' => $identity, 'access_token' => $tokens['access_token'],
@@ -450,16 +459,36 @@ class Sso
         }
     }
 
+    /** The local path on this application's origin, which is the redirect URI's. */
+    private function absoluteReturn(string $path): string
+    {
+        $parts = parse_url($this->redirectUri);
+        $port = isset($parts['port']) ? ':' . $parts['port'] : '';
+        return $parts['scheme'] . '://' . $parts['host'] . $port . $path;
+    }
+
+    /**
+     * End the local session, whatever state the SSO identity is in, then hand off.
+     *
+     * The session (and the provider tokens in it) is destroyed first and always.
+     * The provider is told an ABSOLUTE return address: TINA4_SSO_POST_LOGOUT_REDIRECT_URI
+     * when set, else the safe local path on the redirect URI's origin.
+     */
     public function logout(mixed $requestOrSession, string $returnTo = '/'): string
     {
         $session = $this->session($requestOrSession);
         $stored = $session?->get(self::SESSION_KEY);
         $session?->destroy();
-        $endpoint = $this->discover()['end_session_endpoint'] ?? null;
-        $target = $this->postLogoutRedirectUri ?: self::safeReturn($returnTo);
-        if (!$endpoint) {
-            return $target;
+        $local = self::safeReturn($returnTo);
+        try {
+            $endpoint = $this->discover()['end_session_endpoint'] ?? null;
+        } catch (SsoError) {
+            $endpoint = null;
         }
+        if (!$endpoint) {
+            return $this->postLogoutRedirectUri ?: $local;
+        }
+        $target = $this->postLogoutRedirectUri ?: $this->absoluteReturn($local);
         $params = ['post_logout_redirect_uri' => $target, 'client_id' => $this->clientId];
         if (!empty($stored['id_token'])) {
             $params['id_token_hint'] = $stored['id_token'];
@@ -494,9 +523,11 @@ class Sso
                 return $response->json(['error' => 'SSO_CALLBACK_FAILED', 'message' => $e->getMessage()], 400);
             }
         });
+        // Public on purpose: signing out must work once the provider's token lifetime
+        // has passed, which is exactly when the gate stops counting the identity.
         Router::post('/auth/logout', static function ($request, $response) use ($sso) {
             return $response->redirect($sso->logout($request, $request->query['return_to'] ?? '/'));
-        });
+        })->noAuth();
         self::$mounted = true;
         return true;
     }

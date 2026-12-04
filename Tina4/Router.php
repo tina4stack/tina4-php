@@ -2318,16 +2318,10 @@ class Router
 
         if ($requiresAuth) {
             // A provider-verified OIDC identity counts only while it is live
-            // (ADR-0079 s5).
+            // (ADR-0079 s5). It ranks with the session's own token, AFTER the
+            // header and body slots: a token the request presents decides who the
+            // request is, and a live SSO session for someone else is not used.
             $ssoIdentity = Sso::liveSessionIdentity($request->session?->get('_tina4_sso'));
-            if ($ssoIdentity !== null) {
-                $request->user = $ssoIdentity;
-                $deny = self::rbacForbidden($route, $request, $response);
-                if ($deny !== null) {
-                    return $deny;
-                }
-                return null;
-            }
 
             // The first slot holding a token decides, except that a form token
             // ("type": "form") proves where a write came from, not who sent it:
@@ -2342,6 +2336,9 @@ class Router
             $tokenSource = null;
             $token = null;
             foreach (self::extractAuthTokens($request) as [$candidate, $source]) {
+                if ($source === 'session' && $ssoIdentity !== null) {
+                    break;
+                }
                 $candidatePayload = Auth::validToken($candidate);
                 if ($candidatePayload !== null && !Auth::isIdentityPayload($candidatePayload)) {
                     continue;
@@ -2354,6 +2351,11 @@ class Router
                 }
                 [$payload, $tokenSource, $token] = [$candidatePayload, $source, $candidate];
                 break;
+            }
+
+            if ($payload === null && $ssoIdentity !== null) {
+                $request->user = $ssoIdentity;
+                return self::rbacForbidden($route, $request, $response);
             }
 
             if ($payload === null) {
