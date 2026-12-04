@@ -2342,8 +2342,7 @@ class Router
             // TINA4_API_KEY is accepted in the Bearer slot only, as .env.example
             // documents. It attaches no user, so a route with a role or
             // permission guard still refuses it (rbacForbidden below).
-            $bearer = $request->bearerToken();
-            if ($bearer !== null && Auth::validateApiKey($bearer)) {
+            if (Auth::validateApiKey($request->bearerToken() ?? '')) {
                 return self::rbacForbidden($route, $request, $response);
             }
 

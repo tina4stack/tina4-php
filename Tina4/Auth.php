@@ -555,17 +555,7 @@ class Auth
         // Verify signature
         if (in_array($algorithm, self::RSA_ALGORITHMS, true)) {
             $sigBytes = self::base64urlDecode($signatureB64);
-            $publicKey = openssl_pkey_get_public($secret);
-            if ($publicKey === false) {
-                // One configured key must round-trip in a single-service app:
-                // TINA4_SECRET holds the PRIVATE key PEM that signs, so verify
-                // with its public half (the Python and Node behaviour).
-                $privateKey = openssl_pkey_get_private($secret);
-                $details = $privateKey !== false ? openssl_pkey_get_details($privateKey) : false;
-                $publicKey = is_array($details) && isset($details['key'])
-                    ? openssl_pkey_get_public($details['key'])
-                    : false;
-            }
+            $publicKey = self::rsaVerificationKey($secret);
             if ($sigBytes === false || $publicKey === false) {
                 return null;
             }
@@ -590,10 +580,17 @@ class Auth
 
         // Decode payload
         $payloadJson = self::base64urlDecode($payloadB64);
-        if ($payloadJson === false) {
-            return null;
-        }
+        return $payloadJson === false ? null : self::verifiedClaims($payloadJson);
+    }
 
+    /**
+     * Decode a VERIFIED payload and apply the claim rules: only a JSON object,
+     * exp and nbf honoured. Returns the claims, or null.
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function verifiedClaims(string $payloadJson): ?array
+    {
         // Only a JSON object is a token payload. A list has no claims to check,
         // and a non-empty one would read as a valid login to `if (validToken())`.
         if (!(json_decode($payloadJson) instanceof \stdClass)) {
@@ -632,6 +629,23 @@ class Auth
         }
 
         return $payload;
+    }
+
+    /**
+     * The key that verifies an RSA signature: the PEM itself when it is a
+     * public key, else the public half of a private-key PEM. One configured
+     * key must round-trip in a single-service app, where TINA4_SECRET holds
+     * the PRIVATE key that signs (the Python and Node behaviour).
+     */
+    private static function rsaVerificationKey(#[\SensitiveParameter] string $pem): \OpenSSLAsymmetricKey|false
+    {
+        $publicKey = openssl_pkey_get_public($pem);
+        if ($publicKey !== false) {
+            return $publicKey;
+        }
+        $privateKey = openssl_pkey_get_private($pem);
+        $details = $privateKey !== false ? openssl_pkey_get_details($privateKey) : false;
+        return is_array($details) && isset($details['key']) ? openssl_pkey_get_public($details['key']) : false;
     }
 
     /**
