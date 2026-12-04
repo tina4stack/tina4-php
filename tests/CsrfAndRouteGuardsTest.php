@@ -240,6 +240,21 @@ class CsrfAndRouteGuardsTest extends TestCase
         $this->assertSame(200, $client->get('/report-a', headers: $admin)->status);
     }
 
+    public function testSwaggerDocumentsAGuardedPublicRouteAsNeedingAToken(): void
+    {
+        $this->guardedPublicRoutes();
+        Router::post('/public-write-2', fn (Request $request, Response $response)
+            => $response->json(['ran' => true]))->noAuth();
+        $spec = \Tina4\Swagger::generate();
+
+        foreach ([['/purge-a', 'post'], ['/purge-b', 'post'], ['/purge-p', 'post'], ['/report-a', 'get']] as [$path, $method]) {
+            $operation = $spec['paths'][$path][$method];
+            $this->assertNotEmpty($operation['security'] ?? [], "{$method} {$path} documented as public");
+            $this->assertArrayHasKey('401', $operation['responses'], "{$method} {$path}");
+        }
+        $this->assertEmpty($spec['paths']['/public-write-2']['post']['security'] ?? [], 'an unguarded ->noAuth() route stays public');
+    }
+
     // ── Debug mode opens the shipped gallery demos, not the app's routes ─
 
     public function testDebugModeDoesNotOpenTheApplicationsOwnRoutesUnderTheGalleryPaths(): void
