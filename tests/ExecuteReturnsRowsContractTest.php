@@ -86,6 +86,9 @@ class ExecuteReturnsRowsContractTest extends TestCase
             };
             $this->markTestSkipped("[needs:{$need}] {$leg}: its engine is not reachable here — set its TINA4_TEST_* variable");
         }
+        if ($leg === 'odbc') {
+            \OdbcHost::requireDriverFor(substr($url, strlen('odbc:///')));
+        }
         if ($leg === 'mssql-sqlsrv' && !extension_loaded('sqlsrv')) {
             $this->markTestSkipped('[needs:runtime=sqlsrv] ext-sqlsrv is not installed on this host — the sqlsrv leg is UNVERIFIED here');
         }

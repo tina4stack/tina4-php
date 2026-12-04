@@ -118,6 +118,7 @@ require __DIR__ . '/SocketPair.php';
 require __DIR__ . '/TestLink.php';
 require __DIR__ . '/PosixSignal.php';
 require __DIR__ . '/ChildEnv.php';
+require __DIR__ . '/OdbcHost.php';
 require __DIR__ . '/TestServer.php';
 require __DIR__ . '/SocketServerApp.php';
 require __DIR__ . '/PhpChild.php';
