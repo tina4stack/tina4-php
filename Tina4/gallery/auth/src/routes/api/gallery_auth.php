@@ -12,6 +12,10 @@
  * Gallery: Auth — JWT login with a visual demo page.
  */
 
+// Registered as gallery demos: in debug mode (TINA4_DEBUG=true) they answer
+// without a token so the demo can be tried; otherwise the normal auth rules apply.
+\Tina4\Router::galleryRoutes(function (): void {
+
 \Tina4\Router::get('/gallery/auth', function (\Tina4\Request $request, \Tina4\Response $response) {
     // Per-response CSP nonce (ADR-0088): stamped on the inline <style>/<script>
     // so the demo renders under the strict default Content-Security-Policy. The
@@ -144,4 +148,6 @@ HTML;
     $secret = 'tina4-gallery-demo-only-not-a-real-secret';
     $valid = \Tina4\Auth::validToken($token, $secret);
     return $response->json(['valid' => $valid]);
+});
+
 });

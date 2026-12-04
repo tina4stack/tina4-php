@@ -139,6 +139,9 @@ class Router
     /** @var bool True while devAdminRoutes() runs: routes added then are the dev dashboard's own */
     private static bool $registeringDevAdmin = false;
 
+    /** @var bool True while galleryRoutes() runs: routes added then are the shipped gallery demos */
+    private static bool $registeringGallery = false;
+
     /**
      * Memoised continuations for string middleware specs ("ResponseCache:300")
      * so one ResponseCache instance (and its backend) is reused across requests
@@ -327,6 +330,28 @@ class Router
     }
 
     /**
+     * Register the shipped gallery demo routes.
+     *
+     * In debug mode a route added inside the callback skips the auth gate, so
+     * a deployed demo can be tried without a token. Only these routes do: a
+     * route of the application's own under /gallery/ or /api/gallery/ keeps the
+     * normal auth rules, debug or not. Outside debug mode the demos take the
+     * normal rules too.
+     *
+     * @param callable $callback Closure that registers the demo routes
+     */
+    public static function galleryRoutes(callable $callback): void
+    {
+        $previous = self::$registeringGallery;
+        self::$registeringGallery = true;
+        try {
+            $callback();
+        } finally {
+            self::$registeringGallery = $previous;
+        }
+    }
+
+    /**
      * Add middleware to the last registered route.
      *
      * @param array<callable> $middleware
@@ -426,7 +451,9 @@ class Router
      * Opt out of secure-by-default auth on a write route (POST/PUT/PATCH/DELETE).
      *
      * Write routes require a valid Bearer JWT by default. Call noAuth() to
-     * mark the route as publicly accessible without a token.
+     * mark the route as publicly accessible without a token. A ->role() or
+     * ->can() guard on the same route still applies and still needs a token,
+     * in either order.
      *
      * @return $this
      */
@@ -2260,6 +2287,47 @@ class Router
     }
 
     /**
+     * Whether the gate asks for a token on this route for this HTTP method.
+     *
+     * Public so everything that reports a route's auth (the Swagger document,
+     * route lists) reads the same rule the gate enforces. $route is a
+     * registered route or a Router::getRoutes() entry.
+     *
+     * - A route is the dashboard's when DevAdmin registered it, not when its
+     *   path starts with "/__dev": that prefix test also opened any write route
+     *   of the application's own named /__developer, /__devices or /__dev/anything.
+     *   The dashboard's routes never need a token.
+     * - ADR-0078: the gallery demo routes skip auth ONLY in debug mode. A demo
+     *   is a route registered through galleryRoutes(), not any route whose path
+     *   starts with /gallery/ or /api/gallery/: the application's own routes
+     *   under those paths take the normal auth rules, debug or not.
+     * - A role or permission guard always needs a token, whatever order
+     *   ->noAuth() and ->role()/->can() were chained in: without one the guard
+     *   could never be satisfied.
+     * - Write routes need one unless ->noAuth(); reads only when ->secure().
+     *
+     * @param array  $route  The route (registered entry or getRoutes() entry)
+     * @param string $method The HTTP method (any case); it decides read vs write
+     * @return bool True when a request must carry a token
+     */
+    public static function routeNeedsToken(array $route, string $method): bool
+    {
+        if (!empty($route['devAdmin'])) {
+            return false;
+        }
+        if (!empty($route['gallery']) && DotEnv::isTruthy(DotEnv::getEnv('TINA4_DEBUG', 'false'))) {
+            return false;
+        }
+        if (!empty($route['roles']) || !empty($route['perms'])) {
+            return true;
+        }
+        if (in_array(strtoupper($method), ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
+            return empty($route['noAuth']);
+        }
+        return !empty($route['secure']);
+    }
+
+    /**
      * Enforce the secure-by-default auth gate for a matched route.
      *
      * The dev dashboard's own routes (registered through devAdminRoutes())
@@ -2292,29 +2360,7 @@ class Router
         // attached. Middleware is now purely additive — developers
         // explicitly open routes with ->noAuth() and lock GETs with
         // ->secure().
-        // A route is the dashboard's when DevAdmin registered it, not when its
-        // path starts with "/__dev": that prefix test also opened any write
-        // route of the application's own named /__developer, /__devices or
-        // /__dev/anything.
-        // ADR-0082: the gallery demo routes skip auth ONLY in debug mode. In
-        // production a route under /gallery/ or /api/gallery/ is an ordinary
-        // route and takes the normal auth rules.
-        $isDebugMode = DotEnv::isTruthy(DotEnv::getEnv('TINA4_DEBUG', 'false'));
-        $isDevAdmin = !empty($route['devAdmin'])
-            || ($isDebugMode && (str_starts_with($request->path, '/api/gallery/') || str_starts_with($request->path, '/gallery/')));
-        $isWriteMethod = in_array($request->method, ['POST', 'PUT', 'PATCH', 'DELETE'], true);
-        $requiresAuth = false;
-
-        if ($isDevAdmin) {
-            // Dev admin routes never require auth
-            $requiresAuth = false;
-        } elseif ($isWriteMethod) {
-            // Write routes require auth unless ->noAuth()
-            $requiresAuth = empty($route['noAuth']);
-        } else {
-            // Read routes require auth only when explicitly marked secure
-            $requiresAuth = !empty($route['secure']);
-        }
+        $requiresAuth = self::routeNeedsToken($route, (string)$request->method);
 
         if ($requiresAuth) {
             // A provider-verified OIDC identity counts only while it is live
@@ -2802,6 +2848,12 @@ class Router
                     // a ->noAuth() write route was still documented as requiring auth.
                     'noAuth' => $route['noAuth'] ?? false,
                     'auth_required' => $route['secure'] && !($route['noAuth'] ?? false),
+                    // What routeNeedsToken() reads besides noAuth / secure, so a
+                    // consumer (Swagger) can apply the gate's own rule.
+                    'roles' => $route['roles'] ?? [],
+                    'perms' => $route['perms'] ?? [],
+                    'devAdmin' => $route['devAdmin'] ?? false,
+                    'gallery' => $route['gallery'] ?? false,
                     'handler' => $handler,
                     'module' => $module,
                     'callback' => $route['callback'],
@@ -3129,6 +3181,7 @@ class Router
             'secure' => $secure,
             'noAuth' => $noAuth,
             'devAdmin' => self::$registeringDevAdmin,
+            'gallery' => self::$registeringGallery,
             'catchAll' => $parsed['catchAll'],
             'catchAllName' => $parsed['catchAllName'],
             'swagger' => $swagger,
