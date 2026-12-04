@@ -201,7 +201,7 @@ class Feedback
         // injecting on developer-only paths creates a confusing "two bubbles"
         // UX where the dev chat trigger + customer feedback bubble sit on
         // top of each other. Hard exclusion at the framework layer.
-        $path = DevAdmin::gatePath((string) ($request->path ?? ''));
+        $path = DevAdmin::gatePath((string) ($request->rawPath ?? $request->path ?? ''));
         if (str_starts_with($path, '/__dev') || str_starts_with($path, '/__feedback')) {
             return $html;
         }

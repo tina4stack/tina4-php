@@ -503,7 +503,7 @@ class Router
     public static function match(string $method, string $path): ?array
     {
         $method = strtoupper($method);
-        $path = '/' . trim(self::matchablePath($path), '/');
+        $path = self::routingPath($path);
 
         // RFC 9110 §9.3.2: HEAD is identical to GET except no body. If the
         // app didn't register a dedicated HEAD route, transparently fall
@@ -518,6 +518,22 @@ class Router
         }
 
         return self::matchInTable($method, $path);
+    }
+
+    /**
+     * The path a route is matched against: decoded once (matchablePath), with
+     * trailing slashes dropped and a leading "/" ensured.
+     *
+     * A doubled leading slash is NOT collapsed: "//admin/report" is not
+     * "/admin/report", so it reaches no route (tina4-python matches the same
+     * way). Collapsing it here, while $request->path keeps both slashes, let a
+     * middleware that guards "/admin" by path read "//admin/report" and let it
+     * through to the /admin/report route.
+     */
+    private static function routingPath(string $path): string
+    {
+        $path = rtrim(self::matchablePath($path), '/');
+        return str_starts_with($path, '/') ? $path : '/' . $path;
     }
 
     /**
@@ -715,7 +731,7 @@ class Router
      */
     public static function methodsAllowedForPath(string $path): array
     {
-        $path = '/' . trim(self::matchablePath($path), '/');
+        $path = self::routingPath($path);
         $methods = [];
 
         foreach (['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as $m) {
@@ -1085,8 +1101,8 @@ class Router
         // slash (other than the bare "/") redirects 301 to the slash-stripped
         // form. Lets operators normalize URLs without per-route boilerplate.
         if (
-            $request->path !== '/'
-            && str_ends_with($request->path, '/')
+            $request->rawPath !== '/'
+            && str_ends_with($request->rawPath, '/')
             && DotEnv::isTruthy(DotEnv::getEnv('TINA4_TRAILING_SLASH_REDIRECT', 'false'))
         ) {
             // Collapse any leading run of "/" or "\" so the target stays a
@@ -1094,7 +1110,7 @@ class Router
             // to "//evil.com", which a browser treats as the protocol-relative
             // absolute URL of another host — a trailing-slash convenience must
             // never double as an open redirect (security F3).
-            $target = '/' . ltrim(rtrim($request->path, '/'), "/\\");
+            $target = '/' . ltrim(rtrim($request->rawPath, '/'), "/\\");
             // Preserve query string when present
             if (!empty($request->query)) {
                 $target .= '?' . http_build_query($request->query);
@@ -2517,7 +2533,7 @@ class Router
         // TRACE and CONNECT (and any other unknown method like PROPFIND) fall
         // into this path naturally when the resource exists — they get 405,
         // never 200, because the framework deliberately ships no handlers.
-        $allowedMethods = self::methodsAllowedForPath($request->path);
+        $allowedMethods = self::methodsAllowedForPath($request->rawPath);
         if (!empty($allowedMethods)) {
             $allowHeader = implode(', ', $allowedMethods);
             if (strtoupper($request->method) === 'OPTIONS') {
@@ -2539,7 +2555,7 @@ class Router
         // "my file.txt" is requested as /my%20file.txt); decoding happens
         // before every traversal / dotfile check, and a path that decodes to
         // a control character is never looked up at all.
-        $filePath = StaticFiles::decodeRequestPath($request->path);
+        $filePath = StaticFiles::decodeRequestPath($request->rawPath);
         $staticResponse = $filePath === null ? null : StaticFiles::tryServe(
             $filePath,
             self::$basePath,
@@ -2621,7 +2637,10 @@ class Router
             return $shortCircuit;
         }
 
-        $result = self::match($request->method, $request->path);
+        // Matched from the path as sent: match() decodes it once, to the same
+        // string $request->path holds, so the router and every middleware
+        // agree on the path. Matching $request->path would decode it twice.
+        $result = self::match($request->method, $request->rawPath);
 
         if ($result === null) {
             return self::dispatchNoMatch($request, $response);
@@ -2676,7 +2695,10 @@ class Router
         // Auth gate. Returns a 401 to send, or null to continue.
         $unauthorized = self::enforceRouteAuth($request, $response, $route);
         if ($unauthorized !== null) {
-            return $unauthorized;
+            // The global before-hooks ran, so their after-hooks run too; the
+            // route's own middleware was never entered, so none of its
+            // after-hooks run.
+            return self::finaliseResponse($request, $unauthorized, $globalMiddleware, $result);
         }
 
         // Per-route middleware. Fills $functionMiddlewares for the handler
@@ -2733,7 +2755,7 @@ class Router
         if (!$isDev) {
             return $finalResponse;
         }
-        if (str_starts_with(DevAdmin::gatePath($request->path), '/__dev')) {
+        if (str_starts_with(DevAdmin::gatePath($request->rawPath), '/__dev')) {
             return $finalResponse;
         }
         $contentType = $finalResponse->getContentType() ?? '';

@@ -199,6 +199,11 @@ class ResponseCache
             return [$request, $response];
         }
 
+        $ttl = $this->storeTtl($response);
+        if ($ttl <= 0) {
+            return [$request, $response];
+        }
+
         $body = $this->extractBody($response);
         $contentType = $this->extractContentType($response);
 
@@ -206,9 +211,9 @@ class ResponseCache
             'body' => $body,
             'contentType' => $contentType,
             'statusCode' => $statusCode,
-            'expiresAt' => microtime(true) + $this->ttl,
+            'expiresAt' => microtime(true) + $ttl,
         ] + $this->varyEntry($request, $response);
-        $this->backendImpl->set($cacheKey, $entry, $this->ttl);
+        $this->backendImpl->set($cacheKey, $entry, $ttl);
 
         // This response was produced by the handler (not served from cache),
         // so it is a MISS — stamp the X-Cache headers the dispatcher returns.
@@ -297,13 +302,14 @@ class ResponseCache
         $finalResponse = $this->normaliseResponse($next($request, $response), $response);
 
         $statusCode = $this->extractStatus($finalResponse);
-        if (in_array($statusCode, $this->statusCodes, true) && $this->mayStore($request, $finalResponse)) {
+        $ttl = $this->storeTtl($finalResponse);
+        if (in_array($statusCode, $this->statusCodes, true) && $ttl > 0 && $this->mayStore($request, $finalResponse)) {
             $this->backendImpl->set($this->cacheKey($method, $url), [
                 'body' => $this->extractBody($finalResponse),
                 'contentType' => $this->extractContentType($finalResponse),
                 'statusCode' => $statusCode,
-                'expiresAt' => microtime(true) + $this->ttl,
-            ] + $this->varyEntry($request, $finalResponse), $this->ttl);
+                'expiresAt' => microtime(true) + $ttl,
+            ] + $this->varyEntry($request, $finalResponse), $ttl);
         }
         $this->markCacheHeaders($finalResponse, 'MISS');
         return $finalResponse;
@@ -720,6 +726,66 @@ class ResponseCache
             }
         }
         return $tokens;
+    }
+
+    /**
+     * The response's own freshness lifetime in seconds, for a SHARED cache.
+     *
+     * RFC 9111 s4.2.1: s-maxage first, then max-age, then Expires. Null when
+     * the response states none, which leaves the configured TTL to decide. A
+     * value that cannot be read counts as already stale (0): s4.2.1 asks a
+     * cache to treat invalid freshness information as stale, and s5.3 says an
+     * Expires that is not a valid date ("0" above all) is in the past.
+     *
+     * This cache can neither revalidate nor serve a stale response (s4.2.4),
+     * so an entry never outlives this lifetime, and a response that is stale
+     * on arrival (max-age=0, s-maxage=0, Expires: 0) is not stored at all,
+     * whatever public or must-revalidate says.
+     *
+     * @param object $response The response being considered for storage
+     * @return int|null Seconds of freshness, or null when the response states none
+     */
+    private function freshnessLifetime(object $response): ?int
+    {
+        $directives = [];
+        foreach (explode(',', (string)$this->headerValue($response, 'Cache-Control')) as $token) {
+            $parts = explode('=', $token, 2);
+            $name = strtolower(trim($parts[0]));
+            if ($name !== '' && !array_key_exists($name, $directives)) {
+                $directives[$name] = trim(trim($parts[1] ?? ''), '"');
+            }
+        }
+        foreach (['s-maxage', 'max-age'] as $name) {
+            if (array_key_exists($name, $directives)) {
+                $value = $directives[$name];
+                if (!ctype_digit($value)) {
+                    return 0;
+                }
+                return strlen($value) > 18 ? PHP_INT_MAX : (int)$value;
+            }
+        }
+        $expires = $this->headerValue($response, 'Expires');
+        if ($expires === null) {
+            return null;
+        }
+        $stamp = \DateTimeImmutable::createFromFormat(DATE_RFC7231, trim($expires), new \DateTimeZone('UTC'));
+        if ($stamp === false) {
+            return 0;
+        }
+        return max(0, $stamp->getTimestamp() - time());
+    }
+
+    /**
+     * How long this response may be stored: the configured TTL, cut to the
+     * response's own freshness lifetime. 0 means do not store it.
+     *
+     * @param object $response The response being considered for storage
+     * @return int Seconds to keep the entry, 0 to skip storing it
+     */
+    private function storeTtl(object $response): int
+    {
+        $lifetime = $this->freshnessLifetime($response);
+        return $lifetime === null ? $this->ttl : max(0, min($this->ttl, $lifetime));
     }
 
     /**

@@ -156,12 +156,14 @@ class Response
      *   return $response("plain text", HTTP_OK);               // Plain text
      *   return $response($data, HTTP_OK, APPLICATION_JSON);    // Explicit
      */
-    public function __invoke(mixed $data = null, int $statusCode = 200, ?string $contentType = null): self
+    public function __invoke(mixed $data = null, ?int $statusCode = null, ?string $contentType = null): self
     {
         if ($contentType !== null) {
             self::assertSafeHeader('Content-Type', $contentType);
         }
-        $this->statusCode = $statusCode;
+        // No status given: keep the one already set (200 on a fresh response,
+        // or whatever status() set before this call).
+        $this->statusCode = $statusCode ?? $this->statusCode;
 
         // Normalise ORM models / collections / query results so handlers can
         // `return $response($model)` without serialising by hand.
@@ -1105,16 +1107,16 @@ class Response
      *
      * @param string $templateName Template file relative to the template directory
      * @param array  $data         Variables to pass into the template
-     * @param int    $status       HTTP status code (default 200)
+     * @param int|null $status     HTTP status code (default: keep the current one, 200 on a fresh response)
      * @param string $templateDir  Template directory (default 'src/templates')
      * @return $this
      */
-    public function render(string $templateName, array $data = [], int $status = 200, string $templateDir = 'src/templates'): self
+    public function render(string $templateName, array $data = [], ?int $status = null, string $templateDir = 'src/templates'): self
     {
         $frond = ($templateDir !== 'src/templates') ? new Frond($templateDir) : self::getFrond();
         $html = $frond->render($templateName, $data);
 
-        $this->statusCode = $status;
+        $this->statusCode = $status ?? $this->statusCode;
         $this->headers['Content-Type'] = 'text/html; charset=UTF-8';
         $this->body = $html;
 

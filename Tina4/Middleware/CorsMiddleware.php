@@ -429,7 +429,7 @@ class CorsMiddleware
             // OPTIONS handlers already emit Allow (Django's View.options(),
             // Express's router); only the add-on CORS libraries lose it, by
             // short-circuiting first. ADR-0013.
-            $response->header('Allow', implode(', ', \Tina4\Router::methodsAllowedForPath($request->path)));
+            $response->header('Allow', implode(', ', \Tina4\Router::methodsAllowedForPath($request->rawPath ?? $request->path)));
             $response->status(204);
         }
 

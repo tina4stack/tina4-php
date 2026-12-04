@@ -3350,7 +3350,7 @@ class DevAdmin
     {
         // Host and origin remain mandatory even with a valid token.
         // Remote dashboards explicitly configure TINA4_HOST.
-        $path = self::gatePath((string) ($request->path ?? ''));
+        $path = self::gatePath((string) ($request->rawPath ?? $request->path ?? ''));
         $isMcp = $path === '/__dev/api/mcp' || str_starts_with($path, '/__dev/api/mcp/')
             || $path === '/__dev/mcp' || str_starts_with($path, '/__dev/mcp/');
         if (!self::devHostAllowed($request->headers ?? [])) {
