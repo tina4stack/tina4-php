@@ -82,6 +82,9 @@ final class BrowserOpenGateTest extends TestCase
             file_put_contents($dir . "/bin/{$opener}", "#!/bin/sh\nprintf '%s\\n' \"\$1\" >> " . escapeshellarg($marker) . "\n");
             chmod($dir . "/bin/{$opener}", 0755);
         }
+        // Windows opens the browser with `explorer <url>`; a real explorer.cmd
+        // first on PATH records the URL instead (cmd.exe resolves PATH in order).
+        file_put_contents($dir . '/bin/explorer.cmd', "@echo off\r\necho %~1>> \"{$marker}\"\r\n");
 
         mkdir($dir . '/src/routes', 0755, true);
         $autoload = dirname(__DIR__) . '/vendor/autoload.php';
@@ -99,7 +102,14 @@ PHP);
                 unset($childEnv[$name]);
             }
         }
-        $childEnv = array_merge($childEnv, ['PATH' => $dir . '/bin:' . (getenv('PATH') ?: '/usr/bin:/bin')], $env);
+        // PATH_SEPARATOR, and the inherited key dropped whatever its case
+        // (Windows spells it "Path"), so the child sees exactly one PATH.
+        foreach (array_keys($childEnv) as $name) {
+            if (strcasecmp($name, 'PATH') === 0) {
+                unset($childEnv[$name]);
+            }
+        }
+        $childEnv = array_merge($childEnv, ['PATH' => $dir . '/bin' . PATH_SEPARATOR . (getenv('PATH') ?: '/usr/bin:/bin')], $env);
 
         $proc = proc_open(
             [PHP_BINARY, 'index.php'],
@@ -137,7 +147,7 @@ PHP);
         // server that never opens anything.
         $marker = $this->bootAndWatch(['TINA4_DEBUG' => 'true']);
         $this->assertFileExists($marker, 'a development boot with nothing suppressing it must open the browser');
-        $this->assertMatchesRegularExpression('#^http://localhost:\d+\n$#', (string)file_get_contents($marker));
+        $this->assertMatchesRegularExpression('#^http://localhost:\d+\r?\n$#', (string)file_get_contents($marker));
     }
 
     /** @return array<string, array{array<string, string>, string}> */

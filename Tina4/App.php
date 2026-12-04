@@ -2065,7 +2065,11 @@ HTML;
         if (PHP_OS_FAMILY === 'Darwin') {
             exec("open " . escapeshellarg($url) . " > /dev/null 2>&1 &");
         } elseif (PHP_OS_FAMILY === 'Windows') {
-            exec("start " . escapeshellarg($url));
+            // Not `start "url"`: start takes its first quoted argument as the
+            // WINDOW TITLE, so that opened an empty console window titled with
+            // the URL and no browser. explorer.exe hands a URL to the default
+            // browser, and returns at once.
+            exec("explorer " . escapeshellarg($url));
         } else {
             exec("xdg-open " . escapeshellarg($url) . " > /dev/null 2>&1 &");
         }
