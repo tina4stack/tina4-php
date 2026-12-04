@@ -16,6 +16,13 @@ class Sso
 {
     public const PENDING_KEY = '_tina4_sso_pending';
     public const SESSION_KEY = '_tina4_sso';
+    /**
+     * Ceilings for the two time settings: a larger leeway would switch the ID
+     * token's expiry check off, and keys trusted longer than a day would keep a
+     * key the provider removed working long after it was withdrawn.
+     */
+    public const MAX_CLOCK_SKEW = 300;
+    public const MAX_JWKS_MAX_AGE = 86400;
     private array $metadata = [];
     public readonly string $issuer;
     public readonly string $clientId;
@@ -42,19 +49,24 @@ class Sso
         $this->verify = strtolower((string)($options['verify'] ?? DotEnv::getEnv('TINA4_SSO_VERIFY', 'introspection')));
         $this->postLogoutRedirectUri = $options['post_logout_redirect_uri'] ?? DotEnv::getEnv('TINA4_SSO_POST_LOGOUT_REDIRECT_URI');
         $this->claimMap = $options['claim_map'] ?? $this->jsonEnv('TINA4_SSO_CLAIM_MAP', []);
-        $this->clockSkew = self::seconds($options['clock_skew'] ?? DotEnv::getEnv('TINA4_SSO_CLOCK_SKEW', 60), 'TINA4_SSO_CLOCK_SKEW');
-        $this->jwksMaxAge = self::seconds($options['jwks_max_age'] ?? DotEnv::getEnv('TINA4_SSO_JWKS_MAX_AGE', 3600), 'TINA4_SSO_JWKS_MAX_AGE');
+        $this->clockSkew = self::seconds($options['clock_skew'] ?? DotEnv::getEnv('TINA4_SSO_CLOCK_SKEW', 60), 'TINA4_SSO_CLOCK_SKEW', self::MAX_CLOCK_SKEW);
+        $this->jwksMaxAge = self::seconds($options['jwks_max_age'] ?? DotEnv::getEnv('TINA4_SSO_JWKS_MAX_AGE', 3600), 'TINA4_SSO_JWKS_MAX_AGE', self::MAX_JWKS_MAX_AGE);
         $this->validateConfig();
     }
 
-    /** TINA4_SSO_CLOCK_SKEW / TINA4_SSO_JWKS_MAX_AGE: a non-negative integer number of seconds. */
-    private static function seconds(mixed $raw, string $name): int
+    /**
+     * TINA4_SSO_CLOCK_SKEW (default 60, at most 300) / TINA4_SSO_JWKS_MAX_AGE
+     * (default 3600, at most 86400): a whole number of seconds from 0 to the
+     * ceiling. Text must be plain ASCII digits; a longer digit string saturates
+     * when cast, so it still compares above the ceiling.
+     */
+    private static function seconds(mixed $raw, string $name, int $ceiling): int
     {
-        if (is_string($raw) && preg_match('/^\s*\d+\s*$/', $raw)) {
-            $raw = (int)trim($raw);
+        if (is_string($raw)) {
+            $raw = preg_match('/^\s*[0-9]+\s*$/D', $raw) ? (int)trim($raw) : null;
         }
-        if (!is_int($raw) || $raw < 0) {
-            throw new SsoError("{$name} must be a non-negative integer");
+        if (!is_int($raw) || $raw < 0 || $raw > $ceiling) {
+            throw new SsoError("{$name} must be a whole number of seconds from 0 to {$ceiling}");
         }
         return $raw;
     }
