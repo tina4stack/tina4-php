@@ -2015,9 +2015,9 @@ HTML;
     {
         for ($i = 0; $i < $maxTries; $i++) {
             $port = $start + $i;
-            $socket = @stream_socket_server("tcp://127.0.0.1:{$port}", $errno, $errstr, STREAM_SERVER_BIND);
-            if ($socket !== false) {
-                fclose($socket);
+            // PortBind::isFree binds without listening, and on Windows binds
+            // EXCLUSIVELY (a plain bind there succeeds on a busy port).
+            if (PortBind::isFree('127.0.0.1', $port)) {
                 return $port;
             }
         }

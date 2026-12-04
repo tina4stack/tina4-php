@@ -506,19 +506,12 @@ class Server
         if ($this->isDebug && !$noAiPort) {
             $this->aiPort = $this->port + 1000;
             try {
-                $ctx = stream_context_create([
-                    'socket' => [
-                        'backlog' => 128,
-                        'so_reuseport' => true,
-                        'tcp_nodelay' => true,
-                    ],
-                ]);
-                $this->aiSocket = @stream_socket_server(
-                    "tcp://{$this->host}:{$this->aiPort}",
-                    $errno,
-                    $errstr,
-                    STREAM_SERVER_BIND | STREAM_SERVER_LISTEN,
-                    $ctx
+                // PortBind: exclusive on Windows, so a busy AI port is SKIPPED
+                // rather than silently bound on top of its holder.
+                $this->aiSocket = PortBind::listen(
+                    $this->host,
+                    $this->aiPort,
+                    ['backlog' => 128, 'so_reuseport' => true, 'tcp_nodelay' => true]
                 );
                 if ($this->aiSocket) {
                     stream_set_blocking($this->aiSocket, false);
@@ -641,37 +634,25 @@ class Server
      */
     private function openListenSockets(): void
     {
-        $context = stream_context_create([
-            'socket' => [
-                'backlog' => 1024,
-                'so_reuseport' => true,
-                'tcp_nodelay' => true,
-            ],
-        ]);
+        $options = [
+            'backlog' => 1024,
+            'so_reuseport' => true,
+            'tcp_nodelay' => true,
+        ];
 
-        $this->socket = @stream_socket_server(
-            "tcp://{$this->host}:{$this->port}",
-            $errno,
-            $errstr,
-            STREAM_SERVER_BIND | STREAM_SERVER_LISTEN,
-            $context
-        );
+        // PortBind: on Windows an EXCLUSIVE bind, so a port another server
+        // already listens on is refused instead of silently shared.
+        $this->socket = PortBind::listen($this->host, $this->port, $options, $error);
 
         if (!$this->socket) {
             // Port is in use — kill the occupying process and try once more.
             $this->freePort($this->port);
-            $this->socket = @stream_socket_server(
-                "tcp://{$this->host}:{$this->port}",
-                $errno,
-                $errstr,
-                STREAM_SERVER_BIND | STREAM_SERVER_LISTEN,
-                $context
-            );
+            $this->socket = PortBind::listen($this->host, $this->port, $options, $error);
         }
 
         if (!$this->socket) {
             throw new \RuntimeException(
-                "Could not free port {$this->port}: {$errstr} ({$errno})"
+                "Could not free port {$this->port}: {$error}"
             );
         }
 
@@ -697,21 +678,8 @@ class Server
             return;
         }
 
-        $context = stream_context_create([
-            'socket' => [
-                'backlog' => 1024,
-                'tcp_nodelay' => true,
-            ],
-        ]);
-
         foreach ($siblings as $host) {
-            $sibling = @stream_socket_server(
-                "tcp://{$host}:{$this->port}",
-                $errno,
-                $errstr,
-                STREAM_SERVER_BIND | STREAM_SERVER_LISTEN,
-                $context
-            );
+            $sibling = PortBind::listen($host, $this->port, ['backlog' => 1024, 'tcp_nodelay' => true]);
 
             if (!$sibling) {
                 // Already answered by the primary bind, or the family is
