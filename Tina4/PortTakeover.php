@@ -177,7 +177,9 @@ class PortTakeover
     /** True when a plain TCP listener on *host*:*port* binds right now. */
     private static function bindable(string $host, int $port): bool
     {
-        $probe = @stream_socket_server("tcp://{$host}:{$port}", $errno, $errstr);
+        // Bind without listening, so no client can be accepted (and then
+        // dropped) by the probe while the real server is starting.
+        $probe = @stream_socket_server("tcp://{$host}:{$port}", $errno, $errstr, STREAM_SERVER_BIND);
         if ($probe === false) {
             return false;
         }
