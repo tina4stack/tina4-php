@@ -874,7 +874,7 @@ class Auth
     // ── Internal Helpers ──────────────────────────────────────────
 
     /**
-     * Coerce an RFC 7519 NumericDate claim to integer seconds, else null.
+     * Coerce an RFC 7519 NumericDate claim to seconds, else null.
      *
      * RFC 7519 §2 defines "exp"/"nbf"/"iat" as a NumericDate — a JSON numeric
      * value. A claim that is PRESENT but not a number is malformed, and a
@@ -883,13 +883,26 @@ class Auth
      * expires. Booleans are rejected explicitly so `exp: true` cannot compare as
      * the year 1970.
      *
+     * A float outside the integer range is kept as a float: casting it to int
+     * wrapped it into some other number, so a far-future nbf read as the past
+     * and a far-future exp as already expired. A value that is not finite is
+     * not a date at all.
+     *
      * @param mixed $value The raw decoded claim value
-     * @return int|null Integer seconds, or null when the claim is not a number
+     * @return int|float|null Seconds, or null when the claim is not a finite number
      */
-    private static function numericDate(mixed $value): ?int
+    private static function numericDate(mixed $value): int|float|null
     {
         if (is_bool($value) || (!is_int($value) && !is_float($value))) {
             return null;
+        }
+        if (is_float($value)) {
+            if (!is_finite($value)) {
+                return null;
+            }
+            if ($value >= PHP_INT_MAX || $value < PHP_INT_MIN) {
+                return $value;
+            }
         }
 
         return (int)$value;
