@@ -296,4 +296,24 @@ class CsrfAndRouteGuardsTest extends TestCase
         require __DIR__ . '/../Tina4/gallery/rest-api/src/routes/api/gallery_hello.php';
         $this->assertContains((new TestClient())->post('/api/gallery/hello', json: ['name' => 'x'])->status, [200, 201]);
     }
+
+    // ── A write authenticated by the API key is not a browser form ──────
+
+    public function testTheApiKeySkipsTheFormTokenCheck(): void
+    {
+        $this->setEnv('TINA4_CSRF', 'true');
+        CsrfMiddleware::attachFromEnv();
+
+        $r = (new TestClient())->post('/public-write', json: [], headers: ['Authorization' => 'Bearer ' . self::API_KEY]);
+        $this->assertSame(200, $r->status, $r->body);
+    }
+
+    public function testAWrongApiKeyDoesNotSkipTheFormTokenCheck(): void
+    {
+        $this->setEnv('TINA4_CSRF', 'true');
+        CsrfMiddleware::attachFromEnv();
+
+        $r = (new TestClient())->post('/public-write', json: [], headers: ['Authorization' => 'Bearer ' . str_repeat('X', 40)]);
+        $this->assertSame(403, $r->status, $r->body);
+    }
 }
