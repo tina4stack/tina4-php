@@ -2260,6 +2260,37 @@ class Router
     }
 
     /**
+     * The auth gate's rule, in one place: does this route demand a token?
+     *
+     * enforceRouteAuth() decides with it, and getRoutes() / the MCP route_list
+     * tool report with it, so a listing can never call a route open that the
+     * gate refuses, or protected when it answers an anonymous caller.
+     *
+     * - A DevAdmin route never does; nor, in debug mode only, a gallery demo
+     *   route (ADR-0082).
+     * - A write (POST/PUT/PATCH/DELETE) does unless ->noAuth() / @noauth.
+     * - A read does only when ->secure() / @secured.
+     *
+     * @param string $method HTTP method of the request (or the route's method key)
+     * @param string $path   Request path (or the route's pattern)
+     * @param array  $route  The route record, read for devAdmin / noAuth / secure
+     */
+    public static function routeRequiresAuth(string $method, string $path, array $route): bool
+    {
+        if (!empty($route['devAdmin'])) {
+            return false;
+        }
+        if (DotEnv::isTruthy(DotEnv::getEnv('TINA4_DEBUG', 'false'))
+            && (str_starts_with($path, '/api/gallery/') || str_starts_with($path, '/gallery/'))) {
+            return false;
+        }
+        if (in_array(strtoupper($method), ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
+            return empty($route['noAuth']);
+        }
+        return !empty($route['secure']);
+    }
+
+    /**
      * Enforce the secure-by-default auth gate for a matched route.
      *
      * The dev dashboard's own routes (registered through devAdminRoutes())
@@ -2299,22 +2330,7 @@ class Router
         // ADR-0082: the gallery demo routes skip auth ONLY in debug mode. In
         // production a route under /gallery/ or /api/gallery/ is an ordinary
         // route and takes the normal auth rules.
-        $isDebugMode = DotEnv::isTruthy(DotEnv::getEnv('TINA4_DEBUG', 'false'));
-        $isDevAdmin = !empty($route['devAdmin'])
-            || ($isDebugMode && (str_starts_with($request->path, '/api/gallery/') || str_starts_with($request->path, '/gallery/')));
-        $isWriteMethod = in_array($request->method, ['POST', 'PUT', 'PATCH', 'DELETE'], true);
-        $requiresAuth = false;
-
-        if ($isDevAdmin) {
-            // Dev admin routes never require auth
-            $requiresAuth = false;
-        } elseif ($isWriteMethod) {
-            // Write routes require auth unless ->noAuth()
-            $requiresAuth = empty($route['noAuth']);
-        } else {
-            // Read routes require auth only when explicitly marked secure
-            $requiresAuth = !empty($route['secure']);
-        }
+        $requiresAuth = self::routeRequiresAuth($request->method, $request->path, $route);
 
         if ($requiresAuth) {
             // A provider-verified OIDC identity counts only while it is live
@@ -2801,7 +2817,9 @@ class Router
                     // Swagger generator's empty($route['noAuth']) was always true and
                     // a ->noAuth() write route was still documented as requiring auth.
                     'noAuth' => $route['noAuth'] ?? false,
-                    'auth_required' => $route['secure'] && !($route['noAuth'] ?? false),
+                    // The gate's own rule (routeRequiresAuth): a plain write route
+                    // is protected though it is not marked secure.
+                    'auth_required' => self::routeRequiresAuth($method, $route['pattern'], $route),
                     'handler' => $handler,
                     'module' => $module,
                     'callback' => $route['callback'],
