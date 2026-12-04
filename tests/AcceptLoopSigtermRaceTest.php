@@ -117,7 +117,7 @@ PHP);
 
         // Jitter so the signal lands at a different point of the loop each round.
         usleep(random_int(0, 2000));
-        proc_terminate($this->proc, SIGTERM);
+        proc_terminate($this->proc, \PosixSignal::TERM);
 
         $exit = null;
         $deadline = microtime(true) + 15;

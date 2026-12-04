@@ -59,11 +59,11 @@ class ResponseBinaryBodyTest extends TestCase
         $port = \FreePort::get();
         $process = proc_open(
             [PHP_BINARY, __DIR__ . '/fixtures/response_binary_body_server.php', (string)$port],
-            [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
+            [1 => ['file', \Tina4\Shell::nullDevice(), 'w'], 2 => ['file', \Tina4\Shell::nullDevice(), 'w']],
             $pipes,
             dirname(__DIR__),
             [
-                'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
+                ...\ChildEnv::platform(), 'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
                 'HOME' => getenv('HOME') ?: sys_get_temp_dir(),
                 'TINA4_OVERRIDE_CLIENT' => 'true',
                 'TINA4_SUPPRESS' => 'true',
@@ -103,7 +103,7 @@ class ResponseBinaryBodyTest extends TestCase
             $this->assertSame('application/vnd.api+json', $json['type']);
             $this->assertSame('{"a":1}', $json['body'], 'an array with an explicit type is still JSON');
         } finally {
-            proc_terminate($process, SIGKILL);
+            proc_terminate($process, \PosixSignal::KILL);
             proc_close($process);
         }
     }

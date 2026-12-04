@@ -69,7 +69,7 @@ PHP);
     private function serve(?string $corsOrigins): string
     {
         $env = [
-            'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
+            ...\ChildEnv::platform(), 'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
             'TMPDIR' => sys_get_temp_dir(),
             'TINA4_DEBUG' => 'false',
             'TINA4_SECRET' => 'issue-139-php-secret-0123456789abcdef',

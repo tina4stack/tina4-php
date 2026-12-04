@@ -126,9 +126,9 @@ PHP);
         if (is_resource(self::$proc)) {
             $status = proc_get_status(self::$proc);
             if (($status['running'] ?? false) && function_exists('posix_kill')) {
-                @posix_kill($status['pid'], SIGTERM);
+                @posix_kill($status['pid'], \PosixSignal::TERM);
             }
-            proc_terminate(self::$proc, SIGTERM);
+            proc_terminate(self::$proc, \PosixSignal::TERM);
             @proc_close(self::$proc);
             self::$proc = null;
         }

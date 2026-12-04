@@ -119,14 +119,7 @@ class WebSocketHardeningTest extends TestCase
      */
     private function makePair(): array
     {
-        $pair = @stream_socket_pair(
-            DIRECTORY_SEPARATOR === '\\' ? STREAM_PF_INET : STREAM_PF_UNIX,
-            STREAM_SOCK_STREAM,
-            STREAM_IPPROTO_IP
-        );
-        if ($pair === false) {
-            $this->markTestSkipped('stream_socket_pair not available');
-        }
+        $pair = \SocketPair::create();
         stream_set_blocking($pair[0], false);
         stream_set_blocking($pair[1], false);
         $this->pairs[] = $pair;

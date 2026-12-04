@@ -99,7 +99,7 @@ class MigrationConcurrency277Test extends TestCase
                 . ' ' . escapeshellarg($dbFile) . ' ' . escapeshellarg($migDir);
             $procs[] = proc_open(
                 $cmd,
-                [0 => ['file', '/dev/null', 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']],
+                [0 => ['file', \Tina4\Shell::nullDevice(), 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']],
                 $pipes,
                 $this->dir
             );

@@ -290,7 +290,7 @@ class KafkaIntegrationTest extends TestCase
                 usleep(400000);
                 $produce->invoke($producer, $this->topic, 'k2', '{"n":"late"}');
             } finally {
-                posix_kill(getmypid(), SIGKILL); // never return into PHPUnit in the child
+                posix_kill(getmypid(), \PosixSignal::KILL); // never return into PHPUnit in the child
             }
         }
         try {

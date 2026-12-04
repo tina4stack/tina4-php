@@ -207,7 +207,7 @@ class DualPortContractTest extends TestCase
         $this->logFiles[] = $logFile;
 
         $environment = [
-            'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
+            ...\ChildEnv::platform(), 'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
             'HOME' => getenv('HOME') ?: sys_get_temp_dir(),
             'TINA4_NO_BROWSER' => 'true', // a hand-built env inherits nothing: never open a browser
             'TINA4_OVERRIDE_CLIENT' => 'true',
@@ -223,7 +223,7 @@ class DualPortContractTest extends TestCase
         $process = proc_open(
             [PHP_BINARY, __DIR__ . '/fixtures/dual_port_server.php', (string)$port],
             [
-                0 => ['file', '/dev/null', 'r'],
+                0 => ['file', \Tina4\Shell::nullDevice(), 'r'],
                 1 => ['file', $logFile, 'a'],
                 2 => ['file', $logFile, 'a'],
             ],

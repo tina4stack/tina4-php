@@ -52,13 +52,13 @@ final class BrowserOpenGateTest extends TestCase
                 continue;
             }
             $pid = proc_get_status($server['proc'])['pid'] ?? 0;
-            proc_terminate($server['proc'], SIGTERM);
+            proc_terminate($server['proc'], \PosixSignal::TERM);
             $deadline = microtime(true) + 10;
             while (microtime(true) < $deadline && (proc_get_status($server['proc'])['running'] ?? false)) {
                 usleep(50000);
             }
             if ($pid > 0 && (proc_get_status($server['proc'])['running'] ?? false)) {
-                @posix_kill($pid, SIGKILL);
+                @posix_kill($pid, \PosixSignal::KILL);
             }
             @proc_close($server['proc']);
         }

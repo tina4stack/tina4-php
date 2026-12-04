@@ -63,7 +63,7 @@ class ServerWorkerPoolTest extends TestCase
     protected function tearDown(): void
     {
         foreach ($this->strayPids as $pid) {
-            @posix_kill($pid, SIGKILL);
+            @posix_kill($pid, \PosixSignal::KILL);
         }
         $this->strayPids = [];
         $this->stopServer();
@@ -77,10 +77,10 @@ class ServerWorkerPoolTest extends TestCase
         $status = proc_get_status($this->proc);
         if (($status['running'] ?? false) && function_exists('posix_kill')) {
             // Kill the GROUP: the supervisor has workers of its own.
-            @posix_kill(-$status['pid'], SIGTERM);
-            @posix_kill($status['pid'], SIGTERM);
+            @posix_kill(-$status['pid'], \PosixSignal::TERM);
+            @posix_kill($status['pid'], \PosixSignal::TERM);
         }
-        proc_terminate($this->proc, SIGTERM);
+        proc_terminate($this->proc, \PosixSignal::TERM);
         @proc_close($this->proc);
         $this->proc = null;
     }
@@ -380,7 +380,7 @@ PHP);
         );
 
         $victim = (int)$before[0];
-        posix_kill($victim, SIGKILL);
+        posix_kill($victim, \PosixSignal::KILL);
 
         $replaced = false;
         $deadline = microtime(true) + 15;
@@ -428,7 +428,7 @@ for (\$__i = 0; \$__i < {$strays}; \$__i++) {
     \$__pid = pcntl_fork();
     if (\$__pid === 0) {
         pcntl_exec('/bin/sleep', ['300']);
-        posix_kill(posix_getpid(), SIGKILL);   // exec failed: die without PHP shutdown
+        posix_kill(posix_getpid(), \PosixSignal::KILL);   // exec failed: die without PHP shutdown
     }
     \$__strays[] = \$__pid;
 }
@@ -454,7 +454,7 @@ PHP);
 
         // The strays exit; the supervisor reaps three pids it never spawned.
         foreach ($this->strayPids as $stray) {
-            posix_kill($stray, SIGKILL);
+            posix_kill($stray, \PosixSignal::KILL);
         }
 
         // Wait until every stray is gone from the process table, which means
@@ -490,7 +490,7 @@ PHP);
         // The guard must not have cost the real job: a WORKER that dies is
         // still replaced, back to exactly the configured size.
         $victim = $workers[0];
-        posix_kill((int)$victim, SIGKILL);
+        posix_kill((int)$victim, \PosixSignal::KILL);
         $replaced = false;
         $deadline = microtime(true) + 15;
         while (microtime(true) < $deadline) {

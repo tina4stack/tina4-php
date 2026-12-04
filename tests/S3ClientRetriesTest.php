@@ -97,7 +97,7 @@ final class S3ClientRetriesTest extends TestCase
         try {
             $fn($port);
         } finally {
-            posix_kill($pid, SIGKILL);
+            posix_kill($pid, \PosixSignal::KILL);
             pcntl_waitpid($pid, $status);
         }
         $seen = array_values(array_filter(explode("\n", (string)file_get_contents($log)), 'strlen'));

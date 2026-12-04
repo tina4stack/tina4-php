@@ -127,10 +127,15 @@ final class TestServer
     {
         $port = self::freePort();
 
-        $cmd = 'exec ' . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($script) . ' ' . $port;
+        // Same split as start(): `exec` is a POSIX shell builtin, and cmd.exe has
+        // none, so on Windows the argv array runs php directly with no shell.
+        $argv = [PHP_BINARY, $script, (string)$port];
         foreach ($args as $arg) {
-            $cmd .= ' ' . escapeshellarg((string)$arg);
+            $argv[] = (string)$arg;
         }
+        $cmd = PHP_OS_FAMILY === 'Windows'
+            ? $argv
+            : 'exec ' . implode(' ', array_map('escapeshellarg', $argv));
 
         return self::launch($cmd, $port, $env, $cwd ?? dirname($script));
     }

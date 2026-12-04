@@ -163,7 +163,7 @@ class DevSurfaceContractTest extends TestCase
     public function testASymlinkToDotenvIsRefused(): void
     {
         DevAdmin::register();
-        symlink($this->projectDir . '/.env', $this->projectDir . '/innocent.txt');
+        \TestLink::symlink($this->projectDir . '/.env', $this->projectDir . '/innocent.txt');
         $resp = $this->dispatch('GET', '/__dev/api/file?path=innocent.txt');
         $this->assertSame(403, $resp->getStatusCode());
         $this->assertStringNotContainsString(self::SECRET, $resp->getBody());
@@ -173,7 +173,7 @@ class DevSurfaceContractTest extends TestCase
     {
         DevAdmin::register();
         $outside = $this->baseDir . '/app-sibling/missing.txt';
-        symlink($outside, $this->projectDir . '/dangling.txt');
+        \TestLink::symlink($outside, $this->projectDir . '/dangling.txt', false);
         $response = $this->dispatch('POST', '/__dev/api/file/save', [], '127.0.0.1',
             ['path' => 'dangling.txt', 'content' => 'x']);
         $this->assertContains($response->getStatusCode(), [400, 403]);
@@ -446,7 +446,7 @@ class DevSurfaceContractTest extends TestCase
     {
         $port = FreePort::get();
         $env = [
-            'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
+            ...\ChildEnv::platform(), 'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
             'HOME' => getenv('HOME') ?: sys_get_temp_dir(),
             'TINA4_OVERRIDE_CLIENT' => 'true',
             'TINA4_SUPPRESS' => 'true',
@@ -457,7 +457,7 @@ class DevSurfaceContractTest extends TestCase
             'TINA4_NO_BROWSER' => 'true',
         ];
         $proc = proc_open([PHP_BINARY, __DIR__ . '/fixtures/dual_port_server.php', (string) $port],
-            [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'a'], 2 => ['file', '/dev/null', 'a']],
+            [0 => ['file', \Tina4\Shell::nullDevice(), 'r'], 1 => ['file', \Tina4\Shell::nullDevice(), 'a'], 2 => ['file', \Tina4\Shell::nullDevice(), 'a']],
             $pipes, dirname(__DIR__), $env);
         $this->assertIsResource($proc);
         $this->spawned[] = $proc;

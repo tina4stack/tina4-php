@@ -127,7 +127,7 @@ PHP);
             $pipes,
             $this->projectDir,
             [
-                'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
+                ...\ChildEnv::platform(), 'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
                 'TMPDIR' => sys_get_temp_dir(),
                 'PHP_INI_SCAN_DIR' => (string) getenv('PHP_INI_SCAN_DIR'),
                 'TINA4_DEBUG' => 'false',

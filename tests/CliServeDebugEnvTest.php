@@ -129,7 +129,7 @@ class CliServeDebugEnvTest extends TestCase
             }
             $log = $dir . '/serve.log';
             $ownServer = '~Server:\s+http://\S*:' . $port . '\b~';
-            $process = proc_open($cmd, [0 => ['file', '/dev/null', 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']], $pipes, $dir, $env);
+            $process = proc_open($cmd, [0 => ['file', \Tina4\Shell::nullDevice(), 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']], $pipes, $dir, $env);
             $this->assertIsResource($process);
             try {
                 $deadline = microtime(true) + 20;

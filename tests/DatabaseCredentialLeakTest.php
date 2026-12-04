@@ -527,7 +527,7 @@ class DatabaseCredentialLeakTest extends TestCase
 
         $project = sys_get_temp_dir() . '/tina4_console_leak_' . uniqid();
         mkdir($project, 0755, true);
-        symlink(dirname(__DIR__) . '/vendor', $project . '/vendor');
+        \TestLink::directory(dirname(__DIR__) . '/vendor', $project . '/vendor');
         $binary = dirname(__DIR__) . '/bin/tina4php';
 
         try {
@@ -537,8 +537,11 @@ class DatabaseCredentialLeakTest extends TestCase
                 'TINA4_DATABASE_URL=' . $this->pgUrl(self::pgPassword()) . "\n"
             );
             $connected = (string) shell_exec(
-                'cd ' . escapeshellarg($project) . ' && '
-                . escapeshellcmd(PHP_BINARY) . ' ' . escapeshellarg($binary) . ' console < /dev/null 2>&1'
+                \Tina4\Shell::inDirectory(
+                    $project,
+                    escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($binary)
+                    . ' console < ' . \Tina4\Shell::nullDevice() . ' 2>&1'
+                )
             );
 
             $this->assertStringContainsString('Database: postgres://', $connected);
@@ -557,8 +560,11 @@ class DatabaseCredentialLeakTest extends TestCase
                 'TINA4_DATABASE_URL=' . $this->pgUrl(self::SENTINEL_PLAIN) . "\n"
             );
             $failed = (string) shell_exec(
-                'cd ' . escapeshellarg($project) . ' && '
-                . escapeshellcmd(PHP_BINARY) . ' ' . escapeshellarg($binary) . ' console < /dev/null 2>&1'
+                \Tina4\Shell::inDirectory(
+                    $project,
+                    escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($binary)
+                    . ' console < ' . \Tina4\Shell::nullDevice() . ' 2>&1'
+                )
             );
 
             $this->assertStringContainsString('Database: failed', $failed);
@@ -568,7 +574,7 @@ class DatabaseCredentialLeakTest extends TestCase
             $this->assertStringContainsString(self::pgDatabase(), $failed);
         } finally {
             @unlink($project . '/.env');
-            @unlink($project . '/vendor');
+            \TestLink::remove($project . '/vendor');
             foreach (glob($project . '/*') ?: [] as $leftover) {
                 if (is_dir($leftover)) {
                     foreach (glob($leftover . '/*') ?: [] as $inner) {

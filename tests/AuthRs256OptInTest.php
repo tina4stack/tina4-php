@@ -147,7 +147,7 @@ class AuthRs256OptInTest extends TestCase
         }
         $command[] = $script;
 
-        $descriptors = [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+        $descriptors = [0 => ['file', \Tina4\Shell::nullDevice(), 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
         $pipes = [];
         $proc = proc_open($command, $descriptors, $pipes);
         $this->assertIsResource($proc, 'could not start a child interpreter');
@@ -850,7 +850,7 @@ class AuthRs256OptInTest extends TestCase
         }
         $command[] = $script;
 
-        $descriptors = [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+        $descriptors = [0 => ['file', \Tina4\Shell::nullDevice(), 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
         $pipes = [];
         $proc = proc_open($command, $descriptors, $pipes);
         $this->assertIsResource($proc);

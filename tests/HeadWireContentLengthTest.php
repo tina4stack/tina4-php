@@ -77,7 +77,7 @@ class HeadWireContentLengthTest extends TestCase
         $log = $dir . '/serve.log';
         $cmd = 'exec ' . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($cli)
             . ' serve --host 127.0.0.1 --port ' . $port . ' --no-browser';
-        $process = proc_open($cmd, [0 => ['file', '/dev/null', 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']], $pipes, $dir, $env);
+        $process = proc_open($cmd, [0 => ['file', \Tina4\Shell::nullDevice(), 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']], $pipes, $dir, $env);
         $this->assertIsResource($process);
         try {
             $ready = false;

@@ -51,7 +51,7 @@ final class CspNonceInlineTest extends TestCase
         file_put_contents(self::$dir . '/src/routes/.keep', '');
 
         self::$server = TestServer::start(self::$dir . '/index.php', [
-            'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
+            ...\ChildEnv::platform(), 'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
             'TMPDIR' => sys_get_temp_dir(),
             'TINA4_DEBUG' => 'true',
             'TINA4_AUTO_MIGRATE' => 'false',

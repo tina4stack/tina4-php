@@ -455,7 +455,7 @@ class StaticFilesTest extends TestCase
         $secret = $this->tempDir . '/outside-secret.txt';
         file_put_contents($secret, 'SUPER SECRET');
         $link = $this->tempDir . '/src/public/leak.txt';
-        $this->assertTrue(@symlink($secret, $link), 'symlink() must succeed for this test');
+        \TestLink::symlink($secret, $link);
 
         $response = StaticFiles::tryServe('/leak.txt', $this->tempDir);
         $this->assertNull($response, 'a symlink whose realpath escapes the public dir must be refused');

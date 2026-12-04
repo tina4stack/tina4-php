@@ -167,7 +167,7 @@ class DevPeerGate279Test extends TestCase
         $cmd = 'exec ' . escapeshellarg(PHP_BINARY) . ' -S 0.0.0.0:' . $port . ' ' . escapeshellarg($fixture);
         $proc = proc_open(
             $cmd,
-            [0 => ['file', '/dev/null', 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']],
+            [0 => ['file', \Tina4\Shell::nullDevice(), 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']],
             $pipes,
             dirname($fixture),
             $env

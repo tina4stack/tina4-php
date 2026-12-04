@@ -162,7 +162,7 @@ try { $fresh->execute("DROP TABLE {$table}"); } catch (\Throwable) {}
 PHP
             . "\n" . PhpChild::reportSource('$report');
 
-        $environment = ['PATH' => getenv('PATH') ?: '/usr/bin:/bin', 'TMPDIR' => sys_get_temp_dir(), 'TINA4_DEBUG' => 'false'];
+        $environment = [...\ChildEnv::platform(), 'PATH' => getenv('PATH') ?: '/usr/bin:/bin', 'TMPDIR' => sys_get_temp_dir(), 'TINA4_DEBUG' => 'false'];
         $result = PhpChild::runWithoutExtensions($without, $source, $environment);
         $this->assertIsArray($result['report'], "{$leg}: the child produced no report:\n{$result['stdout']}\n{$result['stderr']}");
         foreach ($without as $extension) {

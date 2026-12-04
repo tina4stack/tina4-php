@@ -559,11 +559,9 @@ class MCPTest extends TestCase
         $lab = \TempPath::dir('mcp_link_');
         mkdir($lab . '/proj/src/public', 0755, true);
         mkdir($lab . '/outside', 0755, true);
-        if (!@symlink($lab . '/outside', $lab . '/proj/linkdir')) {
-            $this->markTestSkipped('this platform cannot create a symlink here');
-        }
-        symlink($lab . '/outside/dangle.txt', $lab . '/proj/dangle.txt');
-        symlink($lab . '/outside', $lab . '/proj/src/public/pub');
+        \TestLink::symlink($lab . '/outside', $lab . '/proj/linkdir');
+        \TestLink::symlink($lab . '/outside/dangle.txt', $lab . '/proj/dangle.txt', false);
+        \TestLink::symlink($lab . '/outside', $lab . '/proj/src/public/pub');
         $server = new McpServer('/test-sandbox-link', 'Sandbox Link Test');
         $oldCwd = getcwd();
         chdir($lab . '/proj');
@@ -599,10 +597,8 @@ class MCPTest extends TestCase
         $lab = \TempPath::dir('mcp_dangle_');
         mkdir($lab . '/proj/data', 0755, true);
         mkdir($lab . '/outside/deep', 0755, true);
-        if (!@symlink($lab . '/outside/deep', $lab . '/proj/linkdir')) {
-            $this->markTestSkipped('this platform cannot create a symlink here');
-        }
-        symlink($link, $lab . '/proj/alias.txt');
+        \TestLink::symlink($lab . '/outside/deep', $lab . '/proj/linkdir');
+        \TestLink::symlink($link, $lab . '/proj/alias.txt', false);
         $server = new McpServer('/test-sandbox-dangle', 'Sandbox Dangle Test');
         $oldCwd = getcwd();
         chdir($lab . '/proj');
