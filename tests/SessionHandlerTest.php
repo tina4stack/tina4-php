@@ -286,6 +286,7 @@ class SessionHandlerTest extends TestCase
         return new ValkeySessionHandler([
             'host' => \ServiceEnv::host(\ServiceEnv::valkeyUrl()),
             'port' => \ServiceEnv::port(\ServiceEnv::valkeyUrl()),
+            'db' => \ServiceEnv::db(\ServiceEnv::valkeyUrl()),
             'ttl' => $ttl,
             'keyPrefix' => $prefix,
         ]);
@@ -431,6 +432,7 @@ class SessionHandlerTest extends TestCase
         return new RedisSessionHandler([
             'host' => \ServiceEnv::host(\ServiceEnv::redisUrl()),
             'port' => \ServiceEnv::port(\ServiceEnv::redisUrl()),
+            'db' => \ServiceEnv::db(\ServiceEnv::redisUrl()),
             'ttl' => $ttl,
             'keyPrefix' => $prefix,
         ]);

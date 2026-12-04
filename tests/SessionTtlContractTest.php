@@ -150,8 +150,8 @@ class SessionTtlContractTest extends TestCase
         // for "no such key", and the failure read "redis stored now+-2s" as
         // though the handler had written the wrong deadline. It had not; the
         // probe was looking in the wrong database.
-        $this->redisDatabase = (int)(getenv('TINA4_SESSION_REDIS_DB') ?: 0);
-        $this->valkeyDatabase = (int)(getenv('TINA4_SESSION_VALKEY_DB') ?: 0);
+        $this->redisDatabase = (int)(getenv('TINA4_SESSION_REDIS_DB') ?: \ServiceEnv::db(\ServiceEnv::redisUrl()));
+        $this->valkeyDatabase = (int)(getenv('TINA4_SESSION_VALKEY_DB') ?: \ServiceEnv::db(\ServiceEnv::valkeyUrl()));
 
         $this->memcachedHost = getenv('TINA4_SESSION_MEMCACHED_HOST')
             ?: (getenv('TINA4_TEST_MEMCACHED_HOST') ?: '127.0.0.1');

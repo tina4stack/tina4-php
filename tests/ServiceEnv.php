@@ -84,6 +84,12 @@ final class ServiceEnv
         return (int)(parse_url($url, PHP_URL_PORT) ?: 0);
     }
 
+    /** The Redis/Valkey database index a URL names (`redis://h:p/2` -> 2), 0 when none. */
+    public static function db(string $url): int
+    {
+        return (int) ltrim((string) (parse_url($url, PHP_URL_PATH) ?? ''), '/');
+    }
+
     /** True when a TCP connect to the URL's host:port succeeds. */
     public static function reachable(string $url, float $timeout = 1.0): bool
     {
@@ -97,11 +103,14 @@ final class ServiceEnv
     }
 
     /**
-     * The URL re-spelled with $scheme, the same userinfo/host/port, and $path
-     * (e.g. '/1' for a Redis DB index). The lab spells Valkey `redis://`; the
-     * cache factory wants `valkey://`.
+     * The URL re-spelled with $scheme, the same userinfo/host/port, and its own
+     * path - or $defaultPath (e.g. '/1' for a Redis DB index) only when the URL
+     * names none. The coordinate's DB index wins: the lab gives each framework
+     * its own Redis/Valkey database, and a test that forced '/1' would share
+     * it with every other suite. The lab spells Valkey `redis://`; the cache
+     * factory wants `valkey://`.
      */
-    public static function rebuild(string $url, ?string $scheme = null, ?string $path = null, ?string $userinfo = null): string
+    public static function rebuild(string $url, ?string $scheme = null, ?string $defaultPath = null, ?string $userinfo = null): string
     {
         $p = parse_url($url) ?: [];
         $auth = $userinfo;
@@ -112,6 +121,6 @@ final class ServiceEnv
         return ($scheme ?? ($p['scheme'] ?? 'tcp')) . '://'
             . ($auth !== null && $auth !== '' ? $auth . '@' : '')
             . self::host($url) . ':' . self::port($url)
-            . ($path ?? ($p['path'] ?? ''));
+            . ((isset($p['path']) && $p['path'] !== '' && $p['path'] !== '/') ? $p['path'] : ($defaultPath ?? ''));
     }
 }
