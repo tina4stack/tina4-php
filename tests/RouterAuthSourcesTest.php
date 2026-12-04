@@ -300,22 +300,26 @@ class RouterAuthSourcesTest extends TestCase
         $this->assertEquals(['reloaded' => true], json_decode($response->getBody(), true));
     }
 
-    public function testGalleryWriteRouteBypassesAuthGateInDebug(): void
+    public function testGalleryDemoWriteRouteSkipsAuthGateInDebug(): void
     {
         $oldEnv = $_ENV['TINA4_DEBUG'] ?? null;
         $oldValue = getenv('TINA4_DEBUG');
         $_ENV['TINA4_DEBUG'] = 'true';
         putenv('TINA4_DEBUG=true');
         try {
-        // Sibling prefix check in the same guard — /api/gallery/ and
-        // /gallery/ must use $request->path too.
-        Router::post('/api/gallery/deploy', fn($rq, $rs) => $rs->json(['ok' => true]));
+        // A shipped demo (registered through galleryRoutes()) answers without
+        // a token in debug mode; an application route under the same path
+        // prefix keeps the normal rules.
+        Router::galleryRoutes(function (): void {
+            Router::post('/api/gallery/deploy', fn($rq, $rs) => $rs->json(['ok' => true]));
+        });
+        Router::post('/api/gallery/own', fn($rq, $rs) => $rs->json(['ok' => true]));
 
-        $request = $this->createRequest('POST', '/api/gallery/deploy');
-        $response = $this->dispatchInner($request, new Response(true));
+        $response = $this->dispatchInner($this->createRequest('POST', '/api/gallery/deploy'), new Response(true));
+        $this->assertEquals(200, $response->getStatusCode(), 'a gallery demo write route must not be 401 in debug');
 
-        $this->assertNotEquals(401, $response->getStatusCode(), '/api/gallery write route must NOT be 401 by the auth gate');
-        $this->assertEquals(200, $response->getStatusCode());
+        $response = $this->dispatchInner($this->createRequest('POST', '/api/gallery/own'), new Response(true));
+        $this->assertEquals(401, $response->getStatusCode(), 'an application route under /api/gallery/ must keep the auth gate');
         } finally {
             if ($oldEnv === null) unset($_ENV['TINA4_DEBUG']); else $_ENV['TINA4_DEBUG'] = $oldEnv;
             putenv($oldValue === false ? 'TINA4_DEBUG' : 'TINA4_DEBUG=' . $oldValue);

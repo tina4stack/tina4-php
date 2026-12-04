@@ -12,6 +12,10 @@
  * Gallery: REST API — simple JSON endpoints.
  */
 
+// Registered as gallery demos: in debug mode (TINA4_DEBUG=true) they answer
+// without a token so the demo can be tried; otherwise the normal auth rules apply.
+\Tina4\Router::galleryRoutes(function (): void {
+
 \Tina4\Router::get('/api/gallery/hello', function (\Tina4\Request $request, \Tina4\Response $response) {
     return $response->json(['message' => 'Hello from Tina4!', 'method' => 'GET']);
 });
@@ -24,4 +28,6 @@
 \Tina4\Router::post('/api/gallery/hello', function (\Tina4\Request $request, \Tina4\Response $response) {
     $data = $request->body ?? [];
     return $response->json(['echo' => $data, 'method' => 'POST'], 201);
+});
+
 });
