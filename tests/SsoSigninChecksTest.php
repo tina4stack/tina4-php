@@ -127,6 +127,11 @@ final class SsoSigninChecksTest extends TestCase
         file_put_contents(self::$stateDir . '/state.json', json_encode($this->state, JSON_UNESCAPED_SLASHES));
     }
 
+    private function jwksFetches(): int
+    {
+        return is_file(self::$stateDir . '/fetches') ? (int)file_get_contents(self::$stateDir . '/fetches') : 0;
+    }
+
     private function claims(string $nonce, array $overrides = []): array
     {
         $claims = array_replace(['iss' => self::$server->base(), 'aud' => self::CLIENT_ID, 'sub' => self::SUBJECT,
@@ -191,6 +196,8 @@ final class SsoSigninChecksTest extends TestCase
     public static function refusedIdTokens(): array
     {
         return [
+            'unsigned' => [fn (self $t) => fn ($n) => self::sign($t->claims($n), alg: 'none'), 'algorithm is not allowed'],
+            'signed by an unpublished key' => [fn (self $t) => fn ($n) => self::sign($t->claims($n), 'k2'), 'signature is invalid'],
             'from another issuer' => [fn (self $t) => fn ($n) => self::sign($t->claims($n, ['iss' => 'https://issuer.invalid'])), 'issuer mismatch'],
             'for another audience' => [fn (self $t) => fn ($n) => self::sign($t->claims($n, ['aud' => 'another-app'])), 'audience mismatch'],
             'for another authorized party' => [fn (self $t) => fn ($n) => self::sign($t->claims($n, ['azp' => 'another-app'])), 'authorized party'],
@@ -209,6 +216,21 @@ final class SsoSigninChecksTest extends TestCase
         $this->assertSame(400, $response->status, $response->body);
         $this->assertStringContainsString($error, $response->json()['message'] ?? '');
         $this->assertSame(401, $this->client->get('/me', $cookie)->status);
+    }
+
+    public function testIntrospectionModeRefetchesTheKeySetForAnUnknownKid(): void
+    {
+        [$response] = $this->signIn();
+        $this->assertSame(302, $response->status, $response->body);
+        $this->assertSame(1, $this->jwksFetches());
+        $this->state['keys'] = [self::$keys['k2']['jwk']];
+        $this->saveState();
+        [$response] = $this->signIn(fn ($n) => self::sign($this->claims($n), 'k2', 'k2'));
+        $this->assertSame(302, $response->status, $response->body);
+        $this->assertSame(2, $this->jwksFetches());
+        [$response] = $this->signIn(fn ($n) => self::sign($this->claims($n), 'k2', 'k2'));
+        $this->assertSame(302, $response->status, $response->body);
+        $this->assertSame(2, $this->jwksFetches(), 'a known kid is served from the cache');
     }
 
     // ── the callback state ───────────────────────────────────────────────────
