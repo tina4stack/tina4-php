@@ -135,13 +135,19 @@ class LoggerFixtureContractTest extends TestCase
     // logger-configuration (LOG-C01..C10)
     // ═══════════════════════════════════════════════════════════════
 
+    /** Log joins with DIRECTORY_SEPARATOR: compare paths, not slash style. */
+    private static function slashes(?string $path): ?string
+    {
+        return $path === null ? null : str_replace(chr(92), '/', $path);
+    }
+
     public function testLoggerDefaultsWithoutEnvironment(): void
     {
         $cfg = Log::configuration();
         $this->assertSame('INFO', $cfg['level']);
         $this->assertSame('json', $cfg['format']);
         $this->assertSame('stdout', $cfg['output']);
-        $this->assertSame($this->tempDir . '/logs', $cfg['log_dir']);
+        $this->assertSame(self::slashes($this->tempDir . '/logs'), self::slashes($cfg['log_dir']));
         $this->assertNull($cfg['log_file']);
         $this->assertSame(10485760, $cfg['rotate_size']);
         $this->assertSame(5, $cfg['rotate_keep']);
@@ -225,15 +231,15 @@ class LoggerFixtureContractTest extends TestCase
         $this->assertSame('stdout', $cfg['output']);
         $this->assertTrue($cfg['stdout_enabled']);
         $this->assertFalse($cfg['file_enabled']);
-        $this->assertSame($this->tempDir . '/logs/app.log', $cfg['log_file']);
+        $this->assertSame(self::slashes($this->tempDir . '/logs/app.log'), self::slashes($cfg['log_file']));
     }
 
     public function testRelativeAndAbsolutePathsResolveWithoutGuessing(): void
     {
         Log::configure(logDir: 'var/log', logFile: 'app.data', output: 'file');
         $cfg = Log::configuration();
-        $this->assertSame($this->tempDir . '/var/log', $cfg['log_dir']);
-        $this->assertSame($this->tempDir . '/var/log/app.data', $cfg['log_file']);
+        $this->assertSame(self::slashes($this->tempDir . '/var/log'), self::slashes($cfg['log_dir']));
+        $this->assertSame(self::slashes($this->tempDir . '/var/log/app.data'), self::slashes($cfg['log_file']));
         $this->assertSame('single', $cfg['layout']);
     }
 
@@ -567,6 +573,9 @@ class LoggerFixtureContractTest extends TestCase
 
     public function testAnsiExistsOnlyOnInteractiveTextStdout(): void
     {
+        if (PHP_OS_FAMILY === 'Windows') {
+            $this->markTestSkipped("[needs:os=posix] proc_open's ['pty'] descriptor is POSIX-only; PHP cannot open a pseudo-console on Windows");
+        }
         $bootstrap = __DIR__ . '/../vendor/autoload.php';
 
         $runInPty = function (string $format) use ($bootstrap): string {
@@ -823,20 +832,33 @@ class LoggerFixtureContractTest extends TestCase
 
     public function testConcurrentProcessesPreserveRecordsAndRetention(): void
     {
-        if (!function_exists('pcntl_fork')) {
-            $this->markTestSkipped('pcntl not available');
-        }
         // PHP has no in-process thread primitive; LogFileSink's flock() also
         // serialises real OS processes, so this uses REAL pcntl_fork()
         // children -- exceeding Decision 20's thread-only floor with the
-        // stronger guarantee PHP's own chosen implementation provides.
+        // stronger guarantee PHP's own chosen implementation provides. Without
+        // pcntl (Windows) the children are spawned php processes writing the
+        // same file (fixtures/log_writer_child.php).
         Log::configure(level: 'ALL', output: 'file', logDir: $this->tempDir, rotateSize: 4096, rotateKeep: 2, format: 'json');
         Log::info('prime the sink so children see an already-open target');
 
         $nProcesses = 4;
         $perProcess = 100;
         $pids = [];
-        for ($p = 0; $p < $nProcesses; $p++) {
+        if (!function_exists('pcntl_fork')) {
+            $children = [];
+            for ($p = 0; $p < $nProcesses; $p++) {
+                $children[] = proc_open(
+                    [PHP_BINARY, __DIR__ . '/fixtures/log_writer_child.php', $this->tempDir, (string) $p, (string) $perProcess],
+                    [0 => ['file', \Tina4\Shell::nullDevice(), 'r'], 1 => ['file', \Tina4\Shell::nullDevice(), 'w'], 2 => ['file', \Tina4\Shell::nullDevice(), 'w']],
+                    $pipes
+                );
+            }
+            foreach ($children as $child) {
+                $this->assertIsResource($child);
+                $this->assertSame(0, proc_close($child));
+            }
+        }
+        for ($p = 0; $p < $nProcesses && function_exists('pcntl_fork'); $p++) {
             $pid = pcntl_fork();
             if ($pid === -1) {
                 $this->fail('fork failed');
@@ -984,7 +1006,9 @@ class LoggerFixtureContractTest extends TestCase
     public function testForkedChildDiscardsInheritedLoggerState(): void
     {
         if (!function_exists('pcntl_fork')) {
-            $this->markTestSkipped('pcntl not available');
+            // The case IS fork(): a child born holding a copy of the parent's
+            // logger. A spawned process inherits no PHP state at all.
+            $this->markTestSkipped('[needs:os=posix] fork() inheritance: Windows has no fork, so no child inherits logger state');
         }
         Log::configure(output: 'file', logDir: $this->tempDir);
         Log::setRequestId('parent');
@@ -1104,73 +1128,58 @@ class LoggerFixtureContractTest extends TestCase
         $this->assertStringContainsString('second attempt succeeds', file_get_contents($this->tempDir . '/tina4.log'));
     }
 
+    /**
+     * Start a REAL other process that holds an exclusive flock() on $lockPath
+     * until $releaseFlag exists, and wait until it holds it. A spawned process
+     * (fixtures/flock_holder.php), not pcntl_fork, so this runs on every OS.
+     *
+     * @return resource the holder's process handle
+     */
+    private function spawnLockHolder(string $lockPath, string $releaseFlag): mixed
+    {
+        $ready = $lockPath . '.ready';
+        @unlink($ready);
+        $proc = proc_open(
+            [PHP_BINARY, __DIR__ . '/fixtures/flock_holder.php', $lockPath, $releaseFlag, $ready],
+            [0 => ['file', \Tina4\Shell::nullDevice(), 'r'], 1 => ['file', \Tina4\Shell::nullDevice(), 'w'], 2 => ['file', \Tina4\Shell::nullDevice(), 'w']],
+            $pipes
+        );
+        $this->assertIsResource($proc, 'could not start the lock holder');
+        $until = microtime(true) + 15;
+        while (!is_file($ready)) {
+            $this->assertLessThan($until, microtime(true), 'the lock holder never took the lock');
+            usleep(20000);
+        }
+        @unlink($ready);
+
+        return $proc;
+    }
+
     public function testLockTimeoutFollowsSinkFailurePolicy(): void
     {
-        if (!function_exists('pcntl_fork')) {
-            $this->markTestSkipped('pcntl not available');
-        }
-        // PHP's lock is a real flock() on `<file>.pid-lock`, held across
-        // real OS processes -- so "another process holds the lock" is
-        // realised literally here via pcntl_fork(), rather than a
-        // same-process substitute.
+        // PHP's lock is a real flock() on `<file>.pid-lock`, held across real
+        // OS processes -- so "another process holds the lock" is realised
+        // literally here by a second process, never a same-process substitute.
         Log::configure(strict: false, output: 'file', logDir: $this->tempDir);
         $lockPath = $this->tempDir . '/tina4.log.pid-lock';
         $releaseFlag = $this->tempDir . '/release_lock';
 
-        $pid = pcntl_fork();
-        if ($pid === -1) {
-            $this->fail('fork failed');
-        }
-        if ($pid === 0) {
-            // A forked child MUST exit unconditionally -- see the comment in
-            // testConcurrentProcessesPreserveRecordsAndRetention.
-            try {
-                $fh = fopen($lockPath, 'c');
-                flock($fh, LOCK_EX);
-                while (!is_file($releaseFlag)) {
-                    usleep(20000);
-                }
-                flock($fh, LOCK_UN);
-                fclose($fh);
-            } catch (\Throwable $e) {
-                fwrite(STDERR, "lock-holder child error: {$e}\n");
-            } finally {
-                exit(0);
-            }
-        }
-        usleep(200000); // let the child acquire the lock first
-
+        $holder = $this->spawnLockHolder($lockPath, $releaseFlag);
         $start = microtime(true);
         Log::info('non-strict under lock contention'); // must not raise
         $elapsed = microtime(true) - $start;
         touch($releaseFlag);
-        pcntl_waitpid($pid, $status);
+        proc_close($holder);
         $this->assertLessThan(Log::LOCK_TIMEOUT_SECONDS + 2.0, $elapsed, 'wait must be bounded');
         @unlink($releaseFlag);
 
         Log::reset();
         Log::configure(strict: true, output: 'file', logDir: $this->tempDir . '/strict');
         $lockPath2 = $this->tempDir . '/strict/tina4.log.pid-lock';
-        $pid2 = pcntl_fork();
-        if ($pid2 === -1) {
-            $this->fail('fork failed');
+        if (!is_dir(dirname($lockPath2))) {
+            mkdir(dirname($lockPath2), 0777, true);
         }
-        if ($pid2 === 0) {
-            try {
-                $fh = fopen($lockPath2, 'c');
-                flock($fh, LOCK_EX);
-                while (!is_file($releaseFlag)) {
-                    usleep(20000);
-                }
-                flock($fh, LOCK_UN);
-                fclose($fh);
-            } catch (\Throwable $e) {
-                fwrite(STDERR, "lock-holder child error: {$e}\n");
-            } finally {
-                exit(0);
-            }
-        }
-        usleep(200000);
+        $holder2 = $this->spawnLockHolder($lockPath2, $releaseFlag);
         try {
             Log::info('strict under lock contention');
             $this->fail('expected LogWriteError');
@@ -1178,7 +1187,7 @@ class LoggerFixtureContractTest extends TestCase
             $this->assertSame('lock', $e->operation);
         } finally {
             touch($releaseFlag);
-            pcntl_waitpid($pid2, $status2);
+            proc_close($holder2);
             @unlink($releaseFlag);
         }
     }

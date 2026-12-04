@@ -84,7 +84,8 @@ class LiveReloadTest extends TestCase
     private function tracksSuffix(Server $server, string $suffix): bool
     {
         foreach ($this->trackedFiles($server) as $path) {
-            if (str_ends_with($path, $suffix)) {
+            // The watcher records native paths (src\handler.php on Windows).
+            if (str_ends_with(str_replace(chr(92), '/', $path), $suffix)) {
                 return true;
             }
         }
