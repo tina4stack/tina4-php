@@ -2003,12 +2003,19 @@ HTML;
 
     /**
      * Find the first available port starting from $start.
+     *
+     * The probe BINDS without LISTENING. A listening probe accepted any client
+     * that connected during boot into its backlog and then dropped it when the
+     * probe closed, so a health check (or a browser) that raced the boot was
+     * told the server was up and then had its request reset. Measured on
+     * Windows, where the dropped connection lingered ~0.4s before the reset.
+     * Bind alone still fails on a port another socket holds.
      */
     private static function findAvailablePort(int $start, int $maxTries = 10): int
     {
         for ($i = 0; $i < $maxTries; $i++) {
             $port = $start + $i;
-            $socket = @stream_socket_server("tcp://127.0.0.1:{$port}", $errno, $errstr);
+            $socket = @stream_socket_server("tcp://127.0.0.1:{$port}", $errno, $errstr, STREAM_SERVER_BIND);
             if ($socket !== false) {
                 fclose($socket);
                 return $port;
