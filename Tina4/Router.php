@@ -2287,6 +2287,43 @@ class Router
     }
 
     /**
+     * Whether the gate asks this request for a token on this route.
+     *
+     * - A route is the dashboard's when DevAdmin registered it, not when its
+     *   path starts with "/__dev": that prefix test also opened any write route
+     *   of the application's own named /__developer, /__devices or /__dev/anything.
+     *   The dashboard's routes never need a token.
+     * - ADR-0082: the gallery demo routes skip auth ONLY in debug mode. A demo
+     *   is a route registered through galleryRoutes(), not any route whose path
+     *   starts with /gallery/ or /api/gallery/: the application's own routes
+     *   under those paths take the normal auth rules, debug or not.
+     * - A role or permission guard always needs a token, whatever order
+     *   ->noAuth() and ->role()/->can() were chained in: without one the guard
+     *   could never be satisfied.
+     * - Write routes need one unless ->noAuth(); reads only when ->secure().
+     *
+     * @param array   $route   The matched route
+     * @param Request $request The incoming request (its method decides read vs write)
+     * @return bool True when the request must carry a token
+     */
+    private static function routeNeedsToken(array $route, Request $request): bool
+    {
+        if (!empty($route['devAdmin'])) {
+            return false;
+        }
+        if (!empty($route['gallery']) && DotEnv::isTruthy(DotEnv::getEnv('TINA4_DEBUG', 'false'))) {
+            return false;
+        }
+        if (!empty($route['roles']) || !empty($route['perms'])) {
+            return true;
+        }
+        if (in_array($request->method, ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
+            return empty($route['noAuth']);
+        }
+        return !empty($route['secure']);
+    }
+
+    /**
      * Enforce the secure-by-default auth gate for a matched route.
      *
      * The dev dashboard's own routes (registered through devAdminRoutes())
@@ -2319,35 +2356,7 @@ class Router
         // attached. Middleware is now purely additive — developers
         // explicitly open routes with ->noAuth() and lock GETs with
         // ->secure().
-        // A route is the dashboard's when DevAdmin registered it, not when its
-        // path starts with "/__dev": that prefix test also opened any write
-        // route of the application's own named /__developer, /__devices or
-        // /__dev/anything.
-        // ADR-0082: the gallery demo routes skip auth ONLY in debug mode. A
-        // demo is a route registered through galleryRoutes(), not any route
-        // whose path starts with /gallery/ or /api/gallery/: the application's
-        // own routes under those paths take the normal auth rules, debug or not.
-        $isGalleryDemo = !empty($route['gallery'])
-            && DotEnv::isTruthy(DotEnv::getEnv('TINA4_DEBUG', 'false'));
-        $isDevAdmin = !empty($route['devAdmin']) || $isGalleryDemo;
-        $isWriteMethod = in_array($request->method, ['POST', 'PUT', 'PATCH', 'DELETE'], true);
-        $requiresAuth = false;
-
-        if ($isDevAdmin) {
-            // Dev admin routes never require auth
-            $requiresAuth = false;
-        } elseif (!empty($route['roles']) || !empty($route['perms'])) {
-            // A role or permission guard always needs a token, whatever order
-            // ->noAuth() and ->role()/->can() were chained in: without one the
-            // guard could never be satisfied.
-            $requiresAuth = true;
-        } elseif ($isWriteMethod) {
-            // Write routes require auth unless ->noAuth()
-            $requiresAuth = empty($route['noAuth']);
-        } else {
-            // Read routes require auth only when explicitly marked secure
-            $requiresAuth = !empty($route['secure']);
-        }
+        $requiresAuth = self::routeNeedsToken($route, $request);
 
         if ($requiresAuth) {
             // A provider-verified OIDC identity counts only while it is live
