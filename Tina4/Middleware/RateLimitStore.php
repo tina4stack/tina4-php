@@ -18,95 +18,41 @@ use Tina4\Router;
 use Tina4\Server;
 
 /**
- * The rate limiter's settings and its counts.
- *
- * Settings, the same in all four Tina4 frameworks:
- *   TINA4_RATE_LIMIT   requests per window, default 100. Setting it switches the
- *                      global limiter on at boot; `off`, `false` or `0` switches
- *                      every limiter that reads it off (logged once).
- *   TINA4_RATE_WINDOW  window in seconds, default 60.
- * Any other value that is not a positive whole number is logged once and the
- * default is used: a typing mistake never refuses every request and never
- * switches limiting off.
+ * The rate limiter's counts. Its policy (TINA4_RATE_LIMIT, TINA4_RATE_WINDOW,
+ * the off switch and the probes that are never counted) is RateLimitPolicy.
  *
  * Where the counts live depends on how PHP is running:
  *   - one long-lived process (the built-in server without per-request forking
  *     or a worker pool, TestClient, a CLI script): in memory;
  *   - anything that starts each request with fresh PHP state (php-fpm, Apache,
- *     `php -S`) or forks per request (the built-in server on Linux and macOS):
- *     in a store that outlives the request. That is the configured shared cache
- *     (TINA4_CACHE_BACKEND = redis, valkey, memcached, mongodb or database) when
- *     there is one, else one small locked file per client address under the
- *     app's data/ratelimit folder.
+ *     `php -S`), forks per request, or runs a worker pool: in a store every
+ *     process shares. That is the configured shared cache (TINA4_CACHE_BACKEND =
+ *     redis, valkey, memcached, mongodb or database) when there is one, else one
+ *     small locked file per client address under the app's data/ratelimit
+ *     folder. Every fallback (an unreachable cache to files, an unwritable
+ *     folder to memory) logs a warning.
  *
- * Every table is bounded: at most MAX_TRACKED client addresses, addresses whose
- * window has passed are dropped, and when full the address seen longest ago goes.
+ * In the shared cache the count is a fixed window: one counter per client
+ * address per window. Redis, Valkey and Memcached add to it with their atomic
+ * increment; the database and MongoDB backends have none, so there the count is
+ * read and written, and two processes counting the same address at the same
+ * moment can both pass.
+ *
+ * Addresses whose window has passed are swept once a window.
  */
 final class RateLimitStore
 {
-    public const DEFAULT_LIMIT = 100;
-    public const DEFAULT_WINDOW = 60;
-    public const MAX_TRACKED = 10000;
-    private const OFF_VALUES = ['off', 'false', '0'];
-
-    /** Whether App::start() attaches the global limiter when TINA4_RATE_LIMIT is not set at all. */
-    public const ON_BY_DEFAULT = false;
-
     /** @var array<string, array<string, array<float>>> bucket => ip => timestamps */
     private static array $memory = [];
 
     /** @var array<string, float> bucket => when the memory table was last swept */
     private static array $lastSweep = [];
 
-    /** @var array<string, true> settings already logged, so each is logged once */
+    /** @var array<string, true> notices already logged, so each is logged once */
     private static array $warned = [];
 
     private static ?CacheBackend $cache = null;
     private static bool $cacheResolved = false;
-
-    /**
-     * The limiter settings from the environment.
-     *
-     * `enabled`: App::start() attaches the global limiter. `off`: the operator
-     * switched limiting off, so a registered limiter stands down too.
-     *
-     * @return array{enabled: bool, off: bool, limit: int, window: int}
-     */
-    public static function settings(): array
-    {
-        $rawLimit = (string)(DotEnv::getEnv('TINA4_RATE_LIMIT') ?? '');
-        $rawWindow = (string)(DotEnv::getEnv('TINA4_RATE_WINDOW') ?? '');
-
-        $value = strtolower(trim($rawLimit));
-        $off = in_array($value, self::OFF_VALUES, true);
-        if ($off) {
-            self::logOnce('off', "TINA4_RATE_LIMIT={$rawLimit}: rate limiting disabled.");
-            $limit = self::DEFAULT_LIMIT;
-        } else {
-            $limit = self::positiveInt('TINA4_RATE_LIMIT', $rawLimit, self::DEFAULT_LIMIT);
-        }
-
-        return [
-            'enabled' => !$off && ($value !== '' || self::ON_BY_DEFAULT),
-            'off' => $off,
-            'limit' => $limit,
-            'window' => self::positiveInt('TINA4_RATE_WINDOW', $rawWindow, self::DEFAULT_WINDOW),
-        ];
-    }
-
-    /** A positive whole number, or the default (logged once) for anything else. Empty means the default. */
-    public static function positiveInt(string $name, string $raw, int $default): int
-    {
-        $value = trim($raw);
-        if ($value === '') {
-            return $default;
-        }
-        if (ctype_digit($value) && (int)$value > 0) {
-            return (int)$value;
-        }
-        self::logOnce("{$name}={$raw}", "{$name}='{$raw}' is not a positive whole number; using the default of {$default}.");
-        return $default;
-    }
 
     private static function logOnce(string $key, string $message): void
     {
@@ -126,15 +72,13 @@ final class RateLimitStore
      *
      * @return array{allowed: bool, count: int, oldest: float, now: float}
      *         count is the number of requests in the window after this one
-     *         (not counting a refused one); oldest is the first of them.
+     *         (not counting a refused one); oldest is when the window began.
      */
     public static function hit(string $bucket, string $ip, int $limit, int $window): array
     {
         $now = microtime(true);
         if (self::sharesMemoryAcrossRequests()) {
-            self::$memory[$bucket] ??= [];
-            self::$lastSweep[$bucket] ??= $now;
-            return self::memoryHit(self::$memory[$bucket], self::$lastSweep[$bucket], $ip, $limit, $window, $now);
+            return self::localHit($bucket, $ip, $limit, $window, $now);
         }
 
         $cache = self::sharedCache();
@@ -144,8 +88,16 @@ final class RateLimitStore
         return self::fileHit($bucket, $ip, $limit, $window, $now);
     }
 
+    /** @return array{allowed: bool, count: int, oldest: float, now: float} */
+    private static function localHit(string $bucket, string $ip, int $limit, int $window, float $now): array
+    {
+        self::$memory[$bucket] ??= [];
+        self::$lastSweep[$bucket] ??= $now;
+        return self::memoryHit(self::$memory[$bucket], self::$lastSweep[$bucket], $ip, $limit, $window, $now);
+    }
+
     /**
-     * The sliding window over an in-memory table, bounded and swept.
+     * The sliding window over an in-memory table, swept once a window.
      *
      * @param array<string, array<float>> $table
      * @return array{allowed: bool, count: int, oldest: float, now: float}
@@ -154,35 +106,19 @@ final class RateLimitStore
     {
         $now ??= microtime(true);
         $cutoff = $now - $window;
-        if ($now - $lastSweep > min($window, 60)) {
-            self::sweep($table, $cutoff);
+        if ($now - $lastSweep >= $window) {
+            foreach ($table as $address => $timestamps) {
+                if ($timestamps === [] || end($timestamps) <= $cutoff) {
+                    unset($table[$address]);
+                }
+            }
             $lastSweep = $now;
         }
 
-        // Taken out and put back on every request, so the table stays in
-        // last-seen order and the address seen longest ago is first.
         $timestamps = $table[$ip] ?? [];
-        unset($table[$ip]);
-        if (count($table) >= self::MAX_TRACKED) {
-            self::sweep($table, $cutoff);
-            while (count($table) >= self::MAX_TRACKED) {
-                unset($table[array_key_first($table)]);
-            }
-        }
-
         $result = self::decide($timestamps, $limit, $cutoff, $now);
         $table[$ip] = $timestamps;
         return $result;
-    }
-
-    /** @param array<string, array<float>> $table */
-    private static function sweep(array &$table, float $cutoff): void
-    {
-        foreach ($table as $ip => $timestamps) {
-            if ($timestamps === [] || end($timestamps) <= $cutoff) {
-                unset($table[$ip]);
-            }
-        }
     }
 
     /**
@@ -227,59 +163,49 @@ final class RateLimitStore
         }
         try {
             $backend = CacheFactory::create($name);
-            // The factory falls back to its file cache when the service is
-            // unreachable; the locked file store is the better fallback here.
-            self::$cache = $backend->name() === 'file' ? null : $backend;
-        } catch (\Throwable) {
-            self::$cache = null;
+        } catch (\Throwable $error) {
+            self::logOnce('cache', "Rate limiter: TINA4_CACHE_BACKEND={$name} cannot be used ({$error->getMessage()}); counting in files under " . self::directory() . ' instead.');
+            return null;
         }
-        return self::$cache;
+        if ($backend->name() === 'file') {
+            // The factory falls back to its file cache when the service is unreachable.
+            self::logOnce('cache', "Rate limiter: TINA4_CACHE_BACKEND={$name} is unreachable; counting in files under " . self::directory() . ' instead.');
+            return null;
+        }
+        return self::$cache = $backend;
     }
 
-    /** The folder the file store and its lock live in. */
+    /** The folder the file store lives in. */
     public static function directory(): string
     {
         $base = Router::$basePath !== '' ? Router::$basePath : '.';
         return rtrim($base, '/\\') . DIRECTORY_SEPARATOR . 'data' . DIRECTORY_SEPARATOR . 'ratelimit';
     }
 
-    private static function ensureDirectory(): ?string
-    {
-        $dir = self::directory();
-        if (!is_dir($dir) && !@mkdir($dir, 0700, true) && !is_dir($dir)) {
-            self::logOnce('dir', "Rate limiter cannot create {$dir}; counting in memory for this process only.");
-            return null;
-        }
-        return $dir;
-    }
-
     /**
-     * Read-modify-write against the shared cache under a host-wide lock.
+     * A fixed-window count in the shared cache: one counter per address per
+     * window, added to with the backend's atomic increment where it has one.
      *
      * @return array{allowed: bool, count: int, oldest: float, now: float}
      */
-    private static function cacheHit(CacheBackend $cache, string $bucket, string $ip, int $limit, int $window, float $now): array
+    public static function cacheHit(CacheBackend $cache, string $bucket, string $ip, int $limit, int $window, ?float $now = null): array
     {
-        $dir = self::ensureDirectory();
-        $lock = $dir !== null ? @fopen($dir . DIRECTORY_SEPARATOR . '.lock', 'c') : false;
-        if ($lock !== false) {
-            flock($lock, LOCK_EX);
-        }
-        try {
-            $key = 'tina4:ratelimit:' . hash('sha256', $bucket . '|' . $ip);
+        $now ??= microtime(true);
+        $slot = (int)floor($now / $window);
+        $windowStart = (float)($slot * $window);
+        $key = 'tina4:ratelimit:' . hash('sha256', $bucket . '|' . $ip) . ':' . $slot;
+
+        $count = $cache->increment($key, $window + 1);
+        if ($count === null) {
+            // No atomic increment (database, MongoDB): read, then write.
             $stored = $cache->get($key);
-            $timestamps = is_array($stored) ? $stored : [];
-            $result = self::decide($timestamps, $limit, $now - $window, $now);
-            if ($result['allowed']) {
-                $cache->set($key, $timestamps, $window);
-            }
-            return $result;
-        } finally {
-            if ($lock !== false) {
-                flock($lock, LOCK_UN);
-                fclose($lock);
+            $count = (is_numeric($stored) ? (int)$stored : 0) + 1;
+            if ($count <= $limit) {
+                $cache->set($key, $count, $window + 1);
             }
         }
+
+        return ['allowed' => $count <= $limit, 'count' => min($count, $limit), 'oldest' => $windowStart, 'now' => $now];
     }
 
     /**
@@ -291,12 +217,15 @@ final class RateLimitStore
      */
     private static function fileHit(string $bucket, string $ip, int $limit, int $window, float $now): array
     {
-        $dir = self::ensureDirectory();
-        $handle = $dir !== null ? @fopen($dir . DIRECTORY_SEPARATOR . hash('sha256', $bucket . '|' . $ip) . '.json', 'c+') : false;
+        $dir = self::directory();
+        if (!is_dir($dir) && !@mkdir($dir, 0700, true) && !is_dir($dir)) {
+            self::logOnce('dir', "Rate limiter cannot create {$dir}; counting in memory for this process only.");
+            return self::localHit($bucket, $ip, $limit, $window, $now);
+        }
+        $handle = @fopen($dir . DIRECTORY_SEPARATOR . hash('sha256', $bucket . '|' . $ip) . '.json', 'c+');
         if ($handle === false) {
-            self::$memory[$bucket] ??= [];
-            self::$lastSweep[$bucket] ??= $now;
-            return self::memoryHit(self::$memory[$bucket], self::$lastSweep[$bucket], $ip, $limit, $window, $now);
+            self::logOnce('file', "Rate limiter cannot write in {$dir}; counting in memory for this process only.");
+            return self::localHit($bucket, $ip, $limit, $window, $now);
         }
 
         try {
@@ -320,35 +249,20 @@ final class RateLimitStore
     }
 
     /**
-     * Drop the files of addresses whose window has passed, at most once a
-     * window (and at least once a minute), and keep the newest MAX_TRACKED.
-     * A file's mtime is its address's last counted request.
+     * Drop the files of addresses whose window has passed, once a window. A
+     * file's mtime is its address's last counted request.
      */
     private static function sweepFiles(string $dir, int $window, float $now): void
     {
         $marker = $dir . DIRECTORY_SEPARATOR . '.swept';
         clearstatcache(true, $marker);
-        if (is_file($marker) && $now - (float)filemtime($marker) < min($window, 60)) {
+        if (is_file($marker) && $now - (float)filemtime($marker) < $window) {
             return;
         }
         @touch($marker);
-
-        $files = glob($dir . DIRECTORY_SEPARATOR . '*.json') ?: [];
-        $live = [];
-        foreach ($files as $file) {
+        foreach (glob($dir . DIRECTORY_SEPARATOR . '*.json') ?: [] as $file) {
             $modified = @filemtime($file);
-            if ($modified === false) {
-                continue;
-            }
-            if ($modified <= $now - $window) {
-                @unlink($file);
-            } else {
-                $live[$file] = $modified;
-            }
-        }
-        if (count($live) > self::MAX_TRACKED) {
-            asort($live);
-            foreach (array_slice(array_keys($live), 0, count($live) - self::MAX_TRACKED) as $file) {
+            if ($modified !== false && $modified <= $now - $window) {
                 @unlink($file);
             }
         }
@@ -367,13 +281,14 @@ final class RateLimitStore
         return count(self::$memory[$bucket] ?? []);
     }
 
-    /** Clear the in-memory counts (one bucket, or all) and the logged-once ledger. For tests. */
+    /** Clear the in-memory counts (one bucket, or all), the policy and the logged-once ledgers. For tests. */
     public static function reset(?string $bucket = null): void
     {
         if ($bucket === null) {
             self::$memory = [];
             self::$lastSweep = [];
             self::$warned = [];
+            RateLimitPolicy::reset();
             self::$cache = null;
             self::$cacheResolved = false;
             return;

@@ -54,7 +54,7 @@ class DispatchPipelineTest extends TestCase
             . 'headers survive a short-circuited 401'
         );
         $this->assertSame(
-            ['runGlobalMiddlewarePass', 'runRouteRateLimit', 'enforceRouteAuth', 'runRouteMiddleware', 'invokeRouteHandler'],
+            ['runGlobalMiddlewarePass', 'enforceRouteAuth', 'runRouteMiddleware', 'invokeRouteHandler'],
             Router::ROUTE_STAGES,
             'ADR-0012 order: post-match globals -> auth gate -> the route\'s own middleware'
         );

@@ -229,19 +229,32 @@ never paired with credentials). Same-origin requests need nothing. Also: `TINA4_
 
 Built-in, and switched on by setting `TINA4_RATE_LIMIT`: `App::start()` then attaches the global
 limiter, no code needed. `TINA4_RATE_LIMIT=100` allows 100 requests per window per client address,
-and `TINA4_RATE_WINDOW` sets the window in seconds (default 60). `TINA4_RATE_LIMIT=off` (or
-`false`, or `0`) switches limiting off, including any limiter you registered, and says so once in
-the log. Any other value that is not a positive whole number is logged once and the default
-(100 requests, 60 seconds) is used, so a typing mistake never locks everyone out.
+and `TINA4_RATE_WINDOW` sets the window in seconds (default 60). The policy is read once, at
+startup.
 
-- For a separate count on chosen routes, attach `\Tina4\Middleware\RateLimiterMiddleware` through
-  the route's middleware array. It runs ahead of the auth gate, so requests with a wrong token are
-  counted too.
-- Counts survive between requests under php-fpm, Apache and `php -S`: they are kept in the shared
-  cache when `TINA4_CACHE_BACKEND` is redis, valkey, memcached, mongodb or database, and otherwise
-  in small locked files under `data/ratelimit/`. In one long-lived process they stay in memory.
+- `TINA4_RATE_LIMIT=false` (or `0`, `no`, `off`) switches limiting off, including any limiter you
+  registered, and says so once in the log.
+- Any other value that is not a positive whole number throws a `RateLimitConfigError` naming the
+  setting: the built-in server does not start, and under a web server every request answers 500
+  (the message is in the log), as for a file that fails to load.
+- The global limiter counts every request before route matching and before the auth gate, so a
+  404, a static file and a failed sign-in count too. To slow down sign-in guessing, rely on this
+  global limiter (`TINA4_RATE_LIMIT`): a `\Tina4\Middleware\RateLimiterMiddleware` attached to one
+  route through its middleware array gives that route its own count, after the auth gate, and
+  never sees a refused token.
+- Health and readiness probes (`TINA4_HEALTH_PATH` or `/__health`, `/health`, `/__ready`, `/ready`)
+  are never counted.
+- Counts survive between requests under php-fpm, Apache, `php -S` and the built-in server's
+  per-request fork and worker pool: they are kept in the shared cache when `TINA4_CACHE_BACKEND`
+  is redis, valkey, memcached, mongodb or database, and otherwise in small locked files under
+  `data/ratelimit/` that every process shares. One long-lived process keeps them in memory. An
+  unreachable cache falls back to the files, and a folder that cannot be written falls back to
+  memory; both log a warning.
+- In the shared cache the count is a fixed window per client address. Redis, Valkey and Memcached
+  add to it atomically; the database and MongoDB backends have no atomic increment, so there two
+  requests counted at the same moment can both pass.
 - The client address honours `X-Forwarded-For` only from proxies listed in `TINA4_TRUSTED_PROXIES`.
   Behind a proxy or load balancer, list it there, or every client shares one limit.
-- With the built-in server's worker pool (`TINA4_SERVE_WORKERS` above 1) and no shared cache, each
-  worker process counts on its own, so the effective limit is the limit times the number of workers.
-- At most 10,000 client addresses are tracked; addresses whose window has passed are dropped.
+- Addresses whose window has passed are swept once a window.
+- Known limitation until Feature 35 (ADR-0049): a process that keeps its counts in memory counts
+  on its own.

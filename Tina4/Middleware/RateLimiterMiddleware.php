@@ -22,20 +22,23 @@ use Tina4\Response;
 
 /**
  * Static rate limiter middleware — tracks requests per IP using a sliding window.
- * Config via env: TINA4_RATE_LIMIT (default 100; `off`, `false` or `0` switches
- * it off), TINA4_RATE_WINDOW (default 60s). Invalid values are logged once and
- * the default is used.
+ * Config via env, read once at startup: TINA4_RATE_LIMIT (default 100; `false`,
+ * `0`, `no` or `off` switches it off), TINA4_RATE_WINDOW (default 60s). A value
+ * that cannot work throws a RateLimitConfigError.
  *
- * The framework already attaches a global limiter at boot (RateLimiter). Use
- * this one for a separate count on chosen routes. On a route it runs ahead of
- * the auth gate, so requests with a wrong token are counted too:
+ * App::start() attaches the global limiter (RateLimiter) once TINA4_RATE_LIMIT
+ * is set; that one counts failed sign-ins. Use this one for a separate count on
+ * chosen routes; on a route it runs after the auth gate:
  *   Router::get("/api/data", ...)->middleware([RateLimiterMiddleware::class]);
  *
  * Its counts live in RateLimitStore, so they survive between requests under
- * php-fpm, Apache and `php -S`, and the table is bounded.
+ * php-fpm, Apache and `php -S`.
  */
 class RateLimiterMiddleware
 {
+    /** Registered globally, run before route matching (Middleware::getPreMatch()). */
+    public static bool $preMatch = true;
+
     /**
      * Middleware hook — enforces rate limiting before the route handler.
      *
@@ -57,7 +60,7 @@ class RateLimiterMiddleware
      */
     public static function check(string $ip): array
     {
-        $settings = RateLimitStore::settings();
+        $settings = RateLimitPolicy::policy();
         $maxRequests = $settings['limit'];
         $windowSeconds = $settings['window'];
         $count = RateLimitStore::countInMemory('route', $ip, $windowSeconds);

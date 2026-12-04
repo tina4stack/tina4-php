@@ -621,9 +621,11 @@ class App
         Sso::mountConfigured();
 
         // Rate limiting: setting TINA4_RATE_LIMIT switches it on (100 requests
-        // per 60 s per client address unless it says otherwise);
-        // TINA4_RATE_LIMIT=off switches it off. Attached first, so it is the
-        // first framework check a request meets - before CSRF and the auth gate.
+        // per 60 s per client address unless it says otherwise); false, 0, no
+        // or off switches it off. The policy is read once, here: a value that
+        // cannot work throws RateLimitConfigError, like a file that fails to
+        // load (ADR-0112). It runs before route matching, so it is the first
+        // framework check a request meets - before CSRF and the auth gate.
         \Tina4\Middleware\RateLimiter::attachFromEnv();
 
         // Auto-attach CSRF protection when TINA4_CSRF is truthy (true/1/yes/on).
@@ -910,7 +912,7 @@ class App
     {
         try {
             $this->start();
-        } catch (DiscoveryError $e) {
+        } catch (DiscoveryError | \Tina4\Middleware\RateLimitConfigError $e) {
             $stderr = defined('STDERR') ? \STDERR : fopen('php://stderr', 'wb');
             fwrite($stderr, "\n  " . $e->getMessage() . "\n\n");
             exit(1);

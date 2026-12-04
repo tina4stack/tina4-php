@@ -25,24 +25,26 @@ use Tina4\Response;
  * Sliding-window rate limiter, per client address.
  *
  * App::start() attaches it globally once TINA4_RATE_LIMIT is set (see
- * attachFromEnv()). Configuration via environment variables:
- *   TINA4_RATE_LIMIT   — max requests per window (default: 100; `off`, `false`
- *                        or `0` switches limiting off)
+ * attachFromEnv()). Registered globally it runs before route matching and the
+ * auth gate, so a 404, a static file and a failed sign-in all count.
+ * Configuration via environment variables, read once at startup:
+ *   TINA4_RATE_LIMIT   — max requests per window (default: 100; `false`, `0`,
+ *                        `no` or `off` switches limiting off)
  *   TINA4_RATE_WINDOW  — window duration in seconds (default: 60)
- * Any other value that is not a positive whole number is logged once and the
- * default is used. The client address is $request->ip, which honours
- * forwarding headers only from TINA4_TRUSTED_PROXIES - list your proxy there,
- * or every client behind it shares one limit.
+ * Any other value that is not a positive whole number throws a
+ * RateLimitConfigError naming the setting. Health and readiness probes are
+ * never counted. The client address is $request->ip, which honours forwarding
+ * headers only from TINA4_TRUSTED_PROXIES - list your proxy there, or every
+ * client behind it shares one limit.
  *
- * The static hook keeps its counts where they outlive the request (see
- * RateLimitStore); an instance keeps its own bounded in-memory table. Under the
- * built-in server's worker pool each worker counts on its own, so the
- * effective limit is the limit times the number of workers.
+ * The static hook keeps its counts where every process sees them (see
+ * RateLimitStore); an instance keeps its own in-memory table, swept once a
+ * window.
  */
 class RateLimiter
 {
-    /** The most client addresses any limiter table holds. */
-    public const MAX_TRACKED = RateLimitStore::MAX_TRACKED;
+    /** Registered globally, run before route matching (Middleware::getPreMatch()). */
+    public static bool $preMatch = true;
 
     /** @var array<string, array<float>> IP => [timestamps] */
     private array $requests = [];
@@ -54,24 +56,26 @@ class RateLimiter
 
     public function __construct(?int $limit = null, ?int $window = null)
     {
-        $settings = RateLimitStore::settings();
+        $settings = $limit === null || $window === null ? RateLimitPolicy::parsePolicy() : null;
         $this->limit = $limit ?? $settings['limit'];
         $this->window = $window ?? $settings['window'];
         $this->lastSweep = microtime(true);
     }
 
     /**
-     * Attach the global limiter when TINA4_RATE_LIMIT is set (and not `off`).
+     * Read the policy once and attach the global limiter when TINA4_RATE_LIMIT
+     * is set (and not an off value).
      *
      * Called once by App::start(), before the CSRF and security-header
      * middleware, so it is the first framework check a request meets. Skipped
      * when the app already registered RateLimiterMiddleware globally itself.
      *
      * @return bool True when the limiter is attached.
+     * @throws RateLimitConfigError naming a setting that cannot work
      */
     public static function attachFromEnv(): bool
     {
-        if (!RateLimitStore::settings()['enabled']) {
+        if (!RateLimitPolicy::loadPolicy()['enabled']) {
             return false;
         }
         if (in_array(RateLimiterMiddleware::class, Middleware::getGlobal(), true)) {
@@ -233,8 +237,8 @@ class RateLimiter
      */
     public static function enforce(string $bucket, Request $request, Response $response): array
     {
-        $settings = RateLimitStore::settings();
-        if ($settings['off']) {
+        $settings = RateLimitPolicy::policy();
+        if ($settings['off'] || RateLimitPolicy::isProbe((string)$request->path)) {
             return [$request, $response];
         }
 
