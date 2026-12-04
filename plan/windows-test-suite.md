@@ -1,55 +1,89 @@
 # Task: the full PHP suite runs green on Windows
 
-**Outcome:** on the Windows 11 maintainer box, `vendor/bin/phpunit` runs to the end with
-`TINA4_REQUIRE_SERVICES=1`: no hang, zero failures, and every remaining skip carries a
+**Outcome:** on the Windows 11 maintainer box, `vendor/bin/phpunit` runs to the end with the lab
+services and `TINA4_REQUIRE_SERVICES=1`: no hang, zero failures, and every remaining skip carries a
 machine-readable `[needs:...]` tag that CI Linux supplies. Linux CI stays green.
 
 ## Scope
-- [ ] Find the test that never returns (the hang at ~3721 / 7391) and why
-- [x] `composer install` without `--ignore-platform-reqs`: the one failing requirement is
-      `mongodb/mongodb 2.4.2 -> ext-mongodb ^2.4`; the box had only an un-enabled 2.1.1 DLL.
-      Lab fix (no repo change): official php_mongodb 2.4.1 (8.4 TS vs17 x64), loaded per run
-      through `PHP_INI_SCAN_DIR`
-- [x] `TestServer::startScript()` used `exec` (a POSIX shell builtin) on Windows
-- [x] `/dev/null` in proc_open descriptors and shell strings (tests): `Tina4\Shell::nullDevice()`
-- [x] Framework: `2>/dev/null` and drive-blind `cd DIR &&` in DevAdmin + MCP git/composer/php
-      shell strings -> `Tina4\Shell` (`discardStderr()`, `inDirectory()`), `where` vs `which`
-      in `bin/tina4php`
-- [x] Unix socket-pair tests: PHP's Windows socketpair() emulation is AF_INET-only
-      (WSAENOPROTOOPT for AF_UNIX) -> `SocketPair::create()`; no skip
-- [x] Symlink tests: PHP's Windows symlink() never passes
-      SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE and refuses a missing target
-      (php-src win32/ioutil.c) -> `TestLink::symlink()` falls back to `mklink`, else
-      `[needs:symlink-privilege]`; `vendor/` links use a junction (`TestLink::directory()`)
-- [x] `SIGTERM`/`SIGKILL` are ext-pcntl constants -> `PosixSignal::TERM/KILL` in tests
-      (NOT defined globally: the framework reads `defined('SIGTERM')`)
-- [x] Hand-built child envs lacked `SystemRoot` (Winsock cannot initialise) -> `ChildEnv::platform()`
-- [x] `PhpChild` read the compile-time conf.d only; now the files PHP actually scanned
-      (`php_ini_scanned_files()`), and `php_X.dll` names normalise to `X`
-- [x] `ServerLargeResponseTest` forked a slow reader (pcntl) -> a real child process; no skip
-- [x] Test hygiene: `AITest` wrote the developer's REAL `~/.claude/skills` and ran a real
-      `pip install --upgrade tina4-ai` -> temp HOME/USERPROFILE/PIP_TARGET, with a regression check
-- [ ] Every other Windows-only failure (list below as found)
-- [ ] Full suite with lab services and `TINA4_REQUIRE_SERVICES=1`
+- [x] The hang: `FirebirdWriteVisibilityTest` pdo leg blocked forever in `DROP TABLE` behind the
+      native leg's still-open attachment (MON$ATTACHMENTS / MON$TRANSACTIONS, lock timeout -1).
+      ext-interbase 5.x keeps the last-opened link as its default link, so `ibase_close($link)`
+      only dropped a reference. Fixed in `FirebirdAdapter::releaseSharedLink()`
+- [x] `composer install` needed `--ignore-platform-reqs`: the one failing requirement was
+      `mongodb/mongodb 2.4.2 -> ext-mongodb ^2.4` (box had an un-enabled 2.1.1 DLL). Lab fix, no
+      repo change: official php_mongodb 2.4.1 (8.4 TS vs17 x64, SHA256 verified), loaded per run
+      via `PHP_INI_SCAN_DIR`; plain `composer install` now passes
+- [x] `TestServer` used the POSIX `exec` builtin -> argv on Windows (and in four other suites)
+- [x] `/dev/null` in descriptors and shell strings -> `Tina4\Shell::nullDevice()`
+- [x] Socket pairs: PHP's Windows socketpair() is AF_INET-only -> `SocketPair::create()`, no skip
+- [x] Symlinks: PHP's Windows symlink() never passes the unprivileged flag and refuses a missing
+      target -> `TestLink::symlink()` (mklink fallback, else `[needs:symlink-privilege]`);
+      vendor links are junctions (`TestLink::directory()`)
+- [x] SIGTERM/SIGKILL are ext-pcntl constants -> `PosixSignal` (not defined globally)
+- [x] Hand-built child envs lacked SystemRoot (no Winsock) -> `ChildEnv::platform()`
+- [x] `PhpChild` read the compile-time conf.d -> `php_ini_scanned_files()`; `php_X.dll` names
+- [x] Coordinates: MSSQL (`MssqlTestEnv`, lab URL carries ADR-0113 `trustServerCertificate=true`),
+      S3 (`TINA4_TEST_S3_URL`), Redis/Valkey/memcached/Mongo/MQTT (`ServiceEnv`)
+- [x] Test hygiene: AITest wrote the real `~/.claude/skills` and ran a real `pip install` ->
+      temp HOME/USERPROFILE/PIP_TARGET, regression check
+- [x] Every other Windows-only failure found by the runs (see Bugs)
+- [ ] Full suite green with lab services, `TINA4_REQUIRE_SERVICES=1` (final run)
 
 ## Parity
 | Pattern | Python | PHP | Ruby | Node |
 |---------|--------|-----|------|------|
-| `2>/dev/null` / `cd` in framework shell strings | subprocess(cwd=) | fixed (Shell) | tbc | tbc |
-| AI-install tests write real HOME / run pip | tbc | fixed | tbc | tbc |
+| netstat holder parsing (exact local port) | fixed (W-python) | fixed | relayed | relayed |
+| boot probe on the bind host, exclusive on Windows | fixed (W-python) | fixed | relayed | relayed |
+| replace-over-open-file (SecretFile) | relayed | fixed | relayed | relayed |
+| AI-install tests writing real HOME / pip | relayed | fixed | relayed | relayed |
 
-## Tests
-- `tests/ShellTest.php`: real shells; `2>/dev/null` negative control on Windows; cross-drive `cd /d`
-- `AITest::testInstallAllWritesGlobalSkillsUnderTheScratchHomeNotTheRealOne`
-- `ServerLargeResponseTest::testLargePayloadSurvivesFullSendBuffer` now runs on every OS
+## Tests (new or made to run on Windows; red-before measured on Windows)
+- `ShellTest`, `PortBindTest` (4/6 red before), `BootPortProbeTest` (both cases red before),
+  `FirebirdLinkReleaseTest` (red before), `PortTakeoverContractTest` neighbour-port + netstat cases
+  (red before), `AITest` scratch-HOME check, `ServerLargeResponseTest` (fork -> real child),
+  `SecretFilePermissionsTest` / `ServeNativeSessionTest` / `TestServerContractTest` now run on Windows
 
-## Bugs
-- Framework: `Tina4/DevAdmin.php` + `Tina4/Bootstrap/MCP.php` git status/branch/toplevel read
-  "not a git repo" on Windows (`2>/dev/null` stopped cmd.exe before git ran); dev-admin
-  test/migrate/seed/composer ran in the wrong directory across drives (`cd` without `/d`);
-  `vendor/bin/phpunit` was executed directly (not runnable on Windows) -> `php vendor/bin/phpunit`.
+## Bugs (framework, all fixed)
+- `FirebirdAdapter`: final close left the native attachment open (the suite hang; deadlocks)
+- `PortBind` (new): on Windows `stream_socket_server()` bound on top of a listening port
+  (SO_REUSEADDR); used by Server, AI port, siblings, TcpService, WebSocket, findAvailablePort, bindable
+- `App::findAvailablePort`: probed 127.0.0.1 not the bind host; listening probe dropped boot clients
+- `PortTakeover`: netstat matched ":port" anywhere; Windows kill was a no-op reporting KILLED
+- `DevAdmin` / `MCP`: `2>/dev/null` and drive-blind `cd` in shell strings; MCP rel paths had `\`
+  so the post-write `php -l` never ran; phpunit was executed directly
+- `SecretFile::update`: renamed over an open file (fails on Windows): dev secret never persisted
+- `bin/tina4php`: `tina4Which` never found .bat/.cmd; lint printed `src\Bad.php`
+- `App::openBrowser`: `start "url"` opened a titled console, not a browser
+- `Docs::search`: walked every framework file per search (50ms budget broken on NTFS)
+- Not fixed, environment: psqlODBC driver absent (`[needs:odbc-driver]`), no pdo_dblib build for
+  Windows (`[needs:runtime=pdo_dblib]`), Developer Mode off (`[needs:symlink-privilege]`)
 
 ## Commits
+a14368f3  Make framework shell strings portable to cmd.exe
+5cc74451  Match the port takeover holder by its exact local port on Windows
+8b7fa2be  Read the S3 test coordinate from TINA4_TEST_S3_URL
+e4228a59  Keep AITest off the developer's real HOME and Python
+d30b4e33  Make the test harness run on Windows without skips
+41e3eecc  Report MCP file paths with forward slashes on Windows
+b17b08d7  Tag ODBC cases [needs:odbc-driver] when the host lacks the DSN's driver
+98213ab6  Run the port-reclaim session case on Windows
+93edb762  Build every MSSQL test connection from one shared coordinate
+f9b54622  Read Redis/Valkey/memcached/Mongo/MQTT test coordinates from TINA4_TEST_*
+3fd75d0d  Find .bat/.cmd tools on PATH on Windows; report lint paths with /
+7459196a  Spawn test servers as argv, not 'exec ...' shell strings
+51df7686  Restore LF line endings in MCP.php and PortTakeover.php
+dde468e9  Probe the boot port by binding without listening
+72b2b958  Give the stream early-close case a server of its own
+1981c89f  Install the delegated-command test client as tina4.cmd on Windows
+8e9e30e9  Persist an updated credential file on Windows
+6dac0417  Give the PGPASSWORD case a child with the variable from birth
+7873131a  Detach the native Firebird link on the final close (the suite hang)
+a99996bc  Refuse a port another socket listens on, on Windows too
+0d72a571  Probe the boot port on the host the server binds
+7606c464  Open the browser on Windows with explorer, not 'start "url"'
+c761c0de  Pin test servers' error_log to stderr; inspect the pid on Windows too
+bc6a3e2c  Walk the framework tree for Docs reindexing at most every 2s
+0b184184  Compare log paths by path, not slash style; tag the dblib leg on Windows
 
 ## Status
-In progress.
+In progress: final full run.
