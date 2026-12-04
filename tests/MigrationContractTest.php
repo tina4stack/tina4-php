@@ -179,12 +179,12 @@ class MigrationContractTest extends TestCase
 
     private static function mssqlHost(): string
     {
-        return getenv('TINA4_TEST_MSSQL_HOST') ?: '127.0.0.1';
+        return \MssqlTestEnv::host();
     }
 
     private static function mssqlPort(): int
     {
-        return (int) (getenv('TINA4_TEST_MSSQL_PORT') ?: 1433);
+        return \MssqlTestEnv::port();
     }
 
     private function mssqlOrSkip(): Database
@@ -195,16 +195,9 @@ class MigrationContractTest extends TestCase
         if (!self::reachable(self::mssqlHost(), self::mssqlPort())) {
             $this->markTestSkipped('[needs:mssql] ' . sprintf('MSSQL not reachable at %s:%d', self::mssqlHost(), self::mssqlPort()));
         }
-        return new Database(
-            // trustServerCertificate: ext-sqlsrv (ODBC Driver 18) encrypts and
-            // verifies by default, so it cannot reach the lab/CI server's
-            // self-signed certificate without it; pdo_dblib accepts it as the
-            // no-op it is there (ADR-0113).
-            sprintf('mssql://%s:%d/%s?trustServerCertificate=true', self::mssqlHost(), self::mssqlPort(), getenv('TINA4_TEST_MSSQL_DB') ?: 'tina4_test'),
-            null,
-            getenv('TINA4_TEST_MSSQL_USERNAME') ?: 'sa',
-            getenv('TINA4_TEST_MSSQL_PASSWORD') !== false ? getenv('TINA4_TEST_MSSQL_PASSWORD') : 'TinaSQL123!Secure'
-        );
+        // The coordinate's own URL options (e.g. the lab's explicit
+        // trustServerCertificate=true, ADR-0113) ride along via MssqlTestEnv.
+        return new Database(\MssqlTestEnv::url(), null, \MssqlTestEnv::username(), \MssqlTestEnv::password());
     }
 
     private static function firebirdUrl(): string

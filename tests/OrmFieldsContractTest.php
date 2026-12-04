@@ -276,13 +276,10 @@ final class OrmFieldsContractTest extends TestCase
             return Database::create("mysql://{$u}:{$pw}@{$h}:{$p}/{$db}");
         }
         if ($engine === 'mssql') {
-            $h = getenv('TINA4_TEST_MSSQL_HOST') ?: '127.0.0.1';
-            $p = (int) (getenv('TINA4_TEST_MSSQL_PORT') ?: 1433);
+            $h = \MssqlTestEnv::host();
+            $p = \MssqlTestEnv::port();
             if (!$reach($h, $p)) { $this->markTestSkipped("[needs:mssql] mssql unreachable at {$h}:{$p} (set TINA4_TEST_MSSQL_*)"); }
-            $db = getenv('TINA4_TEST_MSSQL_DB') ?: 'tina4_test';
-            $u = getenv('TINA4_TEST_MSSQL_USERNAME') ?: 'sa';
-            $pw = getenv('TINA4_TEST_MSSQL_PASSWORD') ?: 'TinaSQL123!Secure';
-            return Database::create("mssql://{$h}:{$p}/{$db}", username: $u, password: $pw);
+            return Database::create(\MssqlTestEnv::url(), username: \MssqlTestEnv::username(), password: \MssqlTestEnv::password());
         }
         // firebird — gated; runs when TINA4_TEST_FIREBIRD_URL is set (the lab sets it)
         $url = getenv('TINA4_TEST_FIREBIRD_URL') ?: '';
