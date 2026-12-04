@@ -89,6 +89,10 @@ class ExecuteReturnsRowsContractTest extends TestCase
         if ($leg === 'odbc') {
             \OdbcHost::requireDriverFor(substr($url, strlen('odbc:///')));
         }
+        if ($leg === 'mssql-dblib' && !in_array('dblib', \PDO::getAvailableDrivers(), true)) {
+            // FreeTDS's pdo_dblib is not built for Windows PHP at all; Linux CI runs this leg.
+            $this->markTestSkipped('[needs:runtime=pdo_dblib] pdo_dblib (FreeTDS) is not installed on this host — the dblib leg is UNVERIFIED here');
+        }
         if ($leg === 'mssql-sqlsrv' && !extension_loaded('sqlsrv')) {
             $this->markTestSkipped('[needs:runtime=sqlsrv] ext-sqlsrv is not installed on this host — the sqlsrv leg is UNVERIFIED here');
         }
