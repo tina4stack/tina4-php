@@ -226,7 +226,7 @@ LISTENER;
             $descriptors,
             $this->pipes,
             null,
-            ['TINA4_WIRE_LOG' => $this->wireLog, 'TINA4_PARENT_PID' => (string)getmypid()]
+            [...\ChildEnv::platform(), 'TINA4_WIRE_LOG' => $this->wireLog, 'TINA4_PARENT_PID' => (string)getmypid()]
         );
 
         if (!is_resource($process)) {
