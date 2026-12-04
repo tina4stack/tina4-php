@@ -768,7 +768,7 @@ class ResponseCache
         if ($expires === null) {
             return null;
         }
-        $stamp = \DateTimeImmutable::createFromFormat(DATE_RFC7231, trim($expires), new \DateTimeZone('UTC'));
+        $stamp = \DateTimeImmutable::createFromFormat('D, d M Y H:i:s \G\M\T', trim($expires), new \DateTimeZone('UTC'));
         if ($stamp === false) {
             return 0;
         }
