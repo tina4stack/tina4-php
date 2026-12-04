@@ -2178,6 +2178,28 @@ class Router
     }
 
     /**
+     * Decide the request from the Authorization: Bearer slot alone, when it
+     * can: a token that fails verification is a 401 (rendered), and the
+     * configured TINA4_API_KEY authenticates with no user, so only the RBAC
+     * guards are left (their 403, or null to let the request through). Returns
+     * false when the Bearer slot is empty or holds a token that verifies, and
+     * the rest of the gate decides.
+     */
+    private static function bearerDecision(Request $request, Response $response, array $route): Response|null|false
+    {
+        $bearer = $request->bearerToken();
+        if ($bearer === null) {
+            return false;
+        }
+        if (Auth::validateApiKey($bearer)) {
+            return self::rbacForbidden($route, $request, $response);
+        }
+        return Auth::validToken($bearer) === null
+            ? self::renderError($response, 401, 'Unauthorized', $request)
+            : false;
+    }
+
+    /**
      * The request's candidate auth tokens, in priority order.
      *
      * Three transports, and the ORDER is the contract: an explicit
@@ -2365,6 +2387,17 @@ class Router
         $requiresAuth = self::routeNeedsToken($route, (string)$request->method);
 
         if ($requiresAuth) {
+            // The Bearer slot is judged first. A Bearer token that fails
+            // verification is always a 401, even next to a live SSO session or a
+            // valid session token: a credential that is presented and fails is
+            // never skipped in favour of another. TINA4_API_KEY is accepted in
+            // the Bearer slot only, as .env.example documents; it attaches no
+            // user, so a route with a role or permission guard still refuses it.
+            $decided = self::bearerDecision($request, $response, $route);
+            if ($decided !== false) {
+                return $decided;
+            }
+
             // A provider-verified OIDC identity counts only while it is live
             // (ADR-0079 s5). It ranks with the session's own token, AFTER the
             // header and body slots: a token the request presents decides who the
@@ -2376,23 +2409,28 @@ class Router
             // it is skipped and the next slot is tried (ADR-0079 s1). So a
             // logged-in user posting a rendered form (form token in the body,
             // auth token in the session) is still authenticated by the session.
+            // The body slot carries form tokens, so a body token that FAILS
+            // verification (an expired or invalid form token) is skipped too, as
+            // if no body token had been sent (ADR-0079 s1.3).
             //
             // Auth::validToken resolves TINA4_SECRET itself ($_ENV first, then
             // getenv); pre-resolving here with getenv() alone would disagree
             // with Auth::getToken and reject valid tokens.
+
             $payload = null;
             $tokenSource = null;
             $token = null;
             foreach (self::extractAuthTokens($request, $ssoIdentity === null) as [$candidate, $source]) {
                 $candidatePayload = Auth::validToken($candidate);
-                if ($candidatePayload !== null && !Auth::isIdentityPayload($candidatePayload)) {
-                    continue;
-                }
-                if ($candidatePayload === null) {
+                if ($candidatePayload === null && $source !== 'body') {
                     // ERR-DEC-02 (#342): a browser gets errors/401.twig, an API
                     // client the JSON envelope — the same negotiation every other
                     // framework error uses. Was an unconditional JSON body.
                     return self::renderError($response, 401, 'Unauthorized', $request);
+                }
+                if (!Auth::isIdentityPayload($candidatePayload)) {
+                    // A form token, or a body token that failed (ADR-0079 s1.3).
+                    continue;
                 }
                 [$payload, $tokenSource, $token] = [$candidatePayload, $source, $candidate];
                 break;
@@ -2410,13 +2448,13 @@ class Router
             // Attach decoded JWT payload to the request for downstream use
             $request->user = $payload;
 
-            // When a body token validates, return a FreshToken header so
-            // frond.js can use the Authorization header on subsequent requests
+            // When a body token validates, hand the same token back as
+            // FreshToken so frond.js can send it in the Authorization header from
+            // now on. It is NOT re-signed with a new lifetime: renewal here would
+            // let one token be kept alive for ever, so it keeps the expiry it
+            // arrived with.
             if ($tokenSource === 'body') {
-                $freshToken = Auth::refreshToken($token);
-                if ($freshToken !== null) {
-                    $response->header('FreshToken', $freshToken);
-                }
+                $response->header('FreshToken', $token);
             }
         }
 
