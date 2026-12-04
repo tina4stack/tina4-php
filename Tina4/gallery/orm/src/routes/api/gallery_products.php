@@ -12,6 +12,10 @@
  * Gallery: ORM — Product CRUD endpoints.
  */
 
+// Registered as gallery demos: in debug mode (TINA4_DEBUG=true) they answer
+// without a token so the demo can be tried; otherwise the normal auth rules apply.
+\Tina4\Router::galleryRoutes(function (): void {
+
 \Tina4\Router::get('/api/gallery/products', function (\Tina4\Request $request, \Tina4\Response $response) {
     return $response->json([
         'products' => [
@@ -25,4 +29,6 @@
 \Tina4\Router::post('/api/gallery/products', function (\Tina4\Request $request, \Tina4\Response $response) {
     $data = $request->body ?? [];
     return $response->json(['created' => $data, 'id' => 3], 201);
+});
+
 });

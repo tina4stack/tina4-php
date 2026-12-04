@@ -139,6 +139,9 @@ class Router
     /** @var bool True while devAdminRoutes() runs: routes added then are the dev dashboard's own */
     private static bool $registeringDevAdmin = false;
 
+    /** @var bool True while galleryRoutes() runs: routes added then are the shipped gallery demos */
+    private static bool $registeringGallery = false;
+
     /**
      * Memoised continuations for string middleware specs ("ResponseCache:300")
      * so one ResponseCache instance (and its backend) is reused across requests
@@ -327,6 +330,28 @@ class Router
     }
 
     /**
+     * Register the shipped gallery demo routes.
+     *
+     * In debug mode a route added inside the callback skips the auth gate, so
+     * a deployed demo can be tried without a token. Only these routes do: a
+     * route of the application's own under /gallery/ or /api/gallery/ keeps the
+     * normal auth rules, debug or not. Outside debug mode the demos take the
+     * normal rules too.
+     *
+     * @param callable $callback Closure that registers the demo routes
+     */
+    public static function galleryRoutes(callable $callback): void
+    {
+        $previous = self::$registeringGallery;
+        self::$registeringGallery = true;
+        try {
+            $callback();
+        } finally {
+            self::$registeringGallery = $previous;
+        }
+    }
+
+    /**
      * Add middleware to the last registered route.
      *
      * @param array<callable> $middleware
@@ -426,7 +451,9 @@ class Router
      * Opt out of secure-by-default auth on a write route (POST/PUT/PATCH/DELETE).
      *
      * Write routes require a valid Bearer JWT by default. Call noAuth() to
-     * mark the route as publicly accessible without a token.
+     * mark the route as publicly accessible without a token. A ->role() or
+     * ->can() guard on the same route still applies and still needs a token,
+     * in either order.
      *
      * @return $this
      */
@@ -2296,18 +2323,24 @@ class Router
         // path starts with "/__dev": that prefix test also opened any write
         // route of the application's own named /__developer, /__devices or
         // /__dev/anything.
-        // ADR-0082: the gallery demo routes skip auth ONLY in debug mode. In
-        // production a route under /gallery/ or /api/gallery/ is an ordinary
-        // route and takes the normal auth rules.
-        $isDebugMode = DotEnv::isTruthy(DotEnv::getEnv('TINA4_DEBUG', 'false'));
-        $isDevAdmin = !empty($route['devAdmin'])
-            || ($isDebugMode && (str_starts_with($request->path, '/api/gallery/') || str_starts_with($request->path, '/gallery/')));
+        // ADR-0082: the gallery demo routes skip auth ONLY in debug mode. A
+        // demo is a route registered through galleryRoutes(), not any route
+        // whose path starts with /gallery/ or /api/gallery/: the application's
+        // own routes under those paths take the normal auth rules, debug or not.
+        $isGalleryDemo = !empty($route['gallery'])
+            && DotEnv::isTruthy(DotEnv::getEnv('TINA4_DEBUG', 'false'));
+        $isDevAdmin = !empty($route['devAdmin']) || $isGalleryDemo;
         $isWriteMethod = in_array($request->method, ['POST', 'PUT', 'PATCH', 'DELETE'], true);
         $requiresAuth = false;
 
         if ($isDevAdmin) {
             // Dev admin routes never require auth
             $requiresAuth = false;
+        } elseif (!empty($route['roles']) || !empty($route['perms'])) {
+            // A role or permission guard always needs a token, whatever order
+            // ->noAuth() and ->role()/->can() were chained in: without one the
+            // guard could never be satisfied.
+            $requiresAuth = true;
         } elseif ($isWriteMethod) {
             // Write routes require auth unless ->noAuth()
             $requiresAuth = empty($route['noAuth']);
@@ -3129,6 +3162,7 @@ class Router
             'secure' => $secure,
             'noAuth' => $noAuth,
             'devAdmin' => self::$registeringDevAdmin,
+            'gallery' => self::$registeringGallery,
             'catchAll' => $parsed['catchAll'],
             'catchAllName' => $parsed['catchAllName'],
             'swagger' => $swagger,
