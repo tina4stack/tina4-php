@@ -281,7 +281,10 @@ class DatabaseUrlOptionsContractTest extends TestCase
         if (!self::mssqlDriverInstalled()) {
             $this->markTestSkipped('[needs:mssql] neither ext-sqlsrv nor pdo_dblib is installed');
         }
-        return $this->serviceUrlOrSkip('TINA4_TEST_MSSQL_URL', 'mssql');
+        // These cases set the TLS options themselves, so they start from the
+        // coordinate WITHOUT its own query (the lab's carries the explicit
+        // trustServerCertificate=true opt-in, and a repeated option is refused).
+        return (string) preg_replace('/\?.*$/', '', $this->serviceUrlOrSkip('TINA4_TEST_MSSQL_URL', 'mssql'));
     }
 
     public function testMssqlDatabaseNameExcludesTheQuery(): void
