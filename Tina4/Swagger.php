@@ -959,10 +959,10 @@ class Swagger
         string $defaultScheme,
         array $schemes
     ): void {
-        $isWriteMethod = in_array($method, ['post', 'put', 'patch', 'delete'], true);
-        $routeRequiresAuth = $isWriteMethod
-            ? empty($route['noAuth'])
-            : !empty($route['secure']);
+        // The gate's own rule (a role/permission guard needs a token even on a
+        // ->noAuth() route; debug gallery demos and dashboard routes need none),
+        // so the document says what the runtime enforces.
+        $routeRequiresAuth = Router::routeNeedsToken($route, $method);
 
         if (array_key_exists('security', $swaggerMeta)) {
             // A scalar scheme name + a sibling 'scopes' key is the common

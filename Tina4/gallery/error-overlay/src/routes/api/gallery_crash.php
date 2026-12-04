@@ -19,7 +19,13 @@
  * - Environment info (framework version, PHP version)
  */
 
+// Registered as gallery demos: in debug mode (TINA4_DEBUG=true) they answer
+// without a token so the demo can be tried; otherwise the normal auth rules apply.
+\Tina4\Router::galleryRoutes(function (): void {
+
 \Tina4\Router::get('/api/gallery/crash', function (\Tina4\Request $request, \Tina4\Response $response) {
     // Deliberately throw an exception to demo the error overlay
     throw new \RuntimeException('This is a demo crash from the Tina4 gallery — the error overlay should display this message with a full stack trace, source context, and request details.');
+});
+
 });

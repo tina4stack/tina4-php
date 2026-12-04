@@ -51,6 +51,10 @@ function _galleryQueueNow(): string
 
 // ── Render the interactive HTML page ──────────────────────────
 
+// Registered as gallery demos: in debug mode (TINA4_DEBUG=true) they answer
+// without a token so the demo can be tried; otherwise the normal auth rules apply.
+\Tina4\Router::galleryRoutes(function (): void {
+
 \Tina4\Router::get('/gallery/queue', function (\Tina4\Request $request, \Tina4\Response $response) {
     // Per-response CSP nonce (ADR-0088) swapped into the {{CSP_NONCE}} placeholder
     // so the inline <script> runs under the strict default CSP; onclick handlers
@@ -394,4 +398,6 @@ HTML;
     }
 
     return $response->json(['retried' => $retried]);
+});
+
 });
