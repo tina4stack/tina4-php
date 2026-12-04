@@ -94,7 +94,7 @@
     {
       "id": "id-token-claims-are-strict",
       "adr": "ADR-0114",
-      "rule": "sub is a required non-empty string; iss equals the issuer exactly; aud contains the client id; azp, when present, equals it; exp is a required number and now < exp + skew; iat is a required number and iat <= now + skew; nbf, when present, is a number and now >= nbf - skew; nonce equals the login nonce; UserInfo merges only when its sub equals the ID token's sub.",
+      "rule": "sub is a required non-empty string; iss equals the issuer exactly; aud contains the client id; azp, when present, equals it; exp is a required number and now < exp + skew; nbf, when present, is a number and now >= nbf - skew; nonce equals the login nonce; UserInfo merges only when its sub equals the ID token's sub.",
       "suites": {"python": "tests/test_sso_jwks_contract.py", "php": "tests/SsoJwksContractTest.php", "ruby": "spec/sso_jwks_contract_spec.rb", "nodejs": "test/ssoJwksContract.test.ts"},
       "cases": [
         {"name": "token without a subject is rejected", "token": {"alg": "RS256", "key": "rsa-1", "kid": "rsa-1", "remove": ["sub"]}, "expect": "reject", "error": "no subject", "guards_against": "UserInfo supplying an unverified subject"},
