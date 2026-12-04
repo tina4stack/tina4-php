@@ -173,6 +173,19 @@ final class SsoSigninChecksTest extends TestCase
         return [$response, self::cookieOf($response, $cookie)];
     }
 
+    /** The sign-out response tells the browser to drop the session cookie. */
+    private static function expiredSessionCookie(TestResponse $response): bool
+    {
+        $lines = array_values(array_filter($response->getList('set-cookie'),
+            static fn (string $line): bool => str_starts_with($line, 'tina4_session=')));
+        foreach ($lines as $line) {
+            if (!str_contains(strtolower(str_replace(' ', '', $line)), 'max-age=0') && !str_contains($line, '1970')) {
+                return false;
+            }
+        }
+        return $lines !== [];
+    }
+
     private function storedRecords(): int
     {
         return count(array_filter(glob($this->sessions . '/*') ?: [],
@@ -292,6 +305,7 @@ final class SsoSigninChecksTest extends TestCase
         $response = $this->client->post('/auth/logout', [], null, $cookie);
         $this->assertSame(302, $response->status, $response->body);
         $this->assertSame(0, $this->storedRecords(), "the provider's tokens must leave the session store");
+        $this->assertTrue(self::expiredSessionCookie($response), implode(' | ', $response->getList('set-cookie')));
     }
 
     public function testSignOutWithoutASessionStillAnswers(): void
