@@ -227,9 +227,9 @@ never paired with credentials). Same-origin requests need nothing. Also: `TINA4_
 
 ## Rate Limiting
 
-Built-in and on by default: `App::start()` attaches the global limiter, 100 requests per 60 seconds
-per client address, with no code or configuration. `TINA4_RATE_LIMIT` changes the number of
-requests per window and `TINA4_RATE_WINDOW` the window in seconds. `TINA4_RATE_LIMIT=off` (or
+Built-in, and switched on by setting `TINA4_RATE_LIMIT`: `App::start()` then attaches the global
+limiter, no code needed. `TINA4_RATE_LIMIT=100` allows 100 requests per window per client address,
+and `TINA4_RATE_WINDOW` sets the window in seconds (default 60). `TINA4_RATE_LIMIT=off` (or
 `false`, or `0`) switches limiting off, including any limiter you registered, and says so once in
 the log. Any other value that is not a positive whole number is logged once and the default
 (100 requests, 60 seconds) is used, so a typing mistake never locks everyone out.

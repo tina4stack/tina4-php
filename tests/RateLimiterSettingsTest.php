@@ -27,8 +27,8 @@ use Tina4\TestClient;
  * size, and its counts under a web server.
  *
  * The rules, the same in tina4-python, tina4-ruby and tina4-nodejs:
- *  - The limiter is on by default after boot: 100 requests per 60 seconds per
- *    client address. TINA4_RATE_LIMIT and TINA4_RATE_WINDOW only change the numbers.
+ *  - Setting TINA4_RATE_LIMIT alone switches the limiter on at boot (default
+ *    100 requests per 60 seconds per client address); unset means off.
  *  - TINA4_RATE_LIMIT=off (or false, or 0) switches it off, logged once as
  *    "rate limiting disabled".
  *  - Any other limit or window that is not a positive whole number is logged
@@ -139,20 +139,20 @@ class RateLimiterSettingsTest extends TestCase
         return $app;
     }
 
-    // ── on by default, off only when asked ───────────────────────────────
+    // ── the switch ──────────────────────────────────────────────────────
 
-    public function testWithNoSettingTheDefaultLimitAppliesAfterBoot(): void
+    public function testWithNoSettingThereIsNoLimitingAfterBoot(): void
     {
         $app = $this->bootApp();
         try {
             $this->loginRoute();
-            $this->assertSame([401 => 100, 429 => 5], $this->statuses(105, '/rl170/login'));
+            $this->assertArrayNotHasKey(429, $this->statuses(150, '/rl170/login'));
         } finally {
             AppTestSupport::releaseHandlers($app);
         }
     }
 
-    public function testTheLimitSettingChangesTheNumberAfterBoot(): void
+    public function testTheLimitSettingAloneSwitchesLimitingOnAtBoot(): void
     {
         $this->setEnv('TINA4_RATE_LIMIT', '5');
         $app = $this->bootApp();

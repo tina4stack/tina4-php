@@ -60,14 +60,6 @@ if (getenv('TINA4_NO_BROWSER') === false) {
     $_SERVER['TINA4_NO_BROWSER'] = 'true';
 }
 
-// The rate limiter is on by default (100 requests a minute per client), and the
-// whole suite shares one client address and one process. Tests that exercise it
-// set TINA4_RATE_LIMIT themselves.
-if (getenv('TINA4_RATE_LIMIT') === false) {
-    putenv('TINA4_RATE_LIMIT=off');
-    $_ENV['TINA4_RATE_LIMIT'] = 'off';
-}
-
 /**
  * A test run must never open the developer's browser. `tina4php serve` opens a
  * tab unless TINA4_NO_BROWSER is set, and not every test that spawns a server

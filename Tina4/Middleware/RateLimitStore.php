@@ -21,9 +21,9 @@ use Tina4\Server;
  * The rate limiter's settings and its counts.
  *
  * Settings, the same in all four Tina4 frameworks:
- *   TINA4_RATE_LIMIT   requests per window, default 100. The global limiter is
- *                      on by default; `off`, `false` or `0` switches every
- *                      limiter that reads it off (logged once).
+ *   TINA4_RATE_LIMIT   requests per window, default 100. Setting it switches the
+ *                      global limiter on at boot; `off`, `false` or `0` switches
+ *                      every limiter that reads it off (logged once).
  *   TINA4_RATE_WINDOW  window in seconds, default 60.
  * Any other value that is not a positive whole number is logged once and the
  * default is used: a typing mistake never refuses every request and never
@@ -50,7 +50,7 @@ final class RateLimitStore
     private const OFF_VALUES = ['off', 'false', '0'];
 
     /** Whether App::start() attaches the global limiter when TINA4_RATE_LIMIT is not set at all. */
-    public const ON_BY_DEFAULT = true;
+    public const ON_BY_DEFAULT = false;
 
     /** @var array<string, array<string, array<float>>> bucket => ip => timestamps */
     private static array $memory = [];
