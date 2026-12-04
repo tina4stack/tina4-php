@@ -25,10 +25,8 @@ use Tina4\TestResponse;
  *    comes from a proxy listed in TINA4_TRUSTED_PROXIES; TINA4_SESSION_SECURE=true
  *    forces it on for a TLS proxy that is not listed. Both cookies: tina4_session
  *    and the native PHPSESSID;
- *  - TINA4_SESSION_TTL=0 means never expires on both sides: the record keeps no
- *    deadline and the cookie carries no Expires, so the browser keeps it until
- *    it closes; a value that is not a whole number of zero or more is replaced
- *    by the default 3600;
+ *  - a TINA4_SESSION_TTL that is not a whole number above zero (0 included) is
+ *    replaced by the default 3600, for the stored deadline and the cookie alike;
  *  - ending a session sends a cookie that tells the browser to drop it;
  *  - every response for a stored session sends the cookie again, so the
  *    browser's copy slides with the stored deadline;
@@ -222,29 +220,14 @@ class SessionHandlingTest extends TestCase
 
     // ── TINA4_SESSION_TTL values ─────────────────────────────────────────
 
-    public function testTtlZeroKeepsTheRecordAndSendsACookieTheBrowserKeeps(): void
-    {
-        putenv('TINA4_SESSION_TTL=0');
-        $line = self::cookie($this->send('/session-handling/touch')->getList('set-cookie'));
-        $this->assertNotNull($line);
-        $this->assertNull(self::secondsLeft($line), $line);
-        $stored = array_map(
-            static fn ($f) => json_decode((string)file_get_contents($f), true)['_meta']['expires_at'] ?? 'none',
-            glob($this->store . '/*.json') ?: []
-        );
-        $this->assertSame([0], $stored);
-        $again = $this->send('/session-handling/read', ['Cookie' => self::pair($line)]);
-        $this->assertSame(['seen' => 1], $again->json());
-    }
-
     /** @return array<string, array{string}> */
     public static function ttlValuesThatAreNotWholeNumbers(): array
     {
-        return ['-1' => ['-1'], 'abc' => ['abc'], '1e3' => ['1e3'], '12.5' => ['12.5'], 'blank' => [' ']];
+        return ['0' => ['0'], '-1' => ['-1'], 'abc' => ['abc'], '1e3' => ['1e3'], '12.5' => ['12.5'], 'blank' => [' ']];
     }
 
     #[DataProvider('ttlValuesThatAreNotWholeNumbers')]
-    public function testTtlThatIsNotAWholeNumberUsesTheDefault(string $value): void
+    public function testTtlThatIsNotAWholeNumberAboveZeroUsesTheDefault(string $value): void
     {
         putenv("TINA4_SESSION_TTL={$value}");
         $first = $this->send('/session-handling/touch');
@@ -254,6 +237,12 @@ class SessionHandlingTest extends TestCase
         $left = self::secondsLeft($line);
         $this->assertNotNull($left, $line);
         $this->assertEqualsWithDelta(3600, $left, 5, $line);
+        $stored = array_map(
+            static fn ($f) => (int)(json_decode((string)file_get_contents($f), true)['_meta']['expires_at'] ?? 0) - time(),
+            glob($this->store . '/*.json') ?: []
+        );
+        $this->assertCount(1, $stored);
+        $this->assertEqualsWithDelta(3600, $stored[0], 5);
         $again = $this->send('/session-handling/read', ['Cookie' => self::pair($line)]);
         $this->assertSame(['seen' => 1], $again->json());
     }

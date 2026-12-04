@@ -1765,9 +1765,8 @@ class Router
      *
      * TINA4_SESSION_TTL, _SAMESITE and _SECURE are all honoured here. Secure is
      * forced on when SameSite=None, because browsers reject `SameSite=None`
-     * without it and the cookie would be silently dropped. A TTL of 0 sends no
-     * Expires: the browser keeps the cookie until it closes. An empty $sid
-     * sends an already-expired cookie, which tells the browser to drop it.
+     * without it and the cookie would be silently dropped. An empty $sid sends
+     * an already-expired cookie, which tells the browser to drop it.
      *
      * @param string       $sid                The session id to write, or '' to clear the cookie
      * @param string       $sessionCookieName  The configured cookie name
@@ -1783,8 +1782,8 @@ class Router
             $secure = DotEnv::isTruthy(DotEnv::getEnv('TINA4_SESSION_SECURE', 'false'))
                 || strcasecmp($sameSite, 'None') === 0
                 || self::clientIsOnHttps($request);
-            // 0 = until the browser closes; a negative time = already expired.
-            $expiresAt = $sid === '' ? 1 : ($ttl > 0 ? time() + $ttl : 0);
+            // An expiry in 1970 tells the browser to drop the cookie.
+            $expiresAt = $sid === '' ? 1 : time() + $ttl;
 
             if (headers_sent() || $result->isTesting() || $result->isRawSocket() || self::isCliWorker()) {
                 // Built-in server mode: headers are managed via the Response object,
@@ -1841,16 +1840,12 @@ class Router
 
     /**
      * The Set-Cookie value for the session cookie, for the routes that put it on
-     * the Response. $expiresAt 0 sends no Expires (the browser keeps the cookie
-     * until it closes); an empty $sid is sent with Max-Age=0, which tells the
+     * the Response. An empty $sid is sent with Max-Age=0, which tells the
      * browser to drop the cookie.
      */
     private static function sessionCookieLine(string $name, string $sid, int $expiresAt, string $sameSite, bool $secure): string
     {
-        $cookie = "{$name}={$sid}; ";
-        if ($expiresAt !== 0) {
-            $cookie .= 'Expires=' . gmdate('D, d M Y H:i:s T', $expiresAt) . '; ';
-        }
+        $cookie = "{$name}={$sid}; Expires=" . gmdate('D, d M Y H:i:s T', $expiresAt) . '; ';
         if ($sid === '') {
             $cookie .= 'Max-Age=0; ';
         }

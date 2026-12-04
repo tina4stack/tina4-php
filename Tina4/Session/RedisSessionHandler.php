@@ -118,12 +118,7 @@ class RedisSessionHandler
         // passes it through, so asking for a 60s session really gets 60s.
         $effectiveTtl = $ttl > 0 ? $ttl : $this->ttl;
 
-        // TINA4_SESSION_TTL=0 never expires: a plain SET. SETEX refuses 0.
-        if ($effectiveTtl > 0) {
-            $this->sendCommand('SETEX', $key, (string)$effectiveTtl, $value);
-        } else {
-            $this->sendCommand('SET', $key, $value);
-        }
+        $this->sendCommand('SETEX', $key, (string)$effectiveTtl, $value);
     }
 
     /**
@@ -165,12 +160,7 @@ class RedisSessionHandler
         $this->ensureConnected();
 
         $key = $this->keyPrefix . $sessionId;
-        // A lifetime of 0 never expires; EXPIRE 0 would delete the key.
-        if ($this->ttl > 0) {
-            $this->sendCommand('EXPIRE', $key, (string)$this->ttl);
-        } else {
-            $this->sendCommand('PERSIST', $key);
-        }
+        $this->sendCommand('EXPIRE', $key, (string)$this->ttl);
     }
 
     /**

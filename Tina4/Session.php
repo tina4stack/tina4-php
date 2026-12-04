@@ -29,7 +29,7 @@ namespace Tina4;
  *   TINA4_SESSION_HANDLER  — 'file', 'redis', 'valkey', 'mongodb', or 'database' (default: 'file')
  *   TINA4_SESSION_PATH     — file storage path (default: 'data/sessions')
  *   TINA4_SESSION_TTL      — seconds of inactivity before a session expires (default: 3600;
- *                            0 = never expires; see configuredTtl())
+ *                            see configuredTtl())
  *   TINA4_SESSION_REDIS_URL — Redis connection URL (default: 'tcp://127.0.0.1:6379')
  */
 class Session
@@ -176,13 +176,10 @@ class Session
      * the setting, so the stored deadline and the cookie never disagree:
      *
      *   - unset or blank: 3600;
-     *   - a whole number of zero or more: that many seconds. 0 means the session
-     *     never expires: the record keeps no deadline and the cookie carries no
-     *     Expires, so the browser keeps it until it closes. (0 used to be
-     *     replaced by 3600.);
-     *   - anything else (-1, abc, 1e3, 12.5): 3600, with one warning naming the
-     *     setting. -1 used to keep no session at all and text gave a cookie that
-     *     had already expired.
+     *   - a whole number above zero: that many seconds;
+     *   - anything else (0, -1, abc, 1e3, 12.5): 3600, with one warning naming
+     *     the setting. -1 used to keep no session at all and text gave a cookie
+     *     that had already expired.
      */
     public static function configuredTtl(): int
     {
@@ -191,12 +188,12 @@ class Session
             return 3600;
         }
         $value = trim($raw);
-        if (ctype_digit($value)) {
+        if (ctype_digit($value) && (int)$value > 0) {
             return (int)$value;
         }
         if (!isset(self::$ttlWarned[$raw])) {
             self::$ttlWarned[$raw] = true;
-            Log::warning("TINA4_SESSION_TTL=\"{$raw}\" is not a whole number of seconds (0 or more); using 3600");
+            Log::warning("TINA4_SESSION_TTL=\"{$raw}\" is not a whole number of seconds above 0; using 3600");
         }
         return 3600;
     }
@@ -558,11 +555,7 @@ class Session
             $parts[] = 'Secure';
         }
         $parts[] = "SameSite={$sameSite}";
-        // A lifetime of 0 never expires: no Max-Age, so the browser keeps the
-        // cookie until it closes. Max-Age=0 would delete it at once.
-        if ($this->ttl > 0) {
-            $parts[] = "Max-Age={$this->ttl}";
-        }
+        $parts[] = "Max-Age={$this->ttl}";
 
         return implode('; ', $parts);
     }
