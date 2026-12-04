@@ -12,6 +12,10 @@
  * Gallery: Database — raw SQL query demo.
  */
 
+// Registered as gallery demos: in debug mode (TINA4_DEBUG=true) they answer
+// without a token so the demo can be tried; otherwise the normal auth rules apply.
+\Tina4\Router::galleryRoutes(function (): void {
+
 \Tina4\Router::get('/api/gallery/db/tables', function (\Tina4\Request $request, \Tina4\Response $response) {
     try {
         $db = \Tina4\Database\Database::create('sqlite://data/gallery.db');
@@ -51,4 +55,6 @@
     } catch (\Throwable $e) {
         return $response->json(['error' => $e->getMessage()], 500);
     }
+});
+
 });
