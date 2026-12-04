@@ -354,9 +354,19 @@ PHP);
         $this->assertRefusedWith($contentType, fn () => (new Response(testing: true))->stream(fn () => yield 'x', "text/event-stream\r\nX: 1"));
 
         $dir = \TempPath::dir('tina4_download_');
+        $plain = $dir . '/report.txt';
+        file_put_contents($plain, 'report');
+        $this->assertRefusedWith($contentType, fn () => (new Response(testing: true))->file($plain, "text/plain\nX: 1"));
+    }
+
+    public function testADownloadNameContainingCrOrLfIsRefused(): void
+    {
+        if (PHP_OS_FAMILY === 'Windows') {
+            $this->markTestSkipped('[needs:os=posix] NTFS forbids CR/LF in a file name, so no such file can be served here');
+        }
+        $dir = \TempPath::dir('tina4_download_');
         $target = $dir . "/report\r\n.txt";
         file_put_contents($target, 'report');
-        $this->assertRefusedWith($contentType, fn () => (new Response(testing: true))->file($target, "text/plain\nX: 1"));
         $this->assertRefusedWith(
             'Invalid character in header content ["Content-Disposition"]',
             fn () => (new Response(testing: true))->file($target, 'text/plain', true)
@@ -552,6 +562,11 @@ PHP);
 
     private static function rssMegabytes(int $pid): float
     {
+        if (PHP_OS_FAMILY === 'Windows') {
+            // tasklist's "Mem Usage" is the working set, Windows' resident size.
+            $row = str_getcsv(trim((string)shell_exec('tasklist /FI "PID eq ' . $pid . '" /FO CSV /NH')), ',', '"', '');
+            return ((int)preg_replace('/\D/', '', (string)($row[4] ?? ''))) / 1024;
+        }
         $out = trim((string)shell_exec('ps -o rss= -p ' . $pid));
         return $out === '' ? 0.0 : ((int)$out) / 1024;
     }

@@ -80,6 +80,9 @@ class ImportHelperTest extends TestCase
             PHP_BINARY,
             '-d', 'display_errors=stderr',
             '-d', 'display_startup_errors=0',
+            // The hint goes through error_log(): pin it to stderr, whatever
+            // error_log FILE the host's php.ini names (this Windows box's does).
+            '-d', 'error_log=',
             '-d', 'error_reporting=' . (E_ALL & ~E_WARNING),
             '-r',
             $prelude . $snippet,
