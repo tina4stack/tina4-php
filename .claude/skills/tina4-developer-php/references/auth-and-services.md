@@ -202,7 +202,8 @@ TINA4_SESSION_BACKEND=file    # file, redis, valkey, mongodb, database
 Access the session through `$request->session`:
 ```php
 \Tina4\Router::post("/login", function ($request, $response) {
-    // After validating credentials...
+    // After validating credentials, a new session id first:
+    $request->session->regenerate();
     $request->session->set("user_id", $user->id);
     $request->session->set("role", "admin");
     return $response->redirect("/dashboard");

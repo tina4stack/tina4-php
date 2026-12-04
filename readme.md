@@ -164,9 +164,25 @@ POST/PUT/PATCH/DELETE routes require `Authorization: Bearer <token>` by default.
 
 ```php
 // File, Redis, Valkey, MongoDB, or database-backed sessions
-$_SESSION["user_id"] = 42;
-$userId = $_SESSION["user_id"];
+Router::post("/login", function ($request, $response) {
+    // ...check the credentials first, then:
+    $request->session->regenerate();          // a new session id at sign-in
+    $request->session->set("user_id", 42);
+    return $response->redirect("/dashboard");
+})->noAuth();
+
+$userId = $request->session->get("user_id");
 ```
+
+Call `$request->session->regenerate()` at sign-in, before storing who the user is: the id the browser had before
+signing in then no longer opens the signed-in session.
+
+A MongoDB server that requires a login needs ext-mongodb and `mongodb/mongodb` (credentials go in
+`TINA4_SESSION_MONGO_URI` or `TINA4_SESSION_MONGO_USERNAME` / `TINA4_SESSION_MONGO_PASSWORD`).
+
+A public page that renders `{{ form_token() }}` starts a session for every visitor without a cookie, so the
+form's own post can be checked against it. Each one is stored for `TINA4_SESSION_TTL`; the rate limiter caps how
+fast one client can create them.
 
 Configure via `.env`:
 

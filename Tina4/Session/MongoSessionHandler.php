@@ -22,7 +22,14 @@
  *                                    TINA4_SESSION_MONGO_URL is accepted as a legacy alias.
  *   TINA4_SESSION_MONGO_DB         — database name (default: tina4)
  *   TINA4_SESSION_MONGO_COLLECTION — collection name (default: sessions)
+ *   TINA4_SESSION_MONGO_USERNAME   — login user, for a server that requires one
+ *   TINA4_SESSION_MONGO_PASSWORD   — login password
  *   TINA4_SESSION_TTL              — session TTL in seconds (default: 3600)
+ *
+ * A server that requires a login needs ext-mongodb and mongodb/mongodb:
+ * credentials (in the URI or the USERNAME/PASSWORD pair) are only ever sent
+ * through that driver. Without it every operation fails with an error naming
+ * the packages, rather than talking to the server without logging in.
  */
 
 namespace Tina4\Session;
@@ -55,6 +62,22 @@ class MongoSessionHandler
 
     /** @var int Request ID counter */
     private int $requestId = 0;
+
+    /** What the store says when it has credentials but no driver to log in with. */
+    public const NEEDS_DRIVER_MESSAGE = 'the MongoDB session store has login credentials (in TINA4_SESSION_MONGO_URI '
+        . 'or TINA4_SESSION_MONGO_USERNAME/TINA4_SESSION_MONGO_PASSWORD) but ext-mongodb and mongodb/mongodb are '
+        . 'not both installed, and the built-in client cannot log in. Install them: pecl install mongodb, '
+        . 'then composer require mongodb/mongodb';
+
+    private ?string $username;
+
+    private ?string $password;
+
+    /** @var bool Whether credentials are configured, in the URI or the USERNAME/PASSWORD pair */
+    private bool $hasLogin;
+
+    /** @var object|null The driver's collection (MongoDB\Collection), used whenever credentials are set */
+    private ?object $driverCollection = null;
 
     /** @var string Parsed host */
     private string $host;
@@ -91,6 +114,33 @@ class MongoSessionHandler
         $parsed = \Tina4\DatabaseUrl::tryParseParts($this->mongoUrl) ?? [];
         $this->host = $parsed['host'] ?? 'localhost';
         $this->port = $parsed['port'] ?? 27017;
+
+        $this->username = ($config['username'] ?? (getenv('TINA4_SESSION_MONGO_USERNAME') ?: null)) ?: null;
+        $this->password = ($config['password'] ?? (getenv('TINA4_SESSION_MONGO_PASSWORD') ?: null)) ?: null;
+        $this->hasLogin = isset($parsed['user']) || $this->username !== null || $this->password !== null;
+    }
+
+    /**
+     * The driver's collection, for a store that has to log in. The built-in
+     * client has no login, so with credentials it is never used.
+     */
+    private function driver(): object
+    {
+        if (!extension_loaded('mongodb') || !class_exists('\MongoDB\Client')) {
+            throw new \RuntimeException(self::NEEDS_DRIVER_MESSAGE);
+        }
+        if ($this->driverCollection === null) {
+            $options = [];
+            if ($this->username !== null) {
+                $options['username'] = $this->username;
+                $options['password'] = (string) $this->password;
+            }
+            $client = new \MongoDB\Client($this->mongoUrl, $options, [
+                'typeMap' => ['root' => 'array', 'document' => 'array', 'array' => 'array'],
+            ]);
+            $this->driverCollection = $client->selectCollection($this->database, $this->collection);
+        }
+        return $this->driverCollection;
     }
 
     /**
@@ -101,12 +151,15 @@ class MongoSessionHandler
      */
     public function read(string $sessionId): array
     {
-        $this->ensureConnected();
-
-        $result = $this->findOne(
-            $this->database . '.' . $this->collection,
-            ['_id' => $sessionId]
-        );
+        if ($this->hasLogin) {
+            $result = $this->driver()->findOne(['_id' => $sessionId]);
+        } else {
+            $this->ensureConnected();
+            $result = $this->findOne(
+                $this->database . '.' . $this->collection,
+                ['_id' => $sessionId]
+            );
+        }
 
         if ($result === null) {
             return [];
@@ -152,6 +205,10 @@ class MongoSessionHandler
             'created_at' => time(),
         ];
 
+        if ($this->hasLogin) {
+            $this->driver()->replaceOne(['_id' => $sessionId], $doc, ['upsert' => true]);
+            return;
+        }
         $this->upsert(
             $this->database . '.' . $this->collection,
             ['_id' => $sessionId],
@@ -166,12 +223,39 @@ class MongoSessionHandler
      */
     public function destroy(string $sessionId): void
     {
+        if ($this->hasLogin) {
+            $this->driver()->deleteOne(['_id' => $sessionId]);
+            return;
+        }
         $this->ensureConnected();
 
         $this->deleteOne(
             $this->database . '.' . $this->collection,
             ['_id' => $sessionId]
         );
+    }
+
+    /**
+     * Remove expired sessions. Only a stamp that is present and in the past
+     * makes a record a candidate: a zero stamp means "never expires" and is
+     * never swept.
+     *
+     * @param int $maxLifetime Accepted for interface parity; expiry is the stamp written with each record
+     * @return int The number of records removed
+     */
+    public function gc(int $maxLifetime = 0): int
+    {
+        $expired = ['expires_at' => ['$gt' => 0, '$lt' => microtime(true)]];
+        if ($this->hasLogin) {
+            return (int) $this->driver()->deleteMany($expired)->getDeletedCount();
+        }
+        $this->ensureConnected();
+        $reply = $this->command([
+            'delete' => $this->collection,
+            'deletes' => [['q' => $expired, 'limit' => 0]],
+            '$db' => $this->database,
+        ]);
+        return (int) ($reply['n'] ?? 0);
     }
 
     /**
@@ -242,6 +326,24 @@ class MongoSessionHandler
      * @return array Response document
      */
     private function command(array $command): array
+    {
+        $reply = $this->roundTrip($command);
+        // A healthy server can still refuse the command (a login it needs, a
+        // name it will not accept). That answer is ok: 0, and it must fail
+        // loudly: ignoring it lost every session without a word in the log.
+        if ((float) ($reply['ok'] ?? 0) !== 1.0) {
+            throw new \RuntimeException('MongoDB command failed: ' . ($reply['errmsg'] ?? json_encode($reply)));
+        }
+        return $reply;
+    }
+
+    /**
+     * One command, retried once on a fresh connection when a reused one has died.
+     *
+     * @param array $command The command document
+     * @return array Response document
+     */
+    private function roundTrip(array $command): array
     {
         try {
             return $this->sendCommand($command);
