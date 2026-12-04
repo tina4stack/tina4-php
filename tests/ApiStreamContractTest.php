@@ -200,16 +200,26 @@ final class ApiStreamContractTest extends TestCase
         // loop. The generator's finally block MUST close the socket - proven
         // here by asserting the process moves past the break within milliseconds
         // instead of hanging until the server is done sending 1000 events (~40s).
-        $api = new Api(self::$server->base(), timeout: 60);
-        $count = 0;
-        $start = microtime(true);
-        foreach ($api->streamSse('/never-ending', ['timeout' => 60]) as $event) {
-            $count++;
-            if ($count >= 2) {
-                break;
+        //
+        // A server of its own: without pcntl_fork (Windows) the shared fixture
+        // serves one connection at a time, so it would still be finishing the
+        // previous case's 3s /slow-body and the clock here would measure that
+        // queue, not the early close.
+        $server = TestServer::startScript(__DIR__ . '/fixtures/api_stream_contract_server.php');
+        try {
+            $api = new Api($server->base(), timeout: 60);
+            $count = 0;
+            $start = microtime(true);
+            foreach ($api->streamSse('/never-ending', ['timeout' => 60]) as $event) {
+                $count++;
+                if ($count >= 2) {
+                    break;
+                }
             }
+            $elapsed = microtime(true) - $start;
+        } finally {
+            $server->stop();
         }
-        $elapsed = microtime(true) - $start;
         self::assertGreaterThanOrEqual(2, $count);
         self::assertLessThan(2.0, $elapsed, 'early break must release the socket promptly');
     }
