@@ -45,7 +45,7 @@ use Tina4\Session;
  *     reproducible — so no token can be trusted and every write is rejected
  *     (403). This is the SEC-01 no-default-secret guarantee.
  *   - Skips requests whose Authorization: Bearer value is a valid identity
- *     token or the TINA4_API_KEY (API clients).
+ *     token (API clients).
  *   - TINA4_CSRF is read through DotEnv::getEnv ($_ENV, then getenv), like
  *     every other setting.
  *   - Checks request->body["formToken"] then request->headers["X-Form-Token"].
@@ -128,11 +128,6 @@ class CsrfMiddleware
             // Only an IDENTITY token marks an API client; a form token in the
             // Bearer slot is not one and does not skip the check (ADR-0079 s1).
             if ($bearerToken !== '' && Auth::isIdentityPayload(Auth::validToken($bearerToken, $secret))) {
-                return [$request, $response];
-            }
-            // The TINA4_API_KEY authenticates a client, not a browser: no form
-            // token is asked of it either.
-            if ($bearerToken !== '' && Auth::validateApiKey($bearerToken)) {
                 return [$request, $response];
             }
         }

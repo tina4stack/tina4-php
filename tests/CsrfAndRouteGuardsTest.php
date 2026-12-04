@@ -185,26 +185,6 @@ class CsrfAndRouteGuardsTest extends TestCase
         $this->assertSame(200, $r->status, $r->body);
     }
 
-    // ── A write authenticated by the API key is not a browser form ──────
-
-    public function testTheApiKeySkipsTheFormTokenCheck(): void
-    {
-        $this->setEnv('TINA4_CSRF', 'true');
-        CsrfMiddleware::attachFromEnv();
-
-        $r = (new TestClient())->post('/public-write', json: [], headers: ['Authorization' => 'Bearer ' . self::API_KEY]);
-        $this->assertSame(200, $r->status, $r->body);
-    }
-
-    public function testAWrongApiKeyDoesNotSkipTheFormTokenCheck(): void
-    {
-        $this->setEnv('TINA4_CSRF', 'true');
-        CsrfMiddleware::attachFromEnv();
-
-        $r = (new TestClient())->post('/public-write', json: [], headers: ['Authorization' => 'Bearer ' . str_repeat('X', 40)]);
-        $this->assertSame(403, $r->status, $r->body);
-    }
-
     // ── A role or permission guard on a route also marked public ────────
 
     private function guardedPublicRoutes(): void
