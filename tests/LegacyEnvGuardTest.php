@@ -309,13 +309,18 @@ class LegacyEnvGuardTest extends TestCase
         PHP);
 
         $port = \FreePort::get();
+        // The server's stderr goes to a FILE, not a pipe: on Windows a pipe
+        // cannot be made non-blocking, so reading it waited for `php -S` to
+        // exit - which it never does. That was the PHP suite's hang at ~50%
+        // on Windows (this case, ~3900/7392). stdin/stdout: the null device.
+        $stderrFile = \TempPath::file('tina4_119_stderr_');
         $descriptors = [
-            0 => ['pipe', 'r'],
-            1 => ['pipe', 'w'],
-            2 => ['pipe', 'w'], // capture the server's stderr
+            0 => ['file', \Tina4\Shell::nullDevice(), 'r'],
+            1 => ['file', \Tina4\Shell::nullDevice(), 'w'],
+            2 => ['file', $stderrFile, 'w'], // capture the server's stderr
         ];
         $proc = @proc_open(
-            [PHP_BINARY, '-S', "127.0.0.1:{$port}", $router],
+            [PHP_BINARY, '-d', 'error_log=', '-S', "127.0.0.1:{$port}", $router],
             $descriptors,
             $pipes
         );
@@ -323,7 +328,6 @@ class LegacyEnvGuardTest extends TestCase
             @unlink($router);
             $this->markTestSkipped('could not start php -S');
         }
-        stream_set_blocking($pipes[2], false);
 
         try {
             // Wait for the dev server to accept connections.
@@ -341,7 +345,7 @@ class LegacyEnvGuardTest extends TestCase
             $body = @file_get_contents("http://127.0.0.1:{$port}/");
             usleep(200000); // let the server flush stderr
 
-            $stderr = stream_get_contents($pipes[2]);
+            $stderr = (string) file_get_contents($stderrFile);
 
             // The actionable migration message must reach stderr...
             $this->assertStringContainsString('TINA4_', $stderr, 'migration message should reach stderr');
