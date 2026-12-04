@@ -47,6 +47,72 @@ final class BootPortProbeTest extends TestCase
         );
     }
 
+    /**
+     * The boot probe asks about the host the server binds, not 127.0.0.1.
+     *
+     * A stale listener on TINA4_HOST (here 127.0.0.2) was invisible to a probe
+     * of 127.0.0.1, so the port read as free and the real bind then failed and
+     * the server died. With the probe on the right host the server moves to the
+     * next port and says so. (Parity: tina4-python's free-port probe.)
+     */
+    public function testAStaleListenerOnTheBindHostMovesTheServerToTheNextPort(): void
+    {
+        $holder = @stream_socket_server('tcp://127.0.0.2:0', $errno, $errstr);
+        $this->assertNotFalse($holder, "could not listen on 127.0.0.2: {$errstr}");
+        $name = (string) stream_socket_get_name($holder, false);
+        $port = (int) substr($name, strrpos($name, ':') + 1);
+
+        file_put_contents(
+            $this->dir . '/index.php',
+            "<?php\nrequire " . var_export(dirname(__DIR__) . '/vendor/autoload.php', true) . ";\n"
+            . "(new \\Tina4\\App(basePath: __DIR__))->run('127.0.0.2', (int) \$argv[1]);\n"
+        );
+        $log = $this->dir . '/server.log';
+        $env = array_replace(getenv() ?: [], [
+            'TINA4_DEBUG' => 'false',
+            'TINA4_SECRET' => 'boot-probe-php-secret-0123456789abcdef',
+            'TINA4_OVERRIDE_CLIENT' => 'true',
+            'TINA4_NO_BROWSER' => 'true',
+            'TINA4_AUTO_MIGRATE' => 'false',
+            'TINA4_NO_TAKEOVER' => 'true',
+        ]);
+        $proc = proc_open(
+            [PHP_BINARY, $this->dir . '/index.php', (string) $port],
+            [0 => ['file', \Tina4\Shell::nullDevice(), 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']],
+            $pipes,
+            $this->dir,
+            $env
+        );
+        $this->assertIsResource($proc);
+
+        $response = '';
+        try {
+            $deadline = microtime(true) + 20;
+            while (microtime(true) < $deadline && proc_get_status($proc)['running']) {
+                $client = @stream_socket_client('tcp://127.0.0.2:' . ($port + 1), $errno, $errstr, 0.2);
+                if ($client === false) {
+                    usleep(50000);
+                    continue;
+                }
+                fwrite($client, "GET /ping HTTP/1.1\r\nHost: 127.0.0.2\r\nConnection: close\r\n\r\n");
+                stream_set_timeout($client, 10);
+                $response = (string) stream_get_contents($client);
+                fclose($client);
+                break;
+            }
+            $running = proc_get_status($proc)['running'];
+        } finally {
+            proc_terminate($proc, \PosixSignal::KILL);
+            proc_close($proc);
+            fclose($holder);
+        }
+
+        $output = (string) @file_get_contents($log);
+        $this->assertTrue($running, "the server died instead of moving port: {$output}");
+        $this->assertStringContainsString("Port {$port} is in use, using port " . ($port + 1), $output);
+        $this->assertStringStartsWith('HTTP/1.1 200', $response, "the server must answer on the next port: {$output}");
+    }
+
     public function testEveryConnectionAcceptedDuringBootIsAnswered(): void
     {
         $port = \FreePort::get();

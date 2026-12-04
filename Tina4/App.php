@@ -1650,7 +1650,7 @@ HTML;
             $port = self::resolveBindPort();
         }
 
-        $actualPort = self::findAvailablePort($port);
+        $actualPort = self::findAvailablePort($host, $port);
         if ($actualPort !== $port) {
             Server::console("Port {$port} is in use, using port {$actualPort} instead.\n");
             $port = $actualPort;
@@ -2010,14 +2010,18 @@ HTML;
      * told the server was up and then had its request reset. Measured on
      * Windows, where the dropped connection lingered ~0.4s before the reset.
      * Bind alone still fails on a port another socket holds.
+     *
+     * It probes the host the server is about to bind, not a fixed 127.0.0.1:
+     * a stale server on TINA4_HOST (say 127.0.0.2) was invisible to a loopback
+     * probe, so the port read as free and the real bind then failed.
      */
-    private static function findAvailablePort(int $start, int $maxTries = 10): int
+    private static function findAvailablePort(string $host, int $start, int $maxTries = 10): int
     {
         for ($i = 0; $i < $maxTries; $i++) {
             $port = $start + $i;
             // PortBind::isFree binds without listening, and on Windows binds
             // EXCLUSIVELY (a plain bind there succeeds on a busy port).
-            if (PortBind::isFree('127.0.0.1', $port)) {
+            if (PortBind::isFree($host, $port)) {
                 return $port;
             }
         }
