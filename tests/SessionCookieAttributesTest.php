@@ -59,7 +59,12 @@ class SessionCookieAttributesTest extends TestCase
         echo \$result->content ?? '';
         PHP);
 
-        self::$server = TestServer::start(self::$docRoot . '/index.php');
+        // The test client stands in for the TLS-terminating proxy, so it is
+        // listed: X-Forwarded-Proto is honoured only from a listed proxy.
+        self::$server = TestServer::start(
+            self::$docRoot . '/index.php',
+            array_merge(getenv(), ['TINA4_TRUSTED_PROXIES' => '127.0.0.1'])
+        );
     }
 
     public static function tearDownAfterClass(): void
@@ -164,7 +169,9 @@ class SessionCookieAttributesTest extends TestCase
      * Both cookies used to read that flag alone and concluded "plain HTTP", so
      * neither got Secure and both stayed sendable over cleartext. This drives
      * the reporter's exact repro: real server, real X-Forwarded-Proto header,
-     * real Set-Cookie lines.
+     * real Set-Cookie lines. The header comes from a proxy listed in
+     * TINA4_TRUSTED_PROXIES; from any other sender it is ignored
+     * (SessionHandlingTest).
      */
     public function testProxyTerminatedHttpsMarksBothCookiesSecure(): void
     {

@@ -184,7 +184,7 @@ class DatabaseSessionHandler
      */
     public function __construct(array $config = [])
     {
-        $this->ttl = (int)($config['ttl'] ?? (getenv('TINA4_SESSION_TTL') ?: 3600));
+        $this->ttl = isset($config['ttl']) ? (int)$config['ttl'] : \Tina4\Session::configuredTtl();
 
         // NO NETWORK I/O IN A CONSTRUCTOR (session contract #4, ADR-0021). This
         // used to call Database::fromEnv() right here, and EVERY Tina4 adapter

@@ -28,7 +28,8 @@ namespace Tina4;
  * Environment variables:
  *   TINA4_SESSION_HANDLER  — 'file', 'redis', 'valkey', 'mongodb', or 'database' (default: 'file')
  *   TINA4_SESSION_PATH     — file storage path (default: 'data/sessions')
- *   TINA4_SESSION_TTL      — session lifetime in seconds (default: 3600)
+ *   TINA4_SESSION_TTL      — seconds of inactivity before a session expires (default: 3600;
+ *                            0 = never expires; see configuredTtl())
  *   TINA4_SESSION_REDIS_URL — Redis connection URL (default: 'tcp://127.0.0.1:6379')
  */
 class Session
@@ -162,9 +163,42 @@ class Session
         $this->backend = self::resolveBackend(
             $backend ?: (getenv('TINA4_SESSION_HANDLER') ?: (getenv('TINA4_SESSION_BACKEND') ?: 'file'))
         );
-        $this->ttl = (int)($config['ttl'] ?? getenv('TINA4_SESSION_TTL') ?: 3600);
+        $this->ttl = !empty($config['ttl']) ? (int)$config['ttl'] : self::configuredTtl();
         $this->storagePath = $config['path'] ?? (getenv('TINA4_SESSION_PATH') ?: 'data/sessions');
         $this->strict = DotEnv::isTruthy(DotEnv::getEnv('TINA4_SESSION_STRICT', 'false'));
+    }
+
+    /** @var array<string, true> TINA4_SESSION_TTL values already warned about */
+    private static array $ttlWarned = [];
+
+    /**
+     * The session lifetime in seconds, from TINA4_SESSION_TTL. The one reader of
+     * the setting, so the stored deadline and the cookie never disagree:
+     *
+     *   - unset or blank: 3600;
+     *   - a whole number of zero or more: that many seconds. 0 means the session
+     *     never expires: the record keeps no deadline and the cookie carries no
+     *     Expires, so the browser keeps it until it closes. (0 used to be
+     *     replaced by 3600.);
+     *   - anything else (-1, abc, 1e3, 12.5): 3600, with one warning naming the
+     *     setting. -1 used to keep no session at all and text gave a cookie that
+     *     had already expired.
+     */
+    public static function configuredTtl(): int
+    {
+        $raw = getenv('TINA4_SESSION_TTL');
+        if ($raw === false || trim($raw) === '') {
+            return 3600;
+        }
+        $value = trim($raw);
+        if (ctype_digit($value)) {
+            return (int)$value;
+        }
+        if (!isset(self::$ttlWarned[$raw])) {
+            self::$ttlWarned[$raw] = true;
+            Log::warning("TINA4_SESSION_TTL=\"{$raw}\" is not a whole number of seconds (0 or more); using 3600");
+        }
+        return 3600;
     }
 
     /**
@@ -213,17 +247,18 @@ class Session
             $this->load();
 
             // Strict mode (OWASP; PHP's own session.use_strict_mode=1 default):
-            // only an id the STORE has actually issued may be adopted. A
-            // well-formed id the backend has never seen is discarded, so an
-            // attacker cannot plant a session id in the victim's browser and
-            // then ride it once the victim logs in (session fixation).
+            // only an id the STORE has confirmed may be adopted. An id the
+            // backend has never seen is discarded, so a session id planted in
+            // the browser cannot be ridden once its owner logs in.
             //
-            // A FAILED read is deliberately NOT treated as "no such session":
-            // during a backend outage that would mint a brand-new id on every
-            // request, logging out every user and orphaning their stored
-            // sessions. Absence must be asserted by the store, not inferred
-            // from its silence.
-            if (!$this->backendHadRecord && !$this->backendReadFailed) {
+            // A FAILED read confirms nothing either, so the id is not adopted
+            // then: a fresh one is minted. That logs nobody out during an
+            // outage: a fresh session gets no cookie unless it is stored
+            // (isStored()), so the browser keeps its real cookie and resumes
+            // once the store answers. Adopting the id let a save later in the
+            // request write under an id the client chose, and write a
+            // near-empty record over the user's real one.
+            if (!$this->backendHadRecord) {
                 $sessionId = null;
             }
         }
@@ -233,9 +268,7 @@ class Session
             $this->data = ['_meta' => ['created_at' => time(), 'last_accessed' => time()]];
         }
 
-        // A read that FAILED adopts the id with an empty session (above); it is
-        // not a record this request has seen, so its first save writes whole.
-        $this->stored = $sessionId !== null && $this->backendHadRecord;
+        $this->stored = $sessionId !== null;
         $this->loaded = $this->stored ? self::fingerprints($this->data) : [];
         $this->cleared = false;
         $this->ended = false;
@@ -525,7 +558,11 @@ class Session
             $parts[] = 'Secure';
         }
         $parts[] = "SameSite={$sameSite}";
-        $parts[] = "Max-Age={$this->ttl}";
+        // A lifetime of 0 never expires: no Max-Age, so the browser keeps the
+        // cookie until it closes. Max-Age=0 would delete it at once.
+        if ($this->ttl > 0) {
+            $parts[] = "Max-Age={$this->ttl}";
+        }
 
         return implode('; ', $parts);
     }
@@ -538,6 +575,19 @@ class Session
     public function isStarted(): bool
     {
         return $this->started;
+    }
+
+    /**
+     * Whether the store holds this session: start() resumed a record, or a save
+     * has written one. Only such a session is given a cookie: a cookie for a
+     * session whose write failed would name nothing, and would replace the one
+     * the browser already holds.
+     *
+     * @return bool
+     */
+    public function isStored(): bool
+    {
+        return $this->sessionId !== '' && $this->stored;
     }
 
     /**
@@ -977,7 +1027,7 @@ class Session
         try {
             match ($this->backend) {
                 'database', 'db' => $this->gcDatabase(),
-                'file' => $this->gcFiles(),
+                'file', 'filesystem' => $this->gcFiles(),
                 default => null, // Redis/Valkey/Mongo handle TTL natively
             };
         } catch (\Throwable $e) {
@@ -1130,7 +1180,20 @@ class Session
             return;
         }
 
-        $content = file_get_contents($path);
+        // Suppressed: a failure is reported by the exception below, the same
+        // way saveToFile() reports one.
+        $content = self::retryOnWindows(static fn () => @file_get_contents($path));
+        if ($content === false) {
+            if (!file_exists($path)) {
+                // Removed between the two calls: there is no such session.
+                $this->data = ['_meta' => ['created_at' => time(), 'last_accessed' => time()]];
+                return;
+            }
+            // The record is there and could not be read. That is a failed
+            // read, not "no such session": the request neither ends the
+            // session nor takes the client's id (safeRead()).
+            throw new \RuntimeException('Failed to read session file: ' . $path);
+        }
         $decoded = json_decode($content, true);
 
         if (!is_array($decoded)) {
@@ -1185,16 +1248,49 @@ class Session
         // thrown from INSIDE the call, before the === false check, escaping as
         // the wrong type and skipping the documented log-and-degrade path
         // entirely. The return value is the signal; the diagnostic is noise.
-        $written = @file_put_contents(
-            $this->getFilePath(),
-            json_encode($this->data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES),
-            LOCK_EX
-        );
-        if ($written === false) {
-            throw new \RuntimeException(
-                'Failed to write session file: ' . $this->getFilePath()
-            );
+        //
+        // The record is written whole to a temporary file beside it and renamed
+        // into place, so a request reading the session while this one saves it
+        // sees the old record or the new one, never a half-written file. Written
+        // in place, a reader could catch the file empty or half-written and take
+        // it for no session at all, which ended the session for that request. A
+        // record the operator made read-only is still refused, as the in-place
+        // write refused it: the rename alone would replace it.
+        $path = $this->getFilePath();
+        $failed = new \RuntimeException('Failed to write session file: ' . $path);
+        if (file_exists($path)) {
+            $handle = self::retryOnWindows(static fn () => @fopen($path, 'r+'));
+            if ($handle === false) {
+                throw $failed;
+            }
+            fclose($handle);
         }
+        $tmp = $path . '.' . bin2hex(random_bytes(6)) . '.tmp';
+        $written = @file_put_contents($tmp, json_encode($this->data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+        if ($written === false || !self::retryOnWindows(static fn () => @rename($tmp, $path))) {
+            @unlink($tmp);
+            throw $failed;
+        }
+    }
+
+    /**
+     * Run $action, and on Windows run it again (10 ms apart, about a second in
+     * all) while it returns false. On Windows a record cannot be opened while
+     * a save renames its replacement into place, and the rename is refused
+     * while the record is open. POSIX has neither window.
+     *
+     * @template T
+     * @param callable(): (T|false) $action
+     * @return T|false
+     */
+    private static function retryOnWindows(callable $action): mixed
+    {
+        $result = $action();
+        for ($i = 0; $result === false && PHP_OS_FAMILY === 'Windows' && $i < 99; $i++) {
+            usleep(10_000);
+            $result = $action();
+        }
+        return $result;
     }
 
     /**
