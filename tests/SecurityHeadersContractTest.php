@@ -86,7 +86,7 @@ class SecurityHeadersContractTest extends TestCase
     {
         foreach (['TINA4_HSTS', 'TINA4_CSP', 'TINA4_FRAME_OPTIONS',
                   'TINA4_REFERRER_POLICY', 'TINA4_PERMISSIONS_POLICY', 'TINA4_CSRF',
-                  'TINA4_COOP'] as $key) {
+                  'TINA4_COOP', 'TINA4_TRUSTED_PROXIES'] as $key) {
             putenv($key);
             unset($_ENV[$key], $_SERVER[$key]);
         }
@@ -104,7 +104,7 @@ class SecurityHeadersContractTest extends TestCase
      *
      * @return array<string, string>
      */
-    private function dispatch(bool $https = false): array
+    private function dispatch(bool $https = false, string $peer = '127.0.0.1'): array
     {
         Router::clear();
         Middleware::reset();
@@ -112,12 +112,12 @@ class SecurityHeadersContractTest extends TestCase
         SecurityHeadersMiddleware::attach();
         Router::get('/sec-probe', fn($request, $res) => $res->json(['ok' => true]));
 
-        // A TLS-terminating proxy forwards plain HTTP to the app with this header;
-        // Request::isSecureScheme honours it. This is how HTTPS is expressed.
+        // A TLS-terminating proxy forwards plain HTTP to the app with this header.
+        // It counts only when $peer is listed in TINA4_TRUSTED_PROXIES.
         $headers = $https ? ['X-Forwarded-Proto' => 'https'] : [];
 
         $result = Router::dispatch(
-            Request::create(method: 'GET', path: '/sec-probe', headers: $headers),
+            Request::create(method: 'GET', path: '/sec-probe', headers: $headers, ip: $peer, remoteIp: $peer),
             new Response(testing: true)
         );
 
@@ -205,11 +205,21 @@ class SecurityHeadersContractTest extends TestCase
     public function testHstsIsPresentOnAnHttpsRequest(): void
     {
         $this->setEnv('TINA4_HSTS', self::HSTS);
+        $this->setEnv('TINA4_TRUSTED_PROXIES', '127.0.0.1');
         $headers = $this->dispatch(https: true);
         $this->assertSame(
             'max-age=' . self::HSTS . '; includeSubDomains',
             $headers['strict-transport-security'] ?? null
         );
+    }
+
+    public function testForwardedProtoFromAnUnlistedPeerDoesNotTurnOnHsts(): void
+    {
+        // X-Forwarded-Proto is believed only from a proxy listed in
+        // TINA4_TRUSTED_PROXIES. Any other sender is on plain HTTP.
+        $this->setEnv('TINA4_HSTS', self::HSTS);
+        $headers = $this->dispatch(https: true, peer: '203.0.113.9');
+        $this->assertArrayNotHasKey('strict-transport-security', $headers);
     }
 
     public function testHstsIsAbsentOnAPlainHttpRequest(): void
