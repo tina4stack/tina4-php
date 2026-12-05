@@ -31,6 +31,9 @@
 
 use PHPUnit\Framework\TestCase;
 use Tina4\Sso;
+use Tina4\SsoDiscoveryCache;
+use Tina4\SsoError;
+use Tina4\SsoProviderUnavailable;
 
 class SsoProviderUnreachableTest extends TestCase
 {
@@ -138,7 +141,7 @@ class SsoProviderUnreachableTest extends TestCase
 
         // Past the cache's hour, with the provider down: the expired document is served.
         $this->provider->stop();
-        $files = glob($this->dir . '/cache/sso-discovery-*.json');
+        $files = glob($this->dir . '/cache/' . SsoDiscoveryCache::FILE_PREFIX . '*.json');
         $this->assertCount(1, $files);
         $entry = json_decode((string)file_get_contents($files[0]), true);
         $entry['fetched_at'] = time() - Sso::DISCOVERY_CACHE_SECONDS - 1;
@@ -176,6 +179,26 @@ class SsoProviderUnreachableTest extends TestCase
         $login = self::get($this->app->base() . '/auth/login');
         $this->assertSame(302, $login['status'], $login['body']);
         $this->assertSame(1, $this->hits());
+    }
+
+    public function testAFailedFetchIsAProviderUnavailableErrorAndTheNextOneWaits(): void
+    {
+        $sso = new Sso(['issuer' => $this->issuer(), 'client_id' => 'tina4-app', 'client_secret' => 's',
+            'redirect_uri' => 'http://127.0.0.1:7148/auth/callback']);
+        try {
+            $sso->discover();
+            $this->fail('discovery succeeded with nothing listening');
+        } catch (SsoProviderUnavailable $e) {
+            $this->assertInstanceOf(SsoError::class, $e);
+        }
+        $this->startProvider();
+        $this->expectException(SsoProviderUnavailable::class);
+        try {
+            $sso->discover();
+        } finally {
+            $this->assertSame(0, $this->hits(), 'no new fetch within ' . SsoDiscoveryCache::RETRY_SECONDS . ' seconds');
+            $this->assertSame($this->issuer(), $sso->discover(true)['issuer'], 'force skips the wait');
+        }
     }
 
     public function testAWrongDiscoveryDocumentStillStopsTheStart(): void
