@@ -22,14 +22,35 @@ class AITest extends TestCase
 {
     private string $tempDir;
 
+    /** @var array<string, string|false> the real HOME / USERPROFILE, restored in tearDown() */
+    private array $savedHome = [];
+
     protected function setUp(): void
     {
         $this->tempDir = sys_get_temp_dir() . '/tina4_ai_test_' . uniqid();
         mkdir($this->tempDir, 0755, true);
+
+        // installAll() installs skills to the project AND to ~/.claude/skills.
+        // Point the home directory at a scratch folder, or every run of this
+        // suite overwrites the developer's real global skills with whatever ref
+        // this checkout pins.
+        mkdir($this->tempDir . '/home', 0755, true);
+        foreach (['HOME', 'USERPROFILE'] as $var) {
+            $this->savedHome[$var] = getenv($var);
+            putenv($var . '=' . $this->tempDir . '/home');
+        }
+        // installAll() also runs `pip install --upgrade tina4-ai`. PIP_TARGET
+        // (pip's own env form of --target) lands that in the scratch dir
+        // instead of upgrading a package in the developer's real Python.
+        $this->savedHome['PIP_TARGET'] = getenv('PIP_TARGET');
+        putenv('PIP_TARGET=' . $this->tempDir . '/pip-target');
     }
 
     protected function tearDown(): void
     {
+        foreach ($this->savedHome as $var => $value) {
+            putenv($value === false ? $var : $var . '=' . $value);
+        }
         $this->removeDir($this->tempDir);
     }
 
@@ -181,6 +202,29 @@ class AITest extends TestCase
         $result = AITools::installAll($this->tempDir);
         $this->assertIsArray($result);
         $this->assertGreaterThanOrEqual(count(AITools::$AI_TOOLS), count($result));
+    }
+
+    /**
+     * Regression: installAll() also installs skills GLOBALLY (HOME). Running this
+     * suite once rewrote 38 files in a developer's real ~/.claude/skills. setUp()
+     * points HOME/USERPROFILE at the scratch dir; prove the global copy landed
+     * THERE, so the redirect is real and not merely declared.
+     */
+    public function testInstallAllWritesGlobalSkillsUnderTheScratchHomeNotTheRealOne(): void
+    {
+        $scratchHome = $this->tempDir . '/home';
+        $this->assertSame($scratchHome, getenv('HOME'));
+        $this->assertSame($scratchHome, getenv('USERPROFILE'));
+
+        AITools::installAll($this->tempDir);
+
+        $projectSkills = glob($this->tempDir . '/.claude/skills/*/SKILL.md') ?: [];
+        $this->assertNotEmpty($projectSkills, 'installAll() must install at least one skill (network fetch)');
+        foreach ($projectSkills as $skillMd) {
+            $skill = basename(dirname($skillMd));
+            $this->assertFileExists("{$scratchHome}/.claude/skills/{$skill}/SKILL.md",
+                "the global copy of {$skill} must land in the scratch HOME");
+        }
     }
 
     public function testInstallAllCreatesSubdirectories(): void

@@ -967,7 +967,7 @@ class QueueV3Test extends TestCase
             $this->markTestSkipped('mongo client (ext-mongodb / mongodb library) not installed — skipping live Mongo queue lifecycle test.');
         }
 
-        $this->lifecycleMongoUri = getenv('TINA4_MONGO_URI') ?: 'mongodb://localhost:27017';
+        $this->lifecycleMongoUri = \ServiceEnv::mongoUri();
         $host = '127.0.0.1';
         $port = 27017;
         if (preg_match('#^mongodb(?:\+srv)?://(?:[^@/]+@)?([^:/?]+)(?::(\d+))?#', $this->lifecycleMongoUri, $m)) {

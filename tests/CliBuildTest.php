@@ -59,11 +59,11 @@ class CliBuildTest extends TestCase
     /** True only when a real docker daemon is reachable. */
     private static function dockerReady(): bool
     {
-        $which = trim((string)@shell_exec('command -v docker 2>/dev/null'));
+        $which = trim((string)@shell_exec((PHP_OS_FAMILY === 'Windows' ? 'where docker' : 'command -v docker') . ' ' . \Tina4\Shell::discardStderr()));
         if ($which === '') {
             return false;
         }
-        @exec('docker info >/dev/null 2>&1', $_, $code);
+        @exec('docker info >' . \Tina4\Shell::nullDevice() . ' 2>&1', $_, $code);
         return $code === 0;
     }
 
@@ -152,10 +152,10 @@ class CliBuildTest extends TestCase
             $this->assertStringContainsString('docker run -p 7145:7145', $out); // PHP dev-server port
 
             // The real artifact exists in the docker daemon.
-            @exec('docker image inspect ' . escapeshellarg($tag) . ' >/dev/null 2>&1', $_, $code);
+            @exec('docker image inspect ' . escapeshellarg($tag) . ' >' . \Tina4\Shell::nullDevice() . ' 2>&1', $_, $code);
             $this->assertSame(0, $code, 'built image not found in the docker daemon');
         } finally {
-            @exec('docker image rm -f ' . escapeshellarg($tag) . ' >/dev/null 2>&1');
+            @exec('docker image rm -f ' . escapeshellarg($tag) . ' >' . \Tina4\Shell::nullDevice() . ' 2>&1');
         }
     }
 }

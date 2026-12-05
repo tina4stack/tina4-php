@@ -369,10 +369,7 @@ class WebSocketAuthTest extends TestCase
      */
     private function standaloneUpgrade(WebSocket $ws, string $path, array $extraHeaders): array
     {
-        $sockets = @stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        if ($sockets === false) {
-            $this->markTestSkipped('stream_socket_pair not available');
-        }
+        $sockets = \SocketPair::create();
         [$serverEnd, $clientEnd] = $sockets;
 
         $request = "GET {$path} HTTP/1.1\r\n"
@@ -410,10 +407,7 @@ class WebSocketAuthTest extends TestCase
      */
     private function upgrade(string $path, array $extraHeaders): array
     {
-        $sockets = @stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        if ($sockets === false) {
-            $this->markTestSkipped('stream_socket_pair not available');
-        }
+        $sockets = \SocketPair::create();
         [$serverEnd, $clientEnd] = $sockets;
 
         $headers = [

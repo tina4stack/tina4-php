@@ -162,18 +162,34 @@ class KafkaIntegrationTest extends TestCase
         $this->produceLines("{$key},{$value}");
     }
 
-    /** Produce newline-separated key,value lines in one console-producer run (one batch). */
+    /** The console producer inside the broker container, as an argv (no shell). */
+    private function producerArgv(): array
+    {
+        return [
+            'docker', 'exec', '-i', $this->container,
+            '/opt/kafka/bin/kafka-console-producer.sh', '--bootstrap-server', 'localhost:9092',
+            '--topic', $this->topic,
+            '--property', 'parse.key=true', '--property', 'key.separator=,', '--property', 'null.marker=TOMBSTONE',
+        ];
+    }
+
+    /**
+     * Produce newline-separated key,value lines in one console-producer run
+     * (one batch), fed on the producer's stdin. Not `printf ... | docker exec`:
+     * cmd.exe has no printf, and a newline inside a quoted cmd.exe argument
+     * ends the command, so on Windows only the first line was ever produced.
+     */
     private function produceLines(string $lines): void
     {
-        $out = [];
-        $rc = 0;
-        exec(sprintf(
-            'printf %%s %s | docker exec -i %s /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 --topic %s --property parse.key=true --property key.separator=, --property null.marker=TOMBSTONE 2>&1',
-            escapeshellarg($lines),
-            escapeshellarg($this->container),
-            escapeshellarg($this->topic)
-        ), $out, $rc);
-        $this->assertSame(0, $rc, 'console producer failed: ' . implode(' ', $out));
+        $proc = proc_open($this->producerArgv(), [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $this->assertIsResource($proc, 'could not start the console producer');
+        fwrite($pipes[0], rtrim($lines, "\n") . "\n"); // exactly one newline: an empty line is not a record
+        fclose($pipes[0]);
+        $out = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $rc = proc_close($proc);
+        $this->assertSame(0, $rc, 'console producer failed: ' . $out);
     }
 
     /**
@@ -211,27 +227,38 @@ class KafkaIntegrationTest extends TestCase
      */
     public function testATombstoneThatCannotBeSteppedOverDoesNotSpin(): void
     {
-        if (!function_exists('pcntl_alarm')) {
-            $this->markTestSkipped('pcntl not loaded: cannot cap a possible infinite loop.');
-        }
         $this->produceLines("k1,TOMBSTONE\nk2,{\"n\":1}\n");
 
-        $queue = new Queue('kafka', [], $this->topic);
-        pcntl_async_signals(true);
-        pcntl_signal(SIGALRM, function (): void {
-            throw new \RuntimeException('pop() spun on the tombstone for 30s');
-        });
-        pcntl_alarm(30);
-        try {
-            $queue->pop(); // connects and reads the committed offset too
-            $started = microtime(true);
-            $queue->pop();
-            $took = microtime(true) - $started;
-        } finally {
-            pcntl_alarm(0);
-            pcntl_signal(SIGALRM, SIG_DFL);
+        // The pops run in a real php child (fixtures/kafka_pop_twice.php) under
+        // a 30s wall-clock cap, so a spinning pop() fails this case instead of
+        // hanging the suite. It was a SIGALRM inside phpunit, which needs pcntl
+        // and so never ran on Windows.
+        // Output to files, not pipes: a Windows pipe cannot be read
+        // non-blocking, and a blocking read would wait out a spin.
+        $outFile = \TempPath::file('tina4_kafka_spin_out_');
+        $errFile = \TempPath::file('tina4_kafka_spin_err_');
+        $proc = proc_open(
+            [PHP_BINARY, __DIR__ . '/fixtures/kafka_pop_twice.php', $this->topic],
+            [0 => ['file', \Tina4\Shell::nullDevice(), 'r'], 1 => ['file', $outFile, 'w'], 2 => ['file', $errFile, 'w']],
+            $pipes
+        );
+        $this->assertIsResource($proc);
+        $deadline = microtime(true) + 30;
+        while (proc_get_status($proc)['running'] && microtime(true) < $deadline) {
+            usleep(50000);
         }
-        $this->assertLessThan(0.5, $took, sprintf('pop() re-fetched the same offset for %.2fs', $took));
+        $spun = proc_get_status($proc)['running'];
+        if ($spun) {
+            proc_terminate($proc, \PosixSignal::KILL);
+        }
+        proc_close($proc);
+        $out = (string) file_get_contents($outFile);
+        $err = (string) file_get_contents($errFile);
+
+        $this->assertFalse($spun, 'pop() spun on the tombstone for 30s');
+        $this->assertMatchesRegularExpression('/TOOK=([0-9.Ee-]+)/', $out, "the child did not finish its pops: {$err}");
+        preg_match('/TOOK=([0-9.Ee-]+)/', $out, $m);
+        $this->assertLessThan(0.5, (float) $m[1], sprintf('pop() re-fetched the same offset for %.2fs', (float) $m[1]));
     }
 
     /**
@@ -263,9 +290,6 @@ class KafkaIntegrationTest extends TestCase
      */
     public function testPopStillWaitsOutItsDeadlineForARecordAfterTombstones(): void
     {
-        if (!function_exists('pcntl_fork') || !function_exists('posix_kill')) {
-            $this->markTestSkipped('pcntl and posix needed to produce during the wait.');
-        }
         $url = getenv('TINA4_TEST_KAFKA_URL');
         $this->produceRecord('k0', '{"n":0}');
         $this->produceRecord('k1', 'TOMBSTONE');
@@ -275,30 +299,28 @@ class KafkaIntegrationTest extends TestCase
         ]);
         $this->assertSame(0, $backend->dequeueRecord($this->topic)['payload']['n'] ?? null);
 
-        // Connected before the fork, so the child only has to send the record.
-        $producer = new \Tina4\Queue\KafkaBackend(['brokers' => $url]);
-        foreach (['ensureConnected' => [], 'ensureTopicMetadata' => [$this->topic]] as $name => $args) {
-            $call = new \ReflectionMethod($producer, $name);
-            $call->invoke($producer, ...$args);
-        }
-        $produce = new \ReflectionMethod($producer, 'sendProduce');
-
-        $child = pcntl_fork();
-        $this->assertNotSame(-1, $child, 'fork failed');
-        if ($child === 0) {
-            try {
-                usleep(400000);
-                $produce->invoke($producer, $this->topic, 'k2', '{"n":"late"}');
-            } finally {
-                posix_kill(getmypid(), SIGKILL); // never return into PHPUnit in the child
-            }
-        }
+        // A real producer process (fixtures/kafka_late_produce.php): it connects
+        // first, says READY, then sends the record 400ms later, while the
+        // pop() below is waiting. (It was a pcntl_fork, so it never ran on Windows.)
+        $readyFile = \TempPath::file('tina4_kafka_late_');
+        $child = proc_open(
+            [PHP_BINARY, __DIR__ . '/fixtures/kafka_late_produce.php', $url, $this->topic, 'k2', '{"n":"late"}', '400'],
+            [0 => ['file', \Tina4\Shell::nullDevice(), 'r'], 1 => ['file', $readyFile, 'w'], 2 => ['file', $readyFile, 'a']],
+            $pipes
+        );
+        $this->assertIsResource($child);
         try {
+            $readyBy = microtime(true) + 30;
+            while (!str_contains((string) file_get_contents($readyFile), 'READY')) {
+                $this->assertTrue(proc_get_status($child)['running'], 'the producer died: ' . file_get_contents($readyFile));
+                $this->assertLessThan($readyBy, microtime(true), 'the producer never connected');
+                usleep(20000);
+            }
             $started = microtime(true);
             $job = $backend->dequeueRecord($this->topic);
             $took = microtime(true) - $started;
         } finally {
-            pcntl_waitpid($child, $status);
+            proc_close($child);
         }
         $this->assertSame('late', $job['payload']['n'] ?? null, 'the capped fetch did not wait for the record');
         $this->assertSame("{$this->topic}:0:3", $job['id'] ?? null);
@@ -374,12 +396,15 @@ class KafkaIntegrationTest extends TestCase
         // no $SECONDS. After each run the feeder touches a marker file: the
         // console producer exits only once its record is acknowledged.
         $sent = sys_get_temp_dir() . '/tina4_tomb_sent_' . bin2hex(random_bytes(6));
-        $feeder = proc_open(sprintf(
-            'i=0; while [ $i -lt 60 ]; do i=$((i+1)); printf %%s k,TOMBSTONE | docker exec -i %s /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 --topic %s --property parse.key=true --property key.separator=, --property null.marker=TOMBSTONE >/dev/null 2>&1; : > %s; done',
-            escapeshellarg($this->container),
-            escapeshellarg($this->topic),
-            escapeshellarg($sent)
-        ), [], $pipes);
+        // The feeder is a php child (not a /bin/sh loop, which cmd.exe cannot
+        // run) driving the same console producer by argv, record by record.
+        $feederCode = '$argv0 = ' . var_export($this->producerArgv(), true) . ";\n"
+            . 'for ($i = 0; $i < 60; $i++) {'
+            . ' $p = proc_open($argv0, [0 => ["pipe", "r"], 1 => ["file", ' . var_export(\Tina4\Shell::nullDevice(), true) . ', "w"], 2 => ["file", ' . var_export(\Tina4\Shell::nullDevice(), true) . ', "w"]], $pp);'
+            . ' fwrite($pp[0], "k,TOMBSTONE" . PHP_EOL); fclose($pp[0]); proc_close($p);'
+            . ' touch(' . var_export($sent, true) . ');'
+            . ' }';
+        $feeder = proc_open([PHP_BINARY, '-r', $feederCode], [], $pipes);
         try {
             // Start timing only once the first tombstone is on the topic: each
             // console-producer run starts a JVM, which can take seconds on a busy

@@ -216,6 +216,115 @@ PHP);
         $this->assertSame('', $result['message']);
     }
 
+    // ── the holder lookup matches THIS port, not its neighbours ────────────
+
+    /**
+     * A port P such that P and P0..P9 (P*10+d, the ports whose decimal spelling
+     * starts with P's) are all free right now.
+     */
+    private function prefixFamilyPort(): int
+    {
+        for ($attempt = 0; $attempt < 200; $attempt++) {
+            $port = random_int(1100, 6552);   // P*10+9 must stay <= 65535
+            $family = [$port];
+            for ($digit = 0; $digit <= 9; $digit++) {
+                $family[] = $port * 10 + $digit;
+            }
+            $free = true;
+            foreach ($family as $candidate) {
+                $probe = @stream_socket_server("tcp://127.0.0.1:{$candidate}", $errno, $errstr);
+                if ($probe === false) {
+                    $free = false;
+                    break;
+                }
+                fclose($probe);
+            }
+            if ($free) {
+                return $port;
+            }
+        }
+        $this->fail('no free port family found');
+    }
+
+    /**
+     * Start ONE real child that listens on every port in $ports and reports its
+     * OWN pid once they are all bound. Readiness comes from the child's line,
+     * never from connect() probes: a listener that never accepts has a backlog,
+     * and probing it repeatedly fills that backlog.
+     */
+    private function spawnMultiHolder(array $ports): int
+    {
+        $script = $this->baseDir . '/multi-holder.php';
+        file_put_contents($script, <<<'PHP'
+<?php
+$held = [];
+foreach (array_slice($argv, 1) as $port) {
+    $sock = @stream_socket_server("tcp://127.0.0.1:{$port}", $e, $s);
+    if (!$sock) { fwrite(STDERR, "bind {$port} failed: {$s}"); exit(2); }
+    $held[] = $sock;
+}
+fwrite(STDOUT, 'READY ' . getmypid() . "\n"); fflush(STDOUT);
+sleep(60);
+PHP);
+        $proc = proc_open(
+            array_merge([PHP_BINARY, $script], array_map('strval', $ports)),
+            [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes
+        );
+        $this->assertIsResource($proc, 'proc_open failed');
+        $this->spawned[] = ['proc' => $proc, 'pid' => (int) proc_get_status($proc)['pid']];
+
+        $line = (string) fgets($pipes[1]);
+        if (!preg_match('/^READY (\d+)/', $line, $match)) {
+            $this->fail('the holder never bound its ports: ' . $line . stream_get_contents($pipes[2]));
+        }
+        return (int) $match[1];
+    }
+
+    public function testListenersOnLongerPortsSharingThePrefixAreNotThisPortsHolders(): void
+    {
+        // A foreign process holds P0..P9 (for P=5123: 51230..51239) and NOT P.
+        // The old Windows lookup matched ":5123" anywhere in a netstat row, so it
+        // read those listeners as P's holders and refused a FREE port as
+        // "held by a non-Tina4 process". Mutation proof: restore
+        // str_contains($line, ":{$port}") in PortTakeover and this goes RED.
+        $port = $this->prefixFamilyPort();
+        $family = array_map(static fn (int $d): int => $port * 10 + $d, range(0, 9));
+        $holderPid = $this->spawnMultiHolder($family);
+
+        $result = PortTakeover::takeOverPort($port, dev: true, noTakeover: false, baseDir: $this->baseDir);
+
+        $this->assertSame(PortTakeover::NOTHING, $result['status'],
+            "port {$port} is free; only {$family[0]}..{$family[9]} are held (by PID {$holderPid})");
+        $this->assertSame('', $result['message']);
+        $this->assertSame([], $result['killed']);
+        $this->assertTrue($this->running(0), 'the neighbouring-port holder was touched');
+    }
+
+    public function testNetstatHoldersReadsTheLocalAddressColumnExactly(): void
+    {
+        // Real `netstat -ano` row shapes (Windows), as data: the parser is pure.
+        $netstat = implode("\r\n", [
+            '',
+            'Active Connections',
+            '',
+            '  Proto  Local Address          Foreign Address        State           PID',
+            '  TCP    0.0.0.0:5123           0.0.0.0:0              LISTENING       1111',
+            '  TCP    [::]:5123              [::]:0                 LISTENING       1111',
+            '  TCP    127.0.0.1:5123         127.0.0.1:60001        ESTABLISHED     1111',
+            '  TCP    127.0.0.1:51230        0.0.0.0:0              LISTENING       2222',
+            '  TCP    127.0.0.1:60001        127.0.0.1:5123         ESTABLISHED     3333',
+            '  TCP    127.0.0.1:15123        0.0.0.0:0              LISTENING       4444',
+            '  TCP    127.0.0.1:5123         127.0.0.1:60002        TIME_WAIT       0',
+            '  UDP    0.0.0.0:5123           *:*                                    5555',
+        ]);
+
+        $this->assertSame(['1111', '1111', '1111'], PortTakeover::netstatHolders($netstat, 5123));
+        $this->assertSame(['2222'], PortTakeover::netstatHolders($netstat, 51230));
+        $this->assertSame([], PortTakeover::netstatHolders($netstat, 512));
+        $this->assertSame([], PortTakeover::netstatHolders($netstat, 23));
+    }
+
     public function testTheRuntimePathAlsoSparesAForeignHolder(): void
     {
         // The runtime bind-failure fallback (Server::freePort) runs the SAME

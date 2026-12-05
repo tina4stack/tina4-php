@@ -56,6 +56,12 @@ class CliHelpFlagsTest extends TestCase
 
     private static function removeDir(string $dir): void
     {
+        // A Windows junction answers false to both is_link() and is_dir();
+        // drop a linked vendor/ by name so it is never recursed into (on a real
+        // directory both unlink() and rmdir() of a non-empty dir are no-ops).
+        if (basename($dir) === 'vendor') {
+            \TestLink::remove($dir);
+        }
         if (!is_dir($dir) || is_link($dir)) {
             @unlink($dir);
             return;
@@ -335,8 +341,8 @@ class CliHelpFlagsTest extends TestCase
     {
         $project = $this->project();
         mkdir($project . '/tests');
-        mkdir($project . '/vendor/bin', 0755, true);
-        symlink(dirname(__DIR__) . '/vendor/bin/phpunit', $project . '/vendor/bin/phpunit');
+        // The project's vendor/ IS this repo's vendor/ (a junction on Windows).
+        \TestLink::directory(dirname(__DIR__) . '/vendor', $project . '/vendor');
         foreach (['One', 'Two'] as $name) {
             file_put_contents(
                 "{$project}/tests/{$name}Test.php",

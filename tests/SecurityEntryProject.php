@@ -113,7 +113,7 @@ final class SecurityEntryProject
     public function env(bool $csrf, array $extra = []): array
     {
         $env = [
-            'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
+            ...\ChildEnv::platform(), 'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
             'TMPDIR' => sys_get_temp_dir(),
             'TINA4_DEBUG' => 'false',
             'TINA4_SECRET' => 'issue-134-php-secret-0123456789abcdef',

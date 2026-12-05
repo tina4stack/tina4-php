@@ -50,8 +50,6 @@ use Tina4\WebSocketBackplaneManager;
 class WebSocketHardeningTest extends TestCase
 {
     /** Real Redis/Valkey endpoint the backplane tests exercise. */
-    private const REDIS_HOST = '127.0.0.1';
-    private const REDIS_PORT = 6379;
 
     /** @var array<int, array{0: resource, 1: resource}> socket pairs to clean up */
     private array $pairs = [];
@@ -90,14 +88,14 @@ class WebSocketHardeningTest extends TestCase
      */
     private function requireRedis(): void
     {
-        $sock = @fsockopen(self::REDIS_HOST, self::REDIS_PORT, $errno, $errstr, 2);
+        $sock = @fsockopen(\ServiceEnv::host(\ServiceEnv::redisUrl()), \ServiceEnv::port(\ServiceEnv::redisUrl()), $errno, $errstr, 2);
         if (!$sock && getenv('TINA4_REQUIRE_SERVICES')) {
-            $this->fail(sprintf('TINA4_REQUIRE_SERVICES is set but Redis/Valkey is not reachable at %s:%d', self::REDIS_HOST, self::REDIS_PORT));
+            $this->fail(sprintf('TINA4_REQUIRE_SERVICES is set but Redis/Valkey is not reachable at %s:%d', \ServiceEnv::host(\ServiceEnv::redisUrl()), \ServiceEnv::port(\ServiceEnv::redisUrl())));
         }
         if (!$sock) {
             $this->markTestSkipped(
                 sprintf('Redis/Valkey not reachable at %s:%d (%s) — backplane test needs a real service',
-                    self::REDIS_HOST, self::REDIS_PORT, $errstr)
+                    \ServiceEnv::host(\ServiceEnv::redisUrl()), \ServiceEnv::port(\ServiceEnv::redisUrl()), $errstr)
             );
         }
         fwrite($sock, "*1\r\n\$4\r\nPING\r\n");
@@ -106,7 +104,7 @@ class WebSocketHardeningTest extends TestCase
         if ($pong === false || !str_starts_with($pong, '+PONG')) {
             $this->markTestSkipped(
                 sprintf('Service at %s:%d did not answer PING with PONG — not a usable Redis/Valkey',
-                    self::REDIS_HOST, self::REDIS_PORT)
+                    \ServiceEnv::host(\ServiceEnv::redisUrl()), \ServiceEnv::port(\ServiceEnv::redisUrl()))
             );
         }
     }
@@ -119,14 +117,7 @@ class WebSocketHardeningTest extends TestCase
      */
     private function makePair(): array
     {
-        $pair = @stream_socket_pair(
-            DIRECTORY_SEPARATOR === '\\' ? STREAM_PF_INET : STREAM_PF_UNIX,
-            STREAM_SOCK_STREAM,
-            STREAM_IPPROTO_IP
-        );
-        if ($pair === false) {
-            $this->markTestSkipped('stream_socket_pair not available');
-        }
+        $pair = \SocketPair::create();
         stream_set_blocking($pair[0], false);
         stream_set_blocking($pair[1], false);
         $this->pairs[] = $pair;
@@ -155,9 +146,9 @@ class WebSocketHardeningTest extends TestCase
     private function wire(Server $server): WebSocketBackplaneManager
     {
         putenv('TINA4_WS_BACKPLANE=redis');
-        putenv('TINA4_WS_BACKPLANE_URL=tcp://' . self::REDIS_HOST . ':' . self::REDIS_PORT);
+        putenv('TINA4_WS_BACKPLANE_URL=tcp://' . \ServiceEnv::host(\ServiceEnv::redisUrl()) . ':' . \ServiceEnv::port(\ServiceEnv::redisUrl()));
         $_ENV['TINA4_WS_BACKPLANE'] = 'redis';
-        $_ENV['TINA4_WS_BACKPLANE_URL'] = 'tcp://' . self::REDIS_HOST . ':' . self::REDIS_PORT;
+        $_ENV['TINA4_WS_BACKPLANE_URL'] = 'tcp://' . \ServiceEnv::host(\ServiceEnv::redisUrl()) . ':' . \ServiceEnv::port(\ServiceEnv::redisUrl());
 
         $manager = new WebSocketBackplaneManager(
             function (string $kind, ?string $room, ?string $path, ?string $exclude, string $message) use ($server) {
@@ -388,7 +379,7 @@ class WebSocketHardeningTest extends TestCase
         // A second REAL backplane subscribes to the live `tina4:ws` channel and
         // captures exactly what the manager publishes — proving the on-wire
         // envelope shape over a real socket (no double).
-        $url = 'tcp://' . self::REDIS_HOST . ':' . self::REDIS_PORT;
+        $url = 'tcp://' . \ServiceEnv::host(\ServiceEnv::redisUrl()) . ':' . \ServiceEnv::port(\ServiceEnv::redisUrl());
         $captureSub = new RedisBackplane($url);
         $captured = [];
         $captureSub->subscribe(WebSocketBackplaneManager::CHANNEL, function ($raw) use (&$captured) {
@@ -456,7 +447,7 @@ class WebSocketHardeningTest extends TestCase
         // a port repoint cannot move and lazily reconnects to its original host,
         // so the ext-redis transport would publish to the LIVE server and never
         // fail; the raw transport honours the repointed host:port every time.
-        $bus = new RedisBackplane('tcp://' . self::REDIS_HOST . ':' . self::REDIS_PORT);
+        $bus = new RedisBackplane('tcp://' . \ServiceEnv::host(\ServiceEnv::redisUrl()) . ':' . \ServiceEnv::port(\ServiceEnv::redisUrl()));
         (new \ReflectionProperty($bus, 'host'))->setValue($bus, '127.0.0.1');
         (new \ReflectionProperty($bus, 'port'))->setValue($bus, 59999);
         (new \ReflectionProperty($bus, 'useRaw'))->setValue($bus, true);

@@ -257,11 +257,17 @@ class EnvVarTest extends TestCase
         $this->assertFileExists($this->tempDir . '/tina4.log');
     }
 
+    private static function slashes(string $path): string
+    {
+        return str_replace(chr(92), '/', $path);
+    }
+
     public function testTina4LogFileOverride(): void
     {
         $this->setEnv(['TINA4_LOG_FILE' => 'app.log']);
         Log::configure(output: 'file', logDir: $this->tempDir);
-        $this->assertSame($this->tempDir . '/app.log', Log::configuration()['log_file']);
+        // Log joins with DIRECTORY_SEPARATOR; compare the path, not the slash style.
+        $this->assertSame(self::slashes($this->tempDir . '/app.log'), self::slashes(Log::configuration()['log_file']));
 
         Log::info('hello');
         $this->assertFileExists($this->tempDir . '/app.log');
@@ -276,7 +282,7 @@ class EnvVarTest extends TestCase
         // A relative logDir resolves against the CWD (Log::configure() has no
         // implicit chdir), matching what configuration() actually reports.
         Log::configure();
-        $this->assertSame(getcwd() . '/logs', Log::configuration()['log_dir']);
+        $this->assertSame(self::slashes(getcwd() . '/logs'), self::slashes(Log::configuration()['log_dir']));
     }
 
     public function testTina4LogDirOverride(): void

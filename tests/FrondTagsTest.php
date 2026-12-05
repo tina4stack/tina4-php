@@ -126,7 +126,7 @@ class FrondTagsTest extends TestCase
         // A REAL symlink INSIDE the templates dir whose target is the secret
         // OUTSIDE it. Its name has no `..` and is not absolute, so only the
         // realpath containment can catch it.
-        symlink($secret, $templates . '/sneaky.twig');
+        \TestLink::symlink($secret, $templates . '/sneaky.twig');
         file_put_contents($templates . '/evil_link.twig', '{% include "sneaky.twig" %}');
         $this->assertRefused($templates, 'evil_link.twig');
     }

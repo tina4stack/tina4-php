@@ -74,16 +74,22 @@ class RealtimeTest extends TestCase
 
     // ── S3Storage against a real S3 server (skipped if unreachable) ──
     //
-    // CI provisions MinIO on localhost:9100 (minioadmin). The zero-dependency
-    // SigV4 client is also proven against Garage and AWS; only a reachable
-    // endpoint is needed, no driver, and nothing is ever mocked.
-    private const S3_HOST = 'localhost';
-    private const S3_PORT = 9100;
+    // CI provisions MinIO on localhost:9100 (minioadmin); the coordinate is the
+    // canonical TINA4_TEST_S3_URL (ADR-0038), with that as the fallback only. The
+    // zero-dependency SigV4 client is also proven against Garage and AWS; only a
+    // reachable endpoint is needed, no driver, and nothing is ever mocked.
     private const S3_BUCKET = 'tina4-rt-test';
+
+    private static function s3Url(): string
+    {
+        $url = getenv('TINA4_TEST_S3_URL');
+        return rtrim($url !== false && trim($url) !== '' ? trim($url) : 'http://localhost:9100', '/');
+    }
 
     private function s3Reachable(): bool
     {
-        $connection = @fsockopen(self::S3_HOST, self::S3_PORT, $errno, $errstr, 0.5);
+        $parts = parse_url(self::s3Url());
+        $connection = @fsockopen($parts['host'] ?? 'localhost', (int)($parts['port'] ?? 80), $errno, $errstr, 0.5);
         if ($connection === false) {
             return false;
         }
@@ -94,7 +100,7 @@ class RealtimeTest extends TestCase
     private function selectS3Store(): S3Storage
     {
         putenv('TINA4_STORAGE_BACKEND=s3');
-        putenv('TINA4_STORAGE_URL=http://' . self::S3_HOST . ':' . self::S3_PORT);
+        putenv('TINA4_STORAGE_URL=' . self::s3Url());
         putenv('TINA4_STORAGE_KEY=minioadmin');
         putenv('TINA4_STORAGE_SECRET=minioadmin');
         putenv('TINA4_STORAGE_BUCKET=' . self::S3_BUCKET);
@@ -102,15 +108,14 @@ class RealtimeTest extends TestCase
         $store = Storage::select();
         $this->assertInstanceOf(S3Storage::class, $store);
         // Ensure the bucket exists (idempotent) via a direct client — no driver.
-        (new S3Client('http://' . self::S3_HOST . ':' . self::S3_PORT,
-            'minioadmin', 'minioadmin', 'us-east-1'))->createBucket(self::S3_BUCKET);
+        (new S3Client(self::s3Url(), 'minioadmin', 'minioadmin', 'us-east-1'))->createBucket(self::S3_BUCKET);
         return $store;
     }
 
     public function testRealS3RoundtripAndPresignedUrl(): void
     {
         if (!$this->s3Reachable()) {
-            $this->markTestSkipped('MinIO not reachable at localhost:9100 (real S3, never mocked)');
+            $this->markTestSkipped('[needs:s3] MinIO not reachable at ' . self::s3Url() . ' (TINA4_TEST_S3_URL; real S3, never mocked)');
         }
         $store = $this->selectS3Store();
         $key = Storage::key('photo.png');
@@ -131,7 +136,7 @@ class RealtimeTest extends TestCase
     public function testStorageSelectReturnsS3WhenConfigured(): void
     {
         if (!$this->s3Reachable()) {
-            $this->markTestSkipped('MinIO not reachable at localhost:9100 (real S3, never mocked)');
+            $this->markTestSkipped('[needs:s3] MinIO not reachable at ' . self::s3Url() . ' (TINA4_TEST_S3_URL; real S3, never mocked)');
         }
         $store = $this->selectS3Store();
         $this->assertInstanceOf(S3Storage::class, $store);

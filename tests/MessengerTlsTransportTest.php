@@ -133,7 +133,10 @@ PHP;
         $environment['TINA4_NO_BROWSER'] = 'true';
         $environment['MAIL_TEST_AUTOLOAD'] = dirname(__DIR__) . '/vendor/autoload.php';
         $environment['MAIL_TEST_INPUT'] = json_encode(['action' => $action, 'options' => $options] + $input);
-        $command = [PHP_BINARY];
+        // display_errors to stderr: c-client flushes its notices at shutdown
+        // (e.g. a plain-IMAP "insecure server advertised AUTH=PLAIN"), which
+        // would otherwise land after the result line on stdout.
+        $command = [PHP_BINARY, '-d', 'display_errors=stderr'];
         if ($trustCa) {
             $environment['SSL_CERT_FILE'] = $this->caFile;
             $command[] = '-d';
@@ -179,12 +182,16 @@ PHP;
      */
     private function greenMailHas(string $subject, int $attempts = 20): bool
     {
+        // The read-back is the ORACLE, not the code under test, so it uses
+        // GreenMail's plain IMAP port: the SMTP cases then do not also depend
+        // on how this host's c-client verifies certificates (on Windows it uses
+        // SChannel and the Windows store, never SSL_CERT_FILE).
         $options = [
             'imapHost' => $this->imapHost(),
-            'imapPort' => self::IMAPS,
+            'imapPort' => self::IMAP_PLAIN,
             'imapUsername' => self::USERNAME,
             'imapPassword' => self::PASSWORD,
-            'imapEncryption' => 'tls',
+            'imapEncryption' => 'none',
         ];
         for ($attempt = 0; $attempt < $attempts; $attempt++) {
             $result = $this->child('find', $options, true, ['subject' => $subject]);
@@ -291,9 +298,12 @@ PHP;
     public function testACertificateForAnotherHostNameFailsEvenWhenItsCaIsTrusted(): void
     {
         // "127.1" is 127.0.0.1 to the resolver, so this is the SAME server, but
-        // the certificate names localhost and 127.0.0.1, not "127.1".
+        // the certificate names localhost and 127.0.0.1, not "127.1". Windows'
+        // resolver rejects that shorthand; there "wrong.localhost" is the same
+        // loopback server under a name the certificate does not carry.
         $subject = $this->subject('wrong-name');
-        $result = $this->child('send', $this->smtp(self::SMTP_STARTTLS, 'starttls', '127.1'), true, ['to' => 'rcpt@tina4.test', 'subject' => $subject]);
+        $otherName = PHP_OS_FAMILY === 'Windows' ? 'wrong.localhost' : '127.1';
+        $result = $this->child('send', $this->smtp(self::SMTP_STARTTLS, 'starttls', $otherName), true, ['to' => 'rcpt@tina4.test', 'subject' => $subject]);
 
         $this->assertFalse($result['success'] ?? true, 'a certificate for another host name was accepted');
         $this->assertMatchesRegularExpression('/did not match expected CN|peer certificate|certificate/i', $result['message']);
@@ -314,8 +324,23 @@ PHP;
         ];
     }
 
+    /**
+     * The TRUSTED half of an IMAP TLS case trusts the lab CA through
+     * SSL_CERT_FILE, which c-client honours only where it is built on OpenSSL.
+     * Windows ext-imap verifies through SChannel and the Windows certificate
+     * store, so no per-process CA can be trusted there without changing the
+     * machine's store (which this suite never does).
+     */
+    private function requireImapCaFileTrust(): void
+    {
+        if (PHP_OS_FAMILY === 'Windows') {
+            $this->markTestSkipped('[needs:imap-cafile] Windows ext-imap verifies TLS via SChannel and the Windows store, not SSL_CERT_FILE');
+        }
+    }
+
     public function testImapsVerifiesTheCertificate(): void
     {
+        $this->requireImapCaFileTrust();
         $options = $this->imap(self::IMAPS, 'tls', self::USERNAME, self::PASSWORD);
 
         $trusted = $this->child('unread', $options, true);
@@ -328,6 +353,7 @@ PHP;
 
     public function testImapStartTlsUpgradesAndVerifiesTheCertificate(): void
     {
+        $this->requireImapCaFileTrust();
         $options = $this->imap(self::IMAP_STARTTLS, 'starttls', 'php' . bin2hex(random_bytes(4)), 'pass');
 
         $trusted = $this->child('folders', $options, true);

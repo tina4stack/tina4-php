@@ -184,7 +184,7 @@ class SSEWireTest extends TestCase
                 // SIGKILL the process itself. The array form of proc_open puts no
                 // shell in between, so a negative-pid (process group) kill would
                 // take the test runner down with it.
-                proc_terminate($process, SIGKILL);
+                proc_terminate($process, \PosixSignal::KILL);
                 proc_close($process);
             }
         }
@@ -213,7 +213,7 @@ class SSEWireTest extends TestCase
     private static function boot(array $command, string $logFile, int $port, string $which): void
     {
         $environment = [
-            'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
+            ...\ChildEnv::platform(), 'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
             'HOME' => getenv('HOME') ?: sys_get_temp_dir(),
             // Boot the socket server without the Rust CLI supervising it.
             'TINA4_OVERRIDE_CLIENT' => 'true',

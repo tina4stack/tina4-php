@@ -86,6 +86,13 @@ class ExecuteReturnsRowsContractTest extends TestCase
             };
             $this->markTestSkipped("[needs:{$need}] {$leg}: its engine is not reachable here — set its TINA4_TEST_* variable");
         }
+        if ($leg === 'odbc') {
+            \OdbcHost::requireDriverFor(substr($url, strlen('odbc:///')));
+        }
+        if ($leg === 'mssql-dblib' && !in_array('dblib', \PDO::getAvailableDrivers(), true)) {
+            // FreeTDS's pdo_dblib is not built for Windows PHP at all; Linux CI runs this leg.
+            $this->markTestSkipped('[needs:runtime=pdo_dblib] pdo_dblib (FreeTDS) is not installed on this host — the dblib leg is UNVERIFIED here');
+        }
         if ($leg === 'mssql-sqlsrv' && !extension_loaded('sqlsrv')) {
             $this->markTestSkipped('[needs:runtime=sqlsrv] ext-sqlsrv is not installed on this host — the sqlsrv leg is UNVERIFIED here');
         }
@@ -162,7 +169,7 @@ try { $fresh->execute("DROP TABLE {$table}"); } catch (\Throwable) {}
 PHP
             . "\n" . PhpChild::reportSource('$report');
 
-        $environment = ['PATH' => getenv('PATH') ?: '/usr/bin:/bin', 'TMPDIR' => sys_get_temp_dir(), 'TINA4_DEBUG' => 'false'];
+        $environment = [...\ChildEnv::platform(), 'PATH' => getenv('PATH') ?: '/usr/bin:/bin', 'TMPDIR' => sys_get_temp_dir(), 'TINA4_DEBUG' => 'false'];
         $result = PhpChild::runWithoutExtensions($without, $source, $environment);
         $this->assertIsArray($result['report'], "{$leg}: the child produced no report:\n{$result['stdout']}\n{$result['stderr']}");
         foreach ($without as $extension) {

@@ -122,14 +122,15 @@ class CliServeDebugEnvTest extends TestCase
                 'TINA4_NO_BROWSER' => 'true', 'TINA4_SECRET' => self::SECRET,
                 'TINA4_SERVE_FORK' => 'false', 'TINA4_NO_TAKEOVER' => 'true', 'TINA4_OVERRIDE_CLIENT' => 'true',
             ], $realEnv);
-            $cmd = 'exec ' . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($cli)
-                . ' serve --host 127.0.0.1 --port ' . $port . ' --no-browser';
-            foreach ($flags as $flag) {
-                $cmd .= ' ' . escapeshellarg($flag);
-            }
+            // argv form: php runs directly with no shell on every OS (the POSIX `exec`
+            // builtin this used does not exist in cmd.exe).
+            $cmd = array_merge(
+                [PHP_BINARY, $cli, 'serve', '--host', '127.0.0.1', '--port', (string)$port, '--no-browser'],
+                $flags
+            );
             $log = $dir . '/serve.log';
             $ownServer = '~Server:\s+http://\S*:' . $port . '\b~';
-            $process = proc_open($cmd, [0 => ['file', '/dev/null', 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']], $pipes, $dir, $env);
+            $process = proc_open($cmd, [0 => ['file', \Tina4\Shell::nullDevice(), 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']], $pipes, $dir, $env);
             $this->assertIsResource($process);
             try {
                 $deadline = microtime(true) + 20;

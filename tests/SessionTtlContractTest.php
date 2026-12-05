@@ -130,15 +130,15 @@ class SessionTtlContractTest extends TestCase
 
         // Resolve the service coordinates from the environment BEFORE anything
         // below overwrites it, so an operator can relocate the lab services.
-        $this->redisHost = getenv('TINA4_SESSION_REDIS_HOST') ?: '127.0.0.1';
-        $this->redisPort = (int)(getenv('TINA4_SESSION_REDIS_PORT') ?: 6379);
+        $this->redisHost = getenv('TINA4_SESSION_REDIS_HOST') ?: (getenv('TINA4_TEST_REDIS_HOST') ?: '127.0.0.1');
+        $this->redisPort = (int)(getenv('TINA4_SESSION_REDIS_PORT') ?: (getenv('TINA4_TEST_REDIS_PORT') ?: 6379));
 
         // ValkeySessionHandler DEFAULTS to port 6379 - REDIS's port - and shares
         // the exact same 'tina4:session:' key prefix, so left alone the valkey
         // rows land in Redis and the two backends are indistinguishable. Point
         // it at the real Valkey so this file genuinely covers six backends.
-        $this->valkeyHost = getenv('TINA4_SESSION_VALKEY_HOST') ?: '127.0.0.1';
-        $this->valkeyPort = (int)(getenv('TINA4_SESSION_VALKEY_PORT') ?: 6380);
+        $this->valkeyHost = getenv('TINA4_SESSION_VALKEY_HOST') ?: (getenv('TINA4_TEST_VALKEY_HOST') ?: '127.0.0.1');
+        $this->valkeyPort = (int)(getenv('TINA4_SESSION_VALKEY_PORT') ?: (getenv('TINA4_TEST_VALKEY_PORT') ?: 6380));
 
         // THE DATABASE NUMBER IS A COORDINATE LIKE THE HOST AND THE PORT, and it
         // was the one this file left implicit. Redis serves 16 numbered
@@ -150,8 +150,8 @@ class SessionTtlContractTest extends TestCase
         // for "no such key", and the failure read "redis stored now+-2s" as
         // though the handler had written the wrong deadline. It had not; the
         // probe was looking in the wrong database.
-        $this->redisDatabase = (int)(getenv('TINA4_SESSION_REDIS_DB') ?: 0);
-        $this->valkeyDatabase = (int)(getenv('TINA4_SESSION_VALKEY_DB') ?: 0);
+        $this->redisDatabase = (int)(getenv('TINA4_SESSION_REDIS_DB') ?: \ServiceEnv::db(\ServiceEnv::redisUrl()));
+        $this->valkeyDatabase = (int)(getenv('TINA4_SESSION_VALKEY_DB') ?: \ServiceEnv::db(\ServiceEnv::valkeyUrl()));
 
         $this->memcachedHost = getenv('TINA4_SESSION_MEMCACHED_HOST')
             ?: (getenv('TINA4_TEST_MEMCACHED_HOST') ?: '127.0.0.1');
@@ -159,7 +159,7 @@ class SessionTtlContractTest extends TestCase
             ?: (getenv('TINA4_TEST_MEMCACHED_PORT') ?: 11211));
 
         $this->mongoUri = getenv('TINA4_SESSION_MONGO_URI')
-            ?: (getenv('TINA4_MONGO_URI') ?: 'mongodb://127.0.0.1:27017');
+            ?: (getenv('TINA4_TEST_MONGO_URI') ?: (\ServiceEnv::mongoUri()));
         $parsedMongo = parse_url($this->mongoUri);
         $this->mongoHost = $parsedMongo['host'] ?? '127.0.0.1';
         $this->mongoPort = (int)($parsedMongo['port'] ?? 27017);

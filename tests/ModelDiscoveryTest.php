@@ -185,7 +185,7 @@ class ModelDiscoveryTest extends TestCase
         if (is_resource(self::$process)) {
             // SIGKILL the server process itself — never the process group, which
             // under proc_open's array form is the test runner's own group.
-            proc_terminate(self::$process, SIGKILL);
+            proc_terminate(self::$process, \PosixSignal::KILL);
             proc_close(self::$process);
         }
         self::$process = null;
@@ -212,10 +212,10 @@ class ModelDiscoveryTest extends TestCase
     {
         $process = proc_open(
             array_merge([PHP_BINARY, dirname(__DIR__) . '/bin/tina4php'], $arguments),
-            [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
+            [1 => ['file', \Tina4\Shell::nullDevice(), 'w'], 2 => ['file', \Tina4\Shell::nullDevice(), 'w']],
             $pipes,
             self::$appDir,
-            ['PATH' => getenv('PATH') ?: '/usr/bin:/bin', 'HOME' => getenv('HOME') ?: sys_get_temp_dir()]
+            [...\ChildEnv::platform(), 'PATH' => getenv('PATH') ?: '/usr/bin:/bin', 'HOME' => getenv('HOME') ?: sys_get_temp_dir()]
         );
         if (is_resource($process)) {
             proc_close($process);
@@ -231,7 +231,7 @@ class ModelDiscoveryTest extends TestCase
             $pipes,
             self::$appDir,
             [
-                'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
+                ...\ChildEnv::platform(), 'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
                 'HOME' => getenv('HOME') ?: sys_get_temp_dir(),
                 // Boot the socket server without the Rust CLI supervising it.
                 'TINA4_OVERRIDE_CLIENT' => 'true',

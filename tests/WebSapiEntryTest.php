@@ -130,7 +130,7 @@ class WebSapiEntryTest extends TestCase
             $descriptors,
             $pipes,
             $this->projectDir,
-            ['TINA4_OVERRIDE_CLIENT' => 'true', 'TINA4_NO_BROWSER' => 'true', 'PATH' => getenv('PATH') ?: '/usr/bin:/bin']
+            ['TINA4_OVERRIDE_CLIENT' => 'true', 'TINA4_NO_BROWSER' => 'true', ...\ChildEnv::platform(), 'PATH' => getenv('PATH') ?: '/usr/bin:/bin']
         );
         $this->assertIsResource($this->process, 'failed to spawn php -S');
 

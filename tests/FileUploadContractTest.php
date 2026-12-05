@@ -139,14 +139,11 @@ class FileUploadContractTest extends TestCase
         mkdir($target, 0755, true);
         mkdir($root . '/outside', 0755, true);
         file_put_contents($root . '/outside/loot', 'ORIGINAL');
-        $made = match ($link) {
-            'symlink' => @symlink($root . '/outside/loot', $target . '/pic.txt'),
-            'dangling' => @symlink($root . '/outside/new.txt', $target . '/pic.txt'),
-            'hardlink' => @link($root . '/outside/loot', $target . '/pic.txt'),
+        match ($link) {
+            'symlink' => \TestLink::symlink($root . '/outside/loot', $target . '/pic.txt', false),
+            'dangling' => \TestLink::symlink($root . '/outside/new.txt', $target . '/pic.txt', false),
+            'hardlink' => $this->assertTrue(link($root . '/outside/loot', $target . '/pic.txt'), 'link() must succeed'),
         };
-        if (!$made) {
-            $this->markTestSkipped("this platform cannot create a {$link} here");
-        }
 
         \Tina4\Request::saveUpload(['filename' => 'pic.txt', 'content' => 'UPLOADED'], $target);
 
@@ -160,7 +157,7 @@ class FileUploadContractTest extends TestCase
     public function testSafeSaveRewritesAPlainFileInPlaceKeepingItsMode(): void
     {
         if (DIRECTORY_SEPARATOR === '\\') {
-            $this->markTestSkipped('POSIX permission bits');
+            $this->markTestSkipped('[needs:os=posix] POSIX permission bits: Windows files carry ACLs, not mode bits');
         }
         $target = \TempPath::dir('tina4_safesave_mode_') . '/uploads';
         mkdir($target, 0755, true);
@@ -180,7 +177,7 @@ class FileUploadContractTest extends TestCase
         // read/write bit (CWE-732). Removing the chmod leaves 0644 (umask 022)
         // and turns this RED.
         if (DIRECTORY_SEPARATOR === '\\') {
-            $this->markTestSkipped('POSIX permission bits');
+            $this->markTestSkipped('[needs:os=posix] POSIX permission bits: Windows files carry ACLs, not mode bits');
         }
         $target = \TempPath::dir('tina4_safesave_owner_') . '/uploads';
         $dest = \Tina4\Request::saveUpload(['filename' => 'pic.txt', 'content' => 'UPLOADED'], $target);
@@ -190,8 +187,9 @@ class FileUploadContractTest extends TestCase
 
     public function testSafeSaveRefusesAFileItMayNotWrite(): void
     {
-        if (DIRECTORY_SEPARATOR === '\\' || (function_exists('posix_geteuid') && posix_geteuid() === 0)) {
-            $this->markTestSkipped('POSIX permission bits, not root');
+        // chmod(0444) is portable: on Windows it sets the read-only attribute.
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            $this->markTestSkipped('[needs:no-dac-override] root ignores the read-only bit');
         }
         $target = \TempPath::dir('tina4_safesave_ro_') . '/uploads';
         mkdir($target, 0755, true);
@@ -286,9 +284,9 @@ PHP);
         if (is_resource($this->proc)) {
             $status = proc_get_status($this->proc);
             if (($status['running'] ?? false) && function_exists('posix_kill')) {
-                @posix_kill($status['pid'], SIGTERM);
+                @posix_kill($status['pid'], \PosixSignal::TERM);
             }
-            proc_terminate($this->proc, SIGTERM);
+            proc_terminate($this->proc, \PosixSignal::TERM);
             @proc_close($this->proc);
             $this->proc = null;
         }

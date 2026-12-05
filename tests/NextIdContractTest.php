@@ -97,7 +97,7 @@ class NextIdContractTest extends TestCase
     private function requireFork(): void
     {
         if (!function_exists('pcntl_fork')) {
-            $this->markTestSkipped('pcntl_fork is required for the real-concurrency test');
+            $this->markTestSkipped('[needs:runtime=pcntl] this case forks N children that each run a PHP closure against the engine (follow-up: port to spawned processes)');
         }
     }
 
@@ -122,13 +122,13 @@ class NextIdContractTest extends TestCase
     private function requireMongo(): void
     {
         if (!extension_loaded('mongodb') || !class_exists(\MongoDB\Client::class)) {
-            $this->markTestSkipped('ext-mongodb / mongodb library not available for the mongodb test');
+            $this->markTestSkipped('[needs:mongo] ext-mongodb / mongodb library not available for the mongodb test');
         }
         $uri = self::mongoUri();
         $host = explode(':', explode('/', explode('://', $uri, 2)[1], 2)[0])[0];
         $port = (int) (explode(':', explode('/', explode('://', $uri, 2)[1], 2)[0] . ':27017')[1]);
         if (!self::tcpReachable($host, $port)) {
-            $this->markTestSkipped("no reachable mongodb at {$uri} (set TINA4_TEST_MONGO_URI)");
+            $this->markTestSkipped("[needs:mongo] no reachable mongodb at {$uri} (set TINA4_TEST_MONGO_URI)");
         }
     }
 

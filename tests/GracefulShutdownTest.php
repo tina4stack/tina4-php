@@ -1096,7 +1096,7 @@ class GracefulShutdownTest extends TestCase
             }
         }
         $environment = $env + $platform + [
-            'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
+            ...\ChildEnv::platform(), 'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
             'HOME' => getenv('HOME') ?: sys_get_temp_dir(),
             'TINA4_NO_BROWSER' => 'true', // a hand-built env inherits nothing: never open a browser
             // Boot directly (no tina4 CLI in a test), keep it quiet, and keep
@@ -1381,17 +1381,17 @@ class GracefulShutdownTest extends TestCase
         // the test. Killing the GROUP is safe only when the fixture leads its
         // own; otherwise it is PHPUnit's group.
         if ($this->ownGroup && $this->serverPid > 0) {
-            @posix_kill(-$this->serverPid, SIGKILL);
+            @posix_kill(-$this->serverPid, \PosixSignal::KILL);
         }
         if ($this->requestPid > 0 && self::isProcessRunning($this->requestPid)) {
-            @posix_kill($this->requestPid, SIGKILL);
+            @posix_kill($this->requestPid, \PosixSignal::KILL);
         }
         $this->ownGroup = false;
         $this->requestPid = 0;
 
         if (is_resource($this->process)) {
             if ($this->serverPid > 0) {
-                @posix_kill($this->serverPid, SIGTERM);
+                @posix_kill($this->serverPid, \PosixSignal::TERM);
             }
             for ($attempt = 0; $attempt < 60; $attempt++) {
                 $status = proc_get_status($this->process);
@@ -1399,7 +1399,7 @@ class GracefulShutdownTest extends TestCase
                     break;
                 }
                 if ($attempt === 20 && $this->serverPid > 0) {
-                    @posix_kill($this->serverPid, SIGKILL);
+                    @posix_kill($this->serverPid, \PosixSignal::KILL);
                 }
                 usleep(50000);
             }
@@ -1415,7 +1415,7 @@ class GracefulShutdownTest extends TestCase
                 break;
             }
             if ($attempt === 20 && $this->serverPid > 0) {
-                @posix_kill($this->serverPid, SIGKILL);
+                @posix_kill($this->serverPid, \PosixSignal::KILL);
             }
             usleep(50000);
         }

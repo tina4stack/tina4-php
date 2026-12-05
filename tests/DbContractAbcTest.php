@@ -224,7 +224,7 @@ class DbContractAbcTest extends TestCase
         for ($i = 0; $i < $n; $i++) {
             $proc = proc_open(
                 [PHP_BINARY, $worker, $autoload, $tmp, 'items', $outDir . '/' . $i],
-                [['file', '/dev/null', 'r'], ['file', '/dev/null', 'w'], ['file', '/dev/null', 'w']],
+                [['file', \Tina4\Shell::nullDevice(), 'r'], ['file', \Tina4\Shell::nullDevice(), 'w'], ['file', \Tina4\Shell::nullDevice(), 'w']],
                 $pipes
             );
             if (\is_resource($proc)) {

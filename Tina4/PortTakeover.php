@@ -177,12 +177,10 @@ class PortTakeover
     /** True when a plain TCP listener on *host*:*port* binds right now. */
     private static function bindable(string $host, int $port): bool
     {
-        $probe = @stream_socket_server("tcp://{$host}:{$port}", $errno, $errstr);
-        if ($probe === false) {
-            return false;
-        }
-        fclose($probe);
-        return true;
+        // Binds without listening (no boot-time client is accepted and then
+        // dropped), and on Windows binds exclusively: a plain bind there
+        // succeeds on a port another server is listening on.
+        return PortBind::isFree($host, $port);
     }
 
     /**
@@ -212,26 +210,49 @@ class PortTakeover
             . "-- free it or choose another port.");
     }
 
+    /**
+     * The PID tokens of the rows in Windows `netstat -ano` output whose LOCAL
+     * address is exactly *port*, in the LISTENING or ESTABLISHED state.
+     *
+     * Pure so the matching rule can be tested directly. A row is
+     * `Proto  Local  Foreign  State  PID`, e.g.
+     * `TCP    0.0.0.0:5123    0.0.0.0:0    LISTENING    4242` (IPv6: `[::]:5123`).
+     * Matching ":5123" anywhere in the row (the old rule) also took listeners on
+     * 51230-51239 and connections whose FOREIGN end is 5123, so a free port read
+     * as "held by a non-Tina4 process". Only the local address's last ":" field,
+     * compared exactly, says who holds the port.
+     *
+     * @return string[]
+     */
+    public static function netstatHolders(string $netstatOutput, int $port): array
+    {
+        $tokens = [];
+        foreach (preg_split('/\r?\n/', $netstatOutput) ?: [] as $line) {
+            $parts = preg_split('/\s+/', trim($line)) ?: [];
+            if (count($parts) < 5 || strtoupper($parts[0]) !== 'TCP') {
+                continue;               // header, blank, or a stateless UDP row
+            }
+            [, $local, , $state, $pid] = $parts;
+            $colon = strrpos($local, ':');
+            if ($colon === false || substr($local, $colon + 1) !== (string) $port) {
+                continue;
+            }
+            if (($state === 'LISTENING' || $state === 'ESTABLISHED') && ctype_digit($pid)) {
+                $tokens[] = $pid;
+            }
+        }
+        return $tokens;
+    }
+
     /** Raw lsof/netstat PID tokens for whatever holds *port*. @return string[] */
     private static function portHolders(int $port): array
     {
         if (PHP_OS_FAMILY === 'Windows') {
             $output = [];
             @exec('netstat -ano', $output);
-            $tokens = [];
-            foreach ($output as $line) {
-                if (str_contains($line, ":{$port}")
-                    && (str_contains($line, 'LISTENING') || str_contains($line, 'ESTABLISHED'))) {
-                    $parts = preg_split('/\s+/', trim($line));
-                    $last = end($parts);
-                    if ($last !== false && ctype_digit($last)) {
-                        $tokens[] = $last;
-                    }
-                }
-            }
-            return $tokens;
+            return self::netstatHolders(implode("\n", $output), $port);
         }
-        $output = @shell_exec("lsof -ti :{$port} 2>/dev/null");
+        $output = @shell_exec("lsof -ti :{$port} " . Shell::discardStderr());
         if ($output === null || trim($output) === '') {
             return [];
         }
@@ -243,8 +264,21 @@ class PortTakeover
         if (function_exists('posix_kill')) {
             return @posix_kill($pid, defined('SIGTERM') ? SIGTERM : 15);
         }
-        @exec("kill -15 {$pid}");
-        return true;
+        if (PHP_OS_FAMILY === 'Windows') {
+            // cmd.exe has no `kill`: the old `kill -15` was a silent no-op that
+            // still returned true, so takeover reported KILLED and the stale
+            // server kept the port. Windows has no SIGTERM to deliver to a
+            // console process; taskkill /F is TerminateProcess, which is also
+            // what Python's os.kill(pid, SIGTERM) does on Windows.
+            $output = [];
+            $code = 1;
+            @exec("taskkill /F /PID {$pid} " . Shell::discardStderr(), $output, $code);
+            return $code === 0;
+        }
+        $output = [];
+        $code = 1;
+        @exec("kill -15 {$pid} " . Shell::discardStderr(), $output, $code);
+        return $code === 0;
     }
 
     /**

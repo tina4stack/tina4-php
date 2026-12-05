@@ -1658,7 +1658,7 @@ HTML;
             $port = self::resolveBindPort();
         }
 
-        $actualPort = self::findAvailablePort($port);
+        $actualPort = self::findAvailablePort($host, $port);
         if ($actualPort !== $port) {
             Server::console("Port {$port} is in use, using port {$actualPort} instead.\n");
             $port = $actualPort;
@@ -2011,14 +2011,25 @@ HTML;
 
     /**
      * Find the first available port starting from $start.
+     *
+     * The probe BINDS without LISTENING. A listening probe accepted any client
+     * that connected during boot into its backlog and then dropped it when the
+     * probe closed, so a health check (or a browser) that raced the boot was
+     * told the server was up and then had its request reset. Measured on
+     * Windows, where the dropped connection lingered ~0.4s before the reset.
+     * Bind alone still fails on a port another socket holds.
+     *
+     * It probes the host the server is about to bind, not a fixed 127.0.0.1:
+     * a stale server on TINA4_HOST (say 127.0.0.2) was invisible to a loopback
+     * probe, so the port read as free and the real bind then failed.
      */
-    private static function findAvailablePort(int $start, int $maxTries = 10): int
+    private static function findAvailablePort(string $host, int $start, int $maxTries = 10): int
     {
         for ($i = 0; $i < $maxTries; $i++) {
             $port = $start + $i;
-            $socket = @stream_socket_server("tcp://127.0.0.1:{$port}", $errno, $errstr);
-            if ($socket !== false) {
-                fclose($socket);
+            // PortBind::isFree binds without listening, and on Windows binds
+            // EXCLUSIVELY (a plain bind there succeeds on a busy port).
+            if (PortBind::isFree($host, $port)) {
                 return $port;
             }
         }
@@ -2062,7 +2073,11 @@ HTML;
         if (PHP_OS_FAMILY === 'Darwin') {
             exec("open " . escapeshellarg($url) . " > /dev/null 2>&1 &");
         } elseif (PHP_OS_FAMILY === 'Windows') {
-            exec("start " . escapeshellarg($url));
+            // Not `start "url"`: start takes its first quoted argument as the
+            // WINDOW TITLE, so that opened an empty console window titled with
+            // the URL and no browser. explorer.exe hands a URL to the default
+            // browser, and returns at once.
+            exec("explorer " . escapeshellarg($url));
         } else {
             exec("xdg-open " . escapeshellarg($url) . " > /dev/null 2>&1 &");
         }

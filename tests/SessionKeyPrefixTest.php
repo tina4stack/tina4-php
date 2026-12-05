@@ -67,16 +67,16 @@ class SessionKeyPrefixTest extends TestCase
         return [
             'redis' => [
                 'class' => RedisSessionHandler::class,
-                'host' => getenv('TINA4_SESSION_REDIS_HOST') ?: '127.0.0.1',
-                'port' => (int)(getenv('TINA4_SESSION_REDIS_PORT') ?: 6379),
-                'db' => (int)(getenv('TINA4_SESSION_REDIS_DB') ?: 0),
+                'host' => getenv('TINA4_SESSION_REDIS_HOST') ?: \ServiceEnv::host(\ServiceEnv::redisUrl()),
+                'port' => (int)(getenv('TINA4_SESSION_REDIS_PORT') ?: \ServiceEnv::port(\ServiceEnv::redisUrl())),
+                'db' => (int)(getenv('TINA4_SESSION_REDIS_DB') ?: \ServiceEnv::db(\ServiceEnv::redisUrl())),
                 'env' => 'TINA4_SESSION_REDIS_PREFIX',
             ],
             'valkey' => [
                 'class' => ValkeySessionHandler::class,
-                'host' => getenv('TINA4_SESSION_VALKEY_HOST') ?: '127.0.0.1',
-                'port' => (int)(getenv('TINA4_SESSION_VALKEY_PORT') ?: 6380),
-                'db' => (int)(getenv('TINA4_SESSION_VALKEY_DB') ?: 0),
+                'host' => getenv('TINA4_SESSION_VALKEY_HOST') ?: \ServiceEnv::host(\ServiceEnv::valkeyUrl()),
+                'port' => (int)(getenv('TINA4_SESSION_VALKEY_PORT') ?: \ServiceEnv::port(\ServiceEnv::valkeyUrl())),
+                'db' => (int)(getenv('TINA4_SESSION_VALKEY_DB') ?: \ServiceEnv::db(\ServiceEnv::valkeyUrl())),
                 'env' => 'TINA4_SESSION_VALKEY_PREFIX',
             ],
         ];
