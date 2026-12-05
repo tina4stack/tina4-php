@@ -58,7 +58,7 @@ class DevAdminSecurityMiddleware
     public static function beforeDevAdmin(Request $request, Response $response): Response|array
     {
         // The path the ROUTER matches, never the path as sent (DevAdmin::gatePath).
-        $path = DevAdmin::gatePath((string) ($request->path ?? ''));
+        $path = DevAdmin::gatePath((string) ($request->rawPath ?? $request->path ?? ''));
         if (!DevAdmin::isDevAdminPath($path)) {
             return [$request, $response];
         }

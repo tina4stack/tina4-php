@@ -627,6 +627,9 @@ Selection and configuration:
 
 ```php
 $request->cookies  // Parsed from Cookie header
+$request->path     // The path the router matches: every %XX decoded once except %2F and %25 ("/%61dmin" -> "/admin");
+                   // a doubled leading slash is kept, so "//admin" reaches no "/admin" route
+$request->rawPath  // The path exactly as sent, still percent-encoded
 $request->query    // Query string params
 $response->xml($content, $status): self
 $response->stream(callable $source, string $contentType = 'text/event-stream'): self  // SSE/streaming
@@ -1090,6 +1093,12 @@ Caches GET responses with TTL. Controlled via env vars or constructor config.
 Public surface mirrors Python's `tina4_python.cache`: middleware-only, plus
 module-level `cacheStats()` / `clearCache()`. Internal lookup/store of GET
 responses is performed by the middleware hooks and is NOT exposed publicly.
+
+The cache never keeps an entry longer than the response's own freshness lifetime (RFC 9111 s4.2.1:
+`s-maxage`, then `max-age`, then `Expires`), and does not store a response that is stale on arrival
+(`max-age=0`, `s-maxage=0`, `Expires: 0` or any invalid `Expires`), whatever `public` or `must-revalidate` says.
+A response to a request carrying `Authorization` is still stored only with `public`, `s-maxage` or
+`must-revalidate` (ADR-0020).
 
 | Env Variable | Default | Description |
 |---|---|---|

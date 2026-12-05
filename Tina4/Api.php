@@ -553,7 +553,7 @@ class Api
         if ($refusal !== null) {
             return ['http_code' => null, 'body' => null, 'headers' => [], 'error' => $refusal];
         }
-        if (!$this->sameOrigin($url, $this->baseUrl)) {
+        if ($this->offBaseOrigin($url)) {
             $headers = $this->stripHeaders($headers, self::STRIP_ON_CROSS_ORIGIN);
         }
         if ($this->transport !== null) {
@@ -825,7 +825,11 @@ class Api
         // cookie to an attacker-chosen host - the same cross-origin strip already
         // applied to followed redirects, now for the initial target too.
         $sameOriginAsBase = $targetUrl === null || $this->sameOrigin($targetUrl, $this->baseUrl);
-        if ($this->authHeader !== '' && $sameOriginAsBase) {
+        // A client built without a base URL has no origin to bind its
+        // Authorization header to, so it goes to the URL each call names - the
+        // same rule as its configured headers (configuredHeadersFor). A redirect
+        // to another origin still drops it.
+        if ($this->authHeader !== '' && ($sameOriginAsBase || $this->baseUrl === '')) {
             $headers = self::withHeader($headers, 'Authorization', $this->authHeader);
         }
         if ($this->cookiesEnabled && $sameOriginAsBase) {
@@ -834,7 +838,7 @@ class Api
                 $headers = self::withHeader($headers, 'Cookie', $cookieHeader);
             }
         }
-        return $targetUrl !== null && !$this->sameOrigin($targetUrl, $this->baseUrl)
+        return $targetUrl !== null && $this->offBaseOrigin($targetUrl)
             ? $this->stripHeaders($headers, self::STRIP_ON_CROSS_ORIGIN) : $headers;
     }
 
@@ -1090,7 +1094,7 @@ class Api
      */
     private function configuredHeadersFor(?string $targetUrl): array
     {
-        $offOrigin = $targetUrl !== null && $this->baseUrl !== '' && !$this->sameOrigin($targetUrl, $this->baseUrl);
+        $offOrigin = $targetUrl !== null && $this->offBaseOrigin($targetUrl);
         return $offOrigin ? $this->keepCrossOriginHeaders($this->headers) : $this->headers;
     }
 
@@ -1112,7 +1116,17 @@ class Api
     }
 
     /**
-     * True when two URLs share scheme + host + (effective) port.
+     * True when $url is on another origin than the client's base URL.
+     */
+    private function offBaseOrigin(string $url): bool
+    {
+        // Only a client WITH a base URL has an origin to hold its credentials
+        // to; without one, the URL the call names is the origin.
+        return $this->baseUrl !== '' && !$this->sameOrigin($url, $this->baseUrl);
+    }
+
+    /**
+     * True when two URLs share scheme, host and effective port.
      */
     private function sameOrigin(string $a, string $b): bool
     {
@@ -1204,7 +1218,7 @@ class Api
 
         $url = str_starts_with($path, 'http') ? $path : $this->buildUrl($path);
         $requestHeaders = self::mergeHeaders($this->baseHeaders($url), $extraHeaders);
-        if (!$this->sameOrigin($url, $this->baseUrl)) {
+        if ($this->offBaseOrigin($url)) {
             $requestHeaders = $this->stripHeaders($requestHeaders, self::STRIP_ON_CROSS_ORIGIN);
         }
         $content = $this->prepareBody($body, $contentType, $requestHeaders);

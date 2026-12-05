@@ -169,4 +169,25 @@ class ApiCrossOriginTokenTest extends TestCase
         $hop = self::$baseA . '/redirect?code=302&to=' . rawurlencode(self::$baseB . '/echo-headers');
         $this->assertArrayNotHasKey('x-api-key', $api->get($hop)['body'], 'baseless key followed a redirect to another origin');
     }
+
+    // A client built without a base URL has no origin to bind its Authorization
+    // header to, so it goes to the URL each call names - the same rule as its
+    // configured headers. A redirect to another origin still drops it.
+
+    public function testAClientWithoutABaseUrlSendsItsAuthorizationHeader(): void
+    {
+        $api = new Api('', 'Bearer SECRETTOKEN');
+        $result = $api->get(self::$baseA . '/echo-headers');
+        $this->assertSame(200, $result['http_code']);
+        $this->assertSame('Bearer SECRETTOKEN', $result['body']['authorization'] ?? null);
+    }
+
+    public function testAClientWithoutABaseUrlDropsItOnACrossOriginRedirect(): void
+    {
+        $api = new Api('', 'Bearer SECRETTOKEN');
+        $hop = self::$baseA . '/redirect?code=302&to=' . rawurlencode(self::$baseB . '/echo-headers');
+        $result = $api->get($hop);
+        $this->assertSame(200, $result['http_code']);
+        $this->assertArrayNotHasKey('authorization', $result['body'], 'token followed a redirect to another origin');
+    }
 }

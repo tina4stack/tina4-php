@@ -39,7 +39,7 @@ class RoutePathDecodingTest extends TestCase
     return $response->json(['x' => $request->params['x'], 'y' => $request->params['y']]);
 });
 \Tina4\Router::get('/p/{x}', function ($request, $response) {
-    return $response->json(['x' => $request->params['x'], 'path' => $request->path, 'url' => $request->url]);
+    return $response->json(['x' => $request->params['x'], 'path' => $request->path, 'raw' => $request->rawPath, 'url' => $request->url]);
 });
 \Tina4\Router::get('/n/{id:int}', function ($request, $response) {
     return $response->json(['id' => $request->params['id']]);
@@ -125,11 +125,15 @@ PHP;
         $this->assertSame('x/y z', $this->json('/rest/x/y%20z')['tail']);
     }
 
-    public function testTheRequestPathAndUrlAreTheRawPath(): void
+    public function testTheRequestPathIsTheMatchedPathAndTheUrlKeepsTheRawPath(): void
     {
+        // $request->path is the path the router matched (decoded once, so a
+        // middleware reads what the router reads); rawPath and url keep the
+        // path as sent.
         $seen = $this->json('/p/a%3Fb');
         $this->assertSame('a?b', $seen['x']);
-        $this->assertSame('/p/a%3Fb', $seen['path']);
+        $this->assertSame('/p/a?b', $seen['path']);
+        $this->assertSame('/p/a%3Fb', $seen['raw']);
         $this->assertStringEndsWith('/p/a%3Fb', $seen['url']);
     }
 

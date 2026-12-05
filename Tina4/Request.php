@@ -26,8 +26,16 @@ class Request
     /** @var string HTTP method (GET, POST, PUT, PATCH, DELETE) */
     public readonly string $method;
 
-    /** @var string Request path without query string */
+    /**
+     * @var string Request path without query string, as the router matches it:
+     *             every percent-escape decoded once except %2F and %25 (see
+     *             Router::matchablePath). A middleware that decides by path
+     *             therefore reads the same path the router matches.
+     */
     public readonly string $path;
+
+    /** @var string Request path without query string, exactly as sent (still percent-encoded) */
+    public readonly string $rawPath;
 
     /** @var string Full absolute URL (scheme://host[:port]/path[?query]) */
     public readonly string $url;
@@ -225,7 +233,10 @@ class Request
         // parsed - both the parsed dict and the original string are useful to
         // apps. See resolvePathAndQuery() for why only a request read from the
         // superglobals may take its query string from $_SERVER.
-        [$this->path, $this->queryString] = self::resolvePathAndQuery($path, $queryString);
+        [$this->rawPath, $this->queryString] = self::resolvePathAndQuery($path, $queryString);
+        // Decoded once, from the path as sent, by the same function the router
+        // matches with - never decoded a second time.
+        $this->path = Router::matchablePath($this->rawPath);
 
         // Reconstruct the full absolute URL (scheme://host[:port]/path[?query]).
         // Honours x-forwarded-proto / x-forwarded-host so apps behind a proxy
@@ -238,7 +249,8 @@ class Request
             : 'http';
         $host = ($trustedPeer ? ($this->headers['x-forwarded-host'] ?? null) : null)
             ?? ($this->headers['host'] ?? ($_SERVER['HTTP_HOST'] ?? ($_SERVER['SERVER_NAME'] ?? 'localhost')));
-        $url = "{$scheme}://{$host}{$this->path}";
+        // Built from the path as sent: a URL keeps its percent-encoding.
+        $url = "{$scheme}://{$host}{$this->rawPath}";
         if ($this->queryString !== '') {
             $url .= '?' . $this->queryString;
         }
