@@ -4398,6 +4398,12 @@ function generateAuth(string $name, array $flags, array $fieldTypeMap): void
             return $response(["error" => "Invalid credentials"], 401);
         }
 
+        // An older hash (fewer iterations) is replaced now the password is known.
+        if (\Tina4\Auth::needsRehash($user->password)) {
+            $user->password = \Tina4\Auth::hashPassword($password);
+            $user->save();
+        }
+
         // Sign with the framework secret (TINA4_SECRET) — the SAME secret the
         // secure-by-default gate on /api/auth/me validates with. Passing a
         // different secret (e.g. getenv('SECRET')) would make the gate reject a

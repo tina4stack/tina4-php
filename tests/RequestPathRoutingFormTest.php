@@ -131,4 +131,17 @@ class RequestPathRoutingFormTest extends TestCase
         }
         $this->assertSame([], self::$served);
     }
+    public function testADotSegmentIsNotResolvedBeforeMatching(): void
+    {
+        $this->assertSame(404, (new TestClient())->get('/rpf-x/../rpf-open/y')->status);
+        $this->assertSame([], self::$served);
+    }
+
+    public function testAParameterNeverCarriesAParentSegment(): void
+    {
+        foreach (['/rpf-open/..', '/rpf-open/%2e%2e', '/rpf-open/%2E%2E', '/rpf-open/a%2F..'] as $path) {
+            $this->assertSame(404, (new TestClient())->get($path)->status, $path);
+        }
+        $this->assertSame([], self::$served);
+    }
 }

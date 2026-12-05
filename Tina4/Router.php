@@ -680,7 +680,7 @@ class Router
     private static function matchInTable(string $method, string $path): ?array
     {
         foreach (self::$routes[$method] as $route) {
-            if (preg_match($route['regex'], $path, $matches)) {
+            if (preg_match($route['regex'], $path, $matches) && !self::capturesParentSegment($matches)) {
                 $params = [];
 
                 // Extract named parameters with type casting
@@ -729,6 +729,24 @@ class Router
      * @return string[] e.g. ['GET', 'POST', 'HEAD', 'OPTIONS']
      */
     /**
+     * Whether a captured parameter, once decoded, has a ".." segment. Such a
+     * match is refused (404), as in Python, Ruby and Node: a parameter never
+     * carries a step up the directory tree ("/files/..", "/files/%2e%2e",
+     * "/files/a%2F..").
+     *
+     * @param array<int|string, string> $matches The preg_match captures
+     */
+    private static function capturesParentSegment(array $matches): bool
+    {
+        foreach (array_slice($matches, 1) as $group) {
+            if (is_string($group) && in_array('..', explode('/', rawurldecode($group)), true)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * The HTTP methods registered for a path, for Allow / 405 responses.
      *
      * PUBLIC because CorsMiddleware needs it to stamp Allow on a preflight
@@ -749,7 +767,7 @@ class Router
                 continue;
             }
             foreach (self::$routes[$m] as $route) {
-                if (preg_match($route['regex'], $path)) {
+                if (preg_match($route['regex'], $path, $matches) && !self::capturesParentSegment($matches)) {
                     $methods[] = $m;
                     break;
                 }

@@ -1167,7 +1167,8 @@ class Api
      */
     private function buildUrl(string $path): string
     {
-        if (str_starts_with($path, 'http')) {
+        // Only an http:// or https:// URL is absolute; "httpbin/x" is a path.
+        if (str_starts_with($path, 'http://') || str_starts_with($path, 'https://')) {
             return $path;
         }
         if (empty($path)) {

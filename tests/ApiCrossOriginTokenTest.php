@@ -69,6 +69,17 @@ class ApiCrossOriginTokenTest extends TestCase
         );
     }
 
+    public function testAPathStartingWithHttpIsRelativeToTheBaseUrl(): void
+    {
+        // Only http:// or https:// makes a URL absolute: "httpbin/echo" is a path
+        // on the base (the fixture answers 404 naming the path it received).
+        $api = new Api(self::$baseA);
+        $result = $api->get('httpbin/echo');
+        $this->assertSame(404, $result['http_code']);
+        $this->assertSame('/httpbin/echo', $result['body']['path'] ?? null);
+        $this->assertSame(200, $api->get(self::$baseB . '/echo-headers')['http_code']);
+    }
+
     public function testSameOriginRequestStillCarriesTheToken(): void
     {
         $api = new Api(self::$baseA, 'Bearer SECRETTOKEN');
