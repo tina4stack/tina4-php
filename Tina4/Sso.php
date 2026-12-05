@@ -68,7 +68,8 @@ class Sso
     private static function seconds(mixed $raw, string $name, int $ceiling): int
     {
         if (is_string($raw)) {
-            $raw = preg_match('/^\s*[0-9]+\s*$/D', $raw) ? (int)trim($raw) : null;
+            // ASCII digits only, nothing around them: " 60" fails (ADR-0114 addendum).
+            $raw = preg_match('/^[0-9]+$/D', $raw) ? (int)$raw : null;
         }
         if (!is_int($raw) || $raw < 0 || $raw > $ceiling) {
             throw new SsoError("{$name} must be a whole number of seconds from 0 to {$ceiling}");
