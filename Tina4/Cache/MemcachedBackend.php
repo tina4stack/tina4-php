@@ -210,6 +210,31 @@ class MemcachedBackend extends CacheBackend
         $this->own[$mcKey] = $ttl > 0 ? microtime(true) + $ttl : 0.0;
     }
 
+    /**
+     * Atomic incr. A missing key is created at 1 with `add`, which only one of
+     * two racing processes wins; the loser increments the winner's key.
+     */
+    public function increment(string $key, int $ttl): ?int
+    {
+        $mcKey = $this->mcKey($key);
+        $exptime = self::exptime(max(1, $ttl));
+        for ($attempt = 0; $attempt < 3; $attempt++) {
+            $reply = trim($this->command('incr ' . $mcKey . " 1\r\n", "\r\n"));
+            if ($reply !== '' && ctype_digit($reply)) {
+                return (int)$reply;
+            }
+            if ($reply !== 'NOT_FOUND') {
+                return null;
+            }
+            $added = trim($this->command('add ' . $mcKey . ' 0 ' . $exptime . " 1\r\n1\r\n", "\r\n"));
+            if ($added === 'STORED') {
+                $this->own[$mcKey] = microtime(true) + max(1, $ttl);
+                return 1;
+            }
+        }
+        return null;
+    }
+
     public function delete(string $key): bool
     {
         $mcKey = $this->mcKey($key);

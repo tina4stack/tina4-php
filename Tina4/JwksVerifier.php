@@ -11,7 +11,7 @@
 namespace Tina4;
 
 /**
- * ID-token verification against the provider's JWKS (ADR-0114, TINA4_SSO_VERIFY=jwks).
+ * ID-token verification against the provider's JWKS (ADR-0114), in both SSO modes.
  *
  * ext-openssl does the signature maths. This class only parses and checks, and
  * DER-encodes: a JWK's public numbers into a SubjectPublicKeyInfo, and a JWS
@@ -50,13 +50,19 @@ class JwksVerifier
     ) {
     }
 
-    /** The verified claims of an ID token, or SsoError. A null nonce skips the nonce check. */
-    public function verify(mixed $token, ?string $nonce = null): array
+    /**
+     * The verified claims of an ID token, or SsoError. A null nonce skips the nonce check.
+     * $signature = false checks the claims only and leaves the signature to TLS, for a
+     * token received straight from the token endpoint (OIDC Core 3.1.3.7).
+     */
+    public function verify(mixed $token, ?string $nonce = null, bool $signature = true): array
     {
-        [$parts, $header, $claims, $signature] = self::parse($token);
-        [$alg, $kid] = self::algorithm($header);
-        $key = self::publicKey($this->signingKey($kid, $alg), $alg);
-        self::checkSignature($alg, $key, $parts[0] . '.' . $parts[1], $signature);
+        [$parts, $header, $claims, $rawSignature] = self::parse($token);
+        if ($signature) {
+            [$alg, $kid] = self::algorithm($header);
+            $key = self::publicKey($this->signingKey($kid, $alg), $alg);
+            self::checkSignature($alg, $key, $parts[0] . '.' . $parts[1], $rawSignature);
+        }
         $this->checkClaims($claims, $nonce);
         return $claims;
     }
@@ -273,6 +279,12 @@ class JwksVerifier
         }
         if ($now >= $claims['exp'] + $this->clockSkew) {
             throw new SsoError('OIDC ID token has expired');
+        }
+        if (!self::numeric($claims['iat'] ?? null)) {
+            throw new SsoError('OIDC ID token iat is missing or invalid');
+        }
+        if ($claims['iat'] > $now + $this->clockSkew) {
+            throw new SsoError('OIDC ID token was issued in the future');
         }
         if (!array_key_exists('nbf', $claims)) {
             return;
