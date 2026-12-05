@@ -302,7 +302,7 @@ class DevAdminEncodedPathGateTest extends TestCase
         $aiPort = self::server()->port + 1000;
         $probe = @stream_socket_client("tcp://127.0.0.1:{$aiPort}", $errno, $errstr, 2);
         if ($probe === false) {
-            $this->markTestSkipped("the AI test port {$aiPort} is not open on this host");
+            $this->fail("the AI test port {$aiPort} is not open (the server reserves a port whose +1000 companion is free)");
         }
         fclose($probe);
         foreach (['/__dev_reload', '/__d%65v_reload', '/%5F%5Fdev_reload', '/__dev_reload?x=1'] as $path) {
