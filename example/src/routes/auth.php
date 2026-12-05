@@ -33,6 +33,7 @@
 
     $role = $customer->role ?: "customer";
     $token = \Tina4\Auth::getToken(["customer_id" => $customer->id, "role" => $role]);
+    $request->session->regenerate(); // a new session id at sign-in
     $request->session->set("token", $token);
     $request->session->set("customer_id", $customer->id);
     $request->session->set("customer_name", $customer->name);
@@ -75,6 +76,7 @@
     ]);
 
     $token = \Tina4\Auth::getToken(["customer_id" => $customer->id, "role" => "customer"]);
+    $request->session->regenerate(); // a new session id at sign-in
     $request->session->set("token", $token);
     $request->session->set("customer_id", $customer->id);
     $request->session->set("customer_name", $name);

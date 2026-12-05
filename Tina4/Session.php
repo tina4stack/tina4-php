@@ -54,7 +54,16 @@ class Session
      * vulnerability was always the ALPHABET, never the length. The 128-character
      * ceiling only bounds what an attacker can push through a backend key.
      */
-    public const SESSION_ID_PATTERN = '/^[A-Za-z0-9_-]{1,128}$/';
+    public const SESSION_ID_PATTERN = '/\A[A-Za-z0-9_-]{1,128}\z/';
+
+    /**
+     * A cookie name must be an HTTP token (RFC 9110 tchar), the rule the
+     * response cookie API applies (ADR-0068).
+     */
+    private const COOKIE_NAME_PATTERN = "/\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\z/";
+
+    /** @var array<string, true> Cookie names already logged, so a bad setting is logged once */
+    private static array $loggedCookieNames = [];
 
     /**
      * Every accepted backend name, aliases included. Byte-identical membership in
@@ -551,13 +560,27 @@ class Session
      * two sides: setting TINA4_SESSION_NAME renames the cookie on both the emit
      * and the parse paths at once. A blank/unset value falls back to the default.
      *
+     * A value that is not an HTTP token (an "=", ";", space, line break or any
+     * other separator) could never be read back, so it is ignored: the error is
+     * logged once and "tina4_session" is used instead.
+     *
      * @return string The configured session cookie name, or "tina4_session".
      */
     public static function cookieName(): string
     {
         $envName = DotEnv::getEnv('TINA4_SESSION_NAME');
-        if ($envName !== null && $envName !== '') {
+        if ($envName === null || $envName === '') {
+            return 'tina4_session';
+        }
+        if (preg_match(self::COOKIE_NAME_PATTERN, $envName) === 1) {
             return $envName;
+        }
+        if (!isset(self::$loggedCookieNames[$envName])) {
+            self::$loggedCookieNames[$envName] = true;
+            Log::error(
+                'Cookie name must be a valid HTTP token [' . json_encode($envName) . ']: '
+                . 'TINA4_SESSION_NAME is ignored and the session cookie is named tina4_session'
+            );
         }
         return 'tina4_session';
     }
@@ -1070,8 +1093,9 @@ class Session
     /**
      * Garbage-collect expired sessions from the backend.
      *
-     * Only file and database backends support GC — Redis/Valkey/Mongo
-     * handle TTL-based expiry natively.
+     * Redis, Valkey and Memcached expire keys themselves. File, database and
+     * MongoDB records carry an expiry stamp that only this sweep removes (a
+     * MongoDB collection has no TTL index here).
      */
     public function gc(int $maxLifetime = 0): void
     {
@@ -1084,7 +1108,8 @@ class Session
             match ($this->backend) {
                 'database', 'db' => $this->gcDatabase(),
                 'file', 'filesystem' => $this->gcFiles(),
-                default => null, // Redis/Valkey/Mongo handle TTL natively
+                'mongodb', 'mongo' => $this->getMongoHandler()->gc(),
+                default => null, // Redis/Valkey/Memcached expire keys themselves
             };
         } catch (\Throwable $e) {
             Log::error(
