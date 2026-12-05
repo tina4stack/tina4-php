@@ -799,7 +799,8 @@ jobs:
             tests/CacheNullRoundTripTest.php \
             tests/CacheClearPersistentLayerTest.php \
             tests/CacheProviderSelectionTest.php \
-            tests/CacheMemcachedExptimeTest.php
+            tests/CacheMemcachedExptimeTest.php \
+            tests/RateLimitSharedCacheTest.php
 
   # The SWOOLE transport runs in its OWN job, because App::__invoke() is a
   # documented integration point that nothing in this pipeline ever executed.
