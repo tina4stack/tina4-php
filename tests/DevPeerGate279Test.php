@@ -37,6 +37,8 @@ class DevPeerGate279Test extends TestCase
     private array $procs = [];
     /** @var string[] */
     private array $logs = [];
+    /** @var string[] */
+    private array $logDirs = [];
 
     protected function tearDown(): void
     {
@@ -49,8 +51,15 @@ class DevPeerGate279Test extends TestCase
         foreach ($this->logs as $l) {
             @unlink($l);
         }
+        foreach ($this->logDirs as $d) {
+            foreach (glob($d . '/*') ?: [] as $f) {
+                @unlink($f);
+            }
+            @rmdir($d);
+        }
         $this->procs = [];
         $this->logs = [];
+        $this->logDirs = [];
     }
 
     // ── ipInCidr(): pure, always runs ────────────────────────────────────────
@@ -157,6 +166,12 @@ class DevPeerGate279Test extends TestCase
         $env['TINA4_DEBUG'] = 'true';
         $env['TINA4_AUTO_MIGRATE'] = 'false';
         $env['TINA4_SECRET'] = bin2hex(random_bytes(32));
+        // The fixture app's base path is tests/fixtures, so its default log dir
+        // would land inside the repo. Keep the server's logs in a temp dir.
+        $logDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'tina4-279-logs-' . bin2hex(random_bytes(6));
+        @mkdir($logDir, 0777, true);
+        $this->logDirs[] = $logDir;
+        $env['TINA4_LOG_DIR'] = $logDir;
         foreach ($extraEnv as $k => $v) {
             $env[$k] = $v;
         }
