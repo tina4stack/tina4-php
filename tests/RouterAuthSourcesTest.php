@@ -14,13 +14,18 @@
  * Copyright (c) 2026 Code Infinity
  * License: MPL-2.0 https://mozilla.org/MPL/2.0/
  *
- * Tests for the three-source auth check in Router::dispatchInner():
+ * Tests for the three-source auth check in the route auth gate:
  *   Priority 1: Authorization Bearer header
  *   Priority 2: formToken in request body
  *   Priority 3: Session token
  *
  * Also tests FreshToken response header on body-token validation and
  * the add_header() alias on Response.
+ *
+ * Every case sends a REAL request through Router::dispatch (CookieBrowser):
+ * real routes, and a real file session the dispatcher starts from the
+ * visitor's cookie, filled by a sign-in route during an earlier request.
+ * Nothing sets a request's session by hand.
  *
  * Run: ./vendor/bin/phpunit tests/RouterAuthSourcesTest.php --verbose
  */
@@ -30,22 +35,53 @@ use Tina4\Auth;
 use Tina4\Request;
 use Tina4\Response;
 use Tina4\Router;
-use Tina4\Session;
+use Tina4\TestResponse;
 
 class RouterAuthSourcesTest extends TestCase
 {
     private string $secret = 'test-auth-sources-secret-0123456';
 
+    private const ENV_KEYS = ['TINA4_SECRET', 'TINA4_API_KEY', 'TINA4_CSRF', 'TINA4_SESSION_BACKEND', 'TINA4_SESSION_PATH'];
+
+    /** @var array<string, array{0: string|false, 1: bool, 2: mixed}> */
+    private array $savedEnv = [];
+
+    private string $sessionPath;
+
     protected function setUp(): void
     {
+        foreach (self::ENV_KEYS as $key) {
+            $this->savedEnv[$key] = [getenv($key), array_key_exists($key, $_ENV), $_ENV[$key] ?? null];
+        }
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
+        }
         Router::clear();
-        putenv("TINA4_SECRET={$this->secret}");
+        $this->sessionPath = \TempPath::dir('tina4-auth-sources-sessions-');
+        $this->setEnv('TINA4_SECRET', $this->secret);
+        $this->setEnv('TINA4_API_KEY', null);
+        $this->setEnv('TINA4_CSRF', null);
+        $this->setEnv('TINA4_SESSION_BACKEND', 'file');
+        $this->setEnv('TINA4_SESSION_PATH', $this->sessionPath);
+
+        // Sign-in: stores the token the test names in the visitor's session.
+        Router::get('/sign-in', function (Request $request, Response $response) {
+            $request->session->set('token', (string)($request->query['token'] ?? ''));
+            return $response->json(['signed_in' => true]);
+        })->noAuth();
     }
 
     protected function tearDown(): void
     {
         Router::clear();
-        putenv('TINA4_SECRET');
+        foreach ($this->savedEnv as $key => [$value, $hadEnv, $envValue]) {
+            $value === false ? putenv($key) : putenv("{$key}={$value}");
+            if ($hadEnv) {
+                $_ENV[$key] = $envValue;
+            } else {
+                unset($_ENV[$key]);
+            }
+        }
     }
 
     // ── Bearer header ────────────────────────────────────────────
@@ -57,10 +93,9 @@ class RouterAuthSourcesTest extends TestCase
         });
 
         $token = Auth::getToken(['sub' => 'user-1'], $this->secret);
-        $request = $this->createRequest('POST', '/api/items', authHeader: "Bearer $token");
-        $response = $this->dispatchInner($request, new Response(true));
+        $response = $this->browser()->post('/api/items', [], ['Authorization' => "Bearer $token"]);
 
-        $this->assertEquals(200, $response->getStatusCode());
+        $this->assertEquals(200, $response->status);
     }
 
     public function testInvalidBearerHeaderReturns401(): void
@@ -69,10 +104,9 @@ class RouterAuthSourcesTest extends TestCase
             return $response->json(['ok' => true]);
         });
 
-        $request = $this->createRequest('POST', '/api/items', authHeader: 'Bearer garbage.token.here');
-        $response = $this->dispatchInner($request, new Response(true));
+        $response = $this->browser()->post('/api/items', [], ['Authorization' => 'Bearer garbage.token.here']);
 
-        $this->assertEquals(401, $response->getStatusCode());
+        $this->assertEquals(401, $response->status);
     }
 
     public function testMissingBearerHeaderAndNoOtherSourceReturns401(): void
@@ -81,10 +115,9 @@ class RouterAuthSourcesTest extends TestCase
             return $response->json(['ok' => true]);
         });
 
-        $request = $this->createRequest('POST', '/api/items');
-        $response = $this->dispatchInner($request, new Response(true));
+        $response = $this->browser()->post('/api/items', []);
 
-        $this->assertEquals(401, $response->getStatusCode());
+        $this->assertEquals(401, $response->status);
     }
 
     // ── Body formToken ───────────────────────────────────────────
@@ -101,10 +134,9 @@ class RouterAuthSourcesTest extends TestCase
         });
 
         $token = Auth::getToken(['type' => 'form'], $this->secret);
-        $request = $this->createRequest('POST', '/api/items', body: ['formToken' => $token]);
-        $response = $this->dispatchInner($request, new Response(true));
+        $response = $this->browser()->post('/api/items', ['formToken' => $token]);
 
-        $this->assertEquals(401, $response->getStatusCode());
+        $this->assertEquals(401, $response->status);
     }
 
     public function testInvalidFormTokenInBodyReturns401(): void
@@ -113,10 +145,9 @@ class RouterAuthSourcesTest extends TestCase
             return $response->json(['ok' => true]);
         });
 
-        $request = $this->createRequest('POST', '/api/items', body: ['formToken' => 'bad.token.value']);
-        $response = $this->dispatchInner($request, new Response(true));
+        $response = $this->browser()->post('/api/items', ['formToken' => 'bad.token.value']);
 
-        $this->assertEquals(401, $response->getStatusCode());
+        $this->assertEquals(401, $response->status);
     }
 
     public function testFreshTokenHeaderReturnedWhenBodyTokenValidates(): void
@@ -131,12 +162,11 @@ class RouterAuthSourcesTest extends TestCase
         });
 
         $token = Auth::getToken(['sub' => 'user-1'], $this->secret);
-        $request = $this->createRequest('POST', '/api/items', body: ['formToken' => $token]);
-        $response = $this->dispatchInner($request, new Response(true));
+        $response = $this->browser()->post('/api/items', ['formToken' => $token]);
 
-        $this->assertEquals(200, $response->getStatusCode());
+        $this->assertEquals(200, $response->status);
 
-        $freshToken = $response->getHeader('FreshToken');
+        $freshToken = $response->header('FreshToken');
         $this->assertNotNull($freshToken, 'FreshToken header should be set when body token validates');
         $this->assertNotNull(Auth::validToken($freshToken, $this->secret), 'FreshToken should be a valid JWT');
     }
@@ -148,11 +178,10 @@ class RouterAuthSourcesTest extends TestCase
         });
 
         $token = Auth::getToken(['sub' => 'user-1'], $this->secret);
-        $request = $this->createRequest('POST', '/api/items', authHeader: "Bearer $token");
-        $response = $this->dispatchInner($request, new Response(true));
+        $response = $this->browser()->post('/api/items', [], ['Authorization' => "Bearer $token"]);
 
-        $this->assertEquals(200, $response->getStatusCode());
-        $this->assertNull($response->getHeader('FreshToken'), 'FreshToken should NOT be set for Bearer header auth');
+        $this->assertEquals(200, $response->status);
+        $this->assertNull($response->header('FreshToken'), 'FreshToken should NOT be set for Bearer header auth');
     }
 
     // ── Session token ────────────────────────────────────────────
@@ -160,20 +189,16 @@ class RouterAuthSourcesTest extends TestCase
     public function testValidSessionTokenPasses(): void
     {
         Router::get('/admin/dashboard', function ($request, $response) {
-            return $response->json(['ok' => true]);
+            return $response->json(['sub' => $request->user['sub'] ?? null]);
         })->secure();
 
-        $token = Auth::getToken(['sub' => 'admin'], $this->secret);
-        $session = new Session('file', ['path' => \TempPath::dir('tina4-test-sessions-')]);
-        $session->start();
-        $session->set('token', $token);
+        $browser = $this->signedIn(Auth::getToken(['sub' => 'admin'], $this->secret));
+        $response = $browser->get('/admin/dashboard');
 
-        $request = $this->createRequest('GET', '/admin/dashboard');
-        $request->session = $session;
-
-        $response = $this->dispatchInner($request, new Response(true));
-
-        $this->assertEquals(200, $response->getStatusCode());
+        $this->assertEquals(200, $response->status);
+        $this->assertSame(['sub' => 'admin'], $response->json());
+        // The session belongs to that visitor only.
+        $this->assertEquals(401, $this->browser()->get('/admin/dashboard')->status);
     }
 
     public function testInvalidSessionTokenReturns401(): void
@@ -182,16 +207,9 @@ class RouterAuthSourcesTest extends TestCase
             return $response->json(['ok' => true]);
         })->secure();
 
-        $session = new Session('file', ['path' => \TempPath::dir('tina4-test-sessions-')]);
-        $session->start();
-        $session->set('token', 'invalid.session.token');
+        $response = $this->signedIn('invalid.session.token')->get('/admin/dashboard');
 
-        $request = $this->createRequest('GET', '/admin/dashboard');
-        $request->session = $session;
-
-        $response = $this->dispatchInner($request, new Response(true));
-
-        $this->assertEquals(401, $response->getStatusCode());
+        $this->assertEquals(401, $response->status);
     }
 
     public function testNoSessionTokenReturns401(): void
@@ -200,11 +218,10 @@ class RouterAuthSourcesTest extends TestCase
             return $response->json(['ok' => true]);
         })->secure();
 
-        // No session set at all on the request
-        $request = $this->createRequest('GET', '/admin/dashboard');
-        $response = $this->dispatchInner($request, new Response(true));
+        // A visitor with no session cookie at all.
+        $response = $this->browser()->get('/admin/dashboard');
 
-        $this->assertEquals(401, $response->getStatusCode());
+        $this->assertEquals(401, $response->status);
     }
 
     // ── Priority chain (header > body > session) ─────────────────
@@ -219,21 +236,16 @@ class RouterAuthSourcesTest extends TestCase
         $headerToken = Auth::getToken(['sub' => 'from-header'], $this->secret);
         $bodyToken = Auth::getToken(['sub' => 'from-body'], $this->secret);
 
-        $request = $this->createRequest(
-            'POST',
-            '/api/items',
-            authHeader: "Bearer $headerToken",
-            body: ['formToken' => $bodyToken]
-        );
-        $response = $this->dispatchInner($request, new Response(true));
+        $response = $this->browser()->post('/api/items', ['formToken' => $bodyToken],
+            ['Authorization' => "Bearer $headerToken"]);
 
-        $this->assertEquals(200, $response->getStatusCode());
+        $this->assertEquals(200, $response->status);
 
-        $body = json_decode($response->getBody(), true);
+        $body = $response->json();
         $this->assertEquals('from-header', $body['sub'], 'Bearer header should take priority over body formToken');
 
         // No FreshToken header because header source was used, not body
-        $this->assertNull($response->getHeader('FreshToken'));
+        $this->assertNull($response->header('FreshToken'));
     }
 
     public function testBodyTokenTakesPriorityOverSessionToken(): void
@@ -244,34 +256,48 @@ class RouterAuthSourcesTest extends TestCase
         });
 
         $bodyToken = Auth::getToken(['sub' => 'from-body'], $this->secret);
-        $sessionToken = Auth::getToken(['sub' => 'from-session'], $this->secret);
+        $browser = $this->signedIn(Auth::getToken(['sub' => 'from-session'], $this->secret));
 
-        $session = new Session('file', ['path' => \TempPath::dir('tina4-test-sessions-')]);
-        $session->start();
-        $session->set('token', $sessionToken);
+        $response = $browser->post('/api/items', ['formToken' => $bodyToken]);
 
-        $request = $this->createRequest('POST', '/api/items', body: ['formToken' => $bodyToken]);
-        $request->session = $session;
+        $this->assertEquals(200, $response->status);
 
-        $response = $this->dispatchInner($request, new Response(true));
-
-        $this->assertEquals(200, $response->getStatusCode());
-
-        $body = json_decode($response->getBody(), true);
+        $body = $response->json();
         $this->assertEquals('from-body', $body['sub'], 'Body formToken should take priority over session token');
 
         // FreshToken header should be set because body source was used
-        $this->assertNotNull($response->getHeader('FreshToken'));
+        $this->assertNotNull($response->header('FreshToken'));
+
+        // CONTROL: without the body token the same visitor is the session's user.
+        $this->assertSame(['sub' => 'from-session'], $browser->post('/api/items', [])->json());
+    }
+
+    public function testAFailedBearerIsNotRescuedByAValidSession(): void
+    {
+        // A token that is presented and fails is a failure: the signed-in
+        // session behind it does not rescue the request.
+        Router::get('/admin/dashboard', function ($request, $response) {
+            return $response->json(['ok' => true]);
+        })->secure();
+
+        $browser = $this->signedIn(Auth::getToken(['sub' => 'admin'], $this->secret));
+        $this->assertEquals(200, $browser->get('/admin/dashboard')->status, 'CONTROL: the session alone signs in');
+
+        $response = $browser->get('/admin/dashboard', ['Authorization' => 'Bearer garbage.token.here']);
+
+        $this->assertEquals(401, $response->status);
     }
 
     // ── Response::add_header() ──────────────────────────────────
 
     public function testAddHeaderAliasWorks(): void
     {
-        $response = new Response(true);
-        $response->add_header('X-Custom', 'test-value');
+        Router::get('/with-header', function ($request, $response) {
+            $response->add_header('X-Custom', 'test-value');
+            return $response->json(['ok' => true]);
+        });
 
-        $this->assertEquals('test-value', $response->getHeader('X-Custom'));
+        $this->assertEquals('test-value', $this->browser()->get('/with-header')->header('X-Custom'));
     }
 
     // ── Dev dashboard auth bypass ────────────────────────────────
@@ -292,12 +318,11 @@ class RouterAuthSourcesTest extends TestCase
         });
 
         // No Authorization header, no formToken, no session token.
-        $request = $this->createRequest('POST', '/__dev/api/reload');
-        $response = $this->dispatchInner($request, new Response(true));
+        $response = $this->browser()->post('/__dev/api/reload', []);
 
-        $this->assertNotEquals(401, $response->getStatusCode(), '/__dev write route must NOT be rejected 401 by the auth gate');
-        $this->assertEquals(200, $response->getStatusCode());
-        $this->assertEquals(['reloaded' => true], json_decode($response->getBody(), true));
+        $this->assertNotEquals(401, $response->status, '/__dev write route must NOT be rejected 401 by the auth gate');
+        $this->assertEquals(200, $response->status);
+        $this->assertEquals(['reloaded' => true], $response->json());
     }
 
     public function testAWriteRouteUnderTheGalleryPathKeepsTheAuthGateInDebug(): void
@@ -307,12 +332,12 @@ class RouterAuthSourcesTest extends TestCase
         $_ENV['TINA4_DEBUG'] = 'true';
         putenv('TINA4_DEBUG=true');
         try {
-        // No route is opened by debug mode because of its path: the old
-        // gallery prefix takes the normal rules like any other.
-        Router::post('/api/gallery/deploy', fn($rq, $rs) => $rs->json(['ok' => true]));
+            // No route is opened by debug mode because of its path: the old
+            // gallery prefix takes the normal rules like any other.
+            Router::post('/api/gallery/deploy', fn($rq, $rs) => $rs->json(['ok' => true]));
 
-        $response = $this->dispatchInner($this->createRequest('POST', '/api/gallery/deploy'), new Response(true));
-        $this->assertEquals(401, $response->getStatusCode(), 'a write route under /api/gallery/ must keep the auth gate in debug');
+            $response = $this->browser()->post('/api/gallery/deploy', []);
+            $this->assertEquals(401, $response->status, 'a write route under /api/gallery/ must keep the auth gate in debug');
         } finally {
             if ($oldEnv === null) unset($_ENV['TINA4_DEBUG']); else $_ENV['TINA4_DEBUG'] = $oldEnv;
             putenv($oldValue === false ? 'TINA4_DEBUG' : 'TINA4_DEBUG=' . $oldValue);
@@ -325,42 +350,36 @@ class RouterAuthSourcesTest extends TestCase
         // dashboard bypass must not accidentally open everything.
         Router::post('/api/items', fn($rq, $rs) => $rs->json(['ok' => true]));
 
-        $request = $this->createRequest('POST', '/api/items');
-        $response = $this->dispatchInner($request, new Response(true));
+        $response = $this->browser()->post('/api/items', []);
 
-        $this->assertEquals(401, $response->getStatusCode(), 'Non-dev write route with no token must still be 401');
+        $this->assertEquals(401, $response->status, 'Non-dev write route with no token must still be 401');
     }
 
     // ── Helpers ──────────────────────────────────────────────────
 
-    private function createRequest(
-        string $method,
-        string $path,
-        string $authHeader = '',
-        array $body = [],
-    ): Request {
-        $headers = ['content-type' => 'application/json'];
-        if ($authHeader !== '') {
-            $headers['authorization'] = $authHeader;
+    private function setEnv(string $key, ?string $value): void
+    {
+        if ($value === null) {
+            putenv($key);
+            unset($_ENV[$key], $_SERVER[$key]);
+            return;
         }
-
-        return new Request(
-            method: $method,
-            path: $path,
-            query: [],
-            body: $body,
-            headers: $headers,
-            ip: '127.0.0.1',
-        );
+        putenv("{$key}={$value}");
+        $_ENV[$key] = $value;
     }
 
-    /**
-     * Call Router::dispatchInner() via reflection to bypass the
-     * Session::save() visibility issue in Router::dispatch().
-     */
-    private function dispatchInner(Request $request, Response $response): Response
+    private function browser(): \CookieBrowser
     {
-        $method = new \ReflectionMethod(Router::class, 'dispatchInner');
-        return $method->invoke(null, $request, $response);
+        return new \CookieBrowser();
+    }
+
+    /** A visitor whose session holds $token, stored by the sign-in route. */
+    private function signedIn(string $token): \CookieBrowser
+    {
+        $browser = $this->browser();
+        $response = $browser->get('/sign-in?token=' . rawurlencode($token));
+        $this->assertSame(200, $response->status);
+        $this->assertArrayHasKey('tina4_session', $browser->cookies, 'sign-in must leave a session cookie');
+        return $browser;
     }
 }

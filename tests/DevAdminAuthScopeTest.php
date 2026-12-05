@@ -31,7 +31,8 @@ use Tina4\Router;
 
 class DevAdminAuthScopeTest extends TestCase
 {
-    private const KEYS = ['TINA4_DEBUG', 'TINA4_SECRET', 'TINA4_API_KEY', 'TINA4_LOG_LEVEL', 'TINA4_MCP'];
+    private const KEYS = ['TINA4_DEBUG', 'TINA4_SECRET', 'TINA4_API_KEY', 'TINA4_LOG_LEVEL', 'TINA4_MCP', 'TINA4_AI_URL',
+        'TINA4_IMAGE_URL'];
 
     /** @var array<string,string|false> */
     private array $savedEnv = [];
@@ -80,9 +81,24 @@ class DevAdminAuthScopeTest extends TestCase
 
     private function post(string $path): Response
     {
-        $request = Request::create(method: 'POST', path: $path, body: '{}',
+        return $this->send('POST', $path);
+    }
+
+    private function send(string $method, string $path): Response
+    {
+        $request = Request::create(method: $method, path: $path, body: '{}',
             headers: ['content-type' => 'application/json', 'sec-fetch-site' => 'same-origin'], remoteIp: '127.0.0.1');
         return Router::dispatch($request, new Response(true));
+    }
+
+    /** Bind a loopback port, learn its number, close it: nothing listens there. */
+    private function closedPort(): int
+    {
+        $socket = stream_socket_server('tcp://127.0.0.1:0');
+        $this->assertNotFalse($socket, 'could not bind a probe port');
+        $name = (string)stream_socket_get_name($socket, false);
+        fclose($socket);
+        return (int)substr($name, (int)strrpos($name, ':') + 1);
     }
 
     /** @return array<string, array{string, string}> */
@@ -115,20 +131,29 @@ class DevAdminAuthScopeTest extends TestCase
     public function testEveryDashboardWriteRouteStillSkipsTheGate(): void
     {
         $this->env('TINA4_DEBUG', 'true');
+        // The dashboard's AI and image proxies call out; point them at a closed
+        // loopback port so they answer at once instead of reaching a real model.
+        $closed = $this->closedPort();
+        $this->env('TINA4_AI_URL', "http://127.0.0.1:{$closed}/api/chat");
+        $this->env('TINA4_IMAGE_URL', "http://127.0.0.1:{$closed}");
         DevAdmin::register();
 
-        $routes = (new \ReflectionProperty(Router::class, 'routes'))->getValue();
-        $gate = new \ReflectionMethod(Router::class, 'enforceRouteAuth');
-        $checked = 0;
-        foreach (['POST', 'PUT', 'PATCH', 'DELETE'] as $method) {
-            foreach ($routes[$method] ?? [] as $route) {
-                $request = Request::create(method: $method, path: $route['pattern'], remoteIp: '127.0.0.1');
-                $this->assertNull($gate->invoke(null, $request, new Response(true), $route),
-                    "{$method} {$route['pattern']} was refused by the auth gate");
-                $checked++;
-            }
+        // Every write route DevAdmin registered, as the public route list shows them.
+        $writes = array_values(array_filter(Router::getRoutes(), static fn(array $route): bool
+            => in_array($route['method'], ['POST', 'PUT', 'PATCH', 'DELETE'], true) && !empty($route['devAdmin'])));
+        $this->assertGreaterThan(20, count($writes), 'DevAdmin registered no write routes to check');
+
+        // CONTROL: the same tokenless request to an application write route is
+        // refused by the gate, so a non-401 below is the gate letting it through.
+        Router::post('/__dev/api/not-the-dashboards', fn($request, $response) => $response->json(['ran' => true]));
+        $this->assertSame(401, $this->send('POST', '/__dev/api/not-the-dashboards')->getStatusCode());
+
+        foreach ($writes as $route) {
+            // A real request with no token, no session and no API key.
+            $response = $this->send($route['method'], $route['pattern']);
+            $this->assertNotSame(401, $response->getStatusCode(),
+                "{$route['method']} {$route['pattern']} was refused by the auth gate: " . $response->getBody());
         }
-        $this->assertGreaterThan(20, $checked, 'DevAdmin registered no write routes to check');
     }
 
     public function testADashboardWriteRouteAnswersWithoutAToken(): void
