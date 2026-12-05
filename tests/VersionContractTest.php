@@ -220,7 +220,7 @@ class VersionContractTest extends TestCase
         $logFile = sys_get_temp_dir() . '/tina4-versioncontract-' . $port . '-' . bin2hex(random_bytes(4)) . '.log';
 
         $environment = [
-            'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
+            ...\ChildEnv::platform(), 'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
             'HOME' => getenv('HOME') ?: sys_get_temp_dir(),
             'TINA4_NO_BROWSER' => 'true', // a hand-built env inherits nothing: never open a browser
             'TINA4_OVERRIDE_CLIENT' => 'true',
@@ -235,7 +235,7 @@ class VersionContractTest extends TestCase
         $process = proc_open(
             [PHP_BINARY, __DIR__ . '/fixtures/dual_port_server.php', (string)$port],
             [
-                0 => ['file', '/dev/null', 'r'],
+                0 => ['file', \Tina4\Shell::nullDevice(), 'r'],
                 1 => ['file', $logFile, 'a'],
                 2 => ['file', $logFile, 'a'],
             ],
@@ -455,7 +455,7 @@ PHP;
 
         $process = proc_open(
             [PHP_BINARY, $scriptFile, (string)$port, $captureFile],
-            [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            [0 => ['file', \Tina4\Shell::nullDevice(), 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
             $pipes
         );
         $this->assertIsResource($process, 'capture server must start');

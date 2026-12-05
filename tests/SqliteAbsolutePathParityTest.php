@@ -69,12 +69,30 @@ class SqliteAbsolutePathParityTest extends TestCase
      * THE FIX: sqlite: + a single-leading-slash absolute temp path must open the
      * DB at that ABSOLUTE path and must NOT create a cwd-relative shadow.
      */
+    /**
+     * The temp directory as a ROOTED path with forward slashes: what these URL
+     * forms are about. On Windows `C:\Users\...\Temp` becomes `/Users/.../Temp`,
+     * which Windows resolves against the current drive, so it is the same real
+     * directory provided the working directory is on the temp drive.
+     */
+    private static function rootedTempDir(): string
+    {
+        $dir = rtrim(str_replace(chr(92), '/', sys_get_temp_dir()), '/');
+        if (PHP_OS_FAMILY === 'Windows' && preg_match('#^([A-Za-z]):(/.*)$#', $dir, $m) === 1) {
+            if (strcasecmp($m[1], substr((string) getcwd(), 0, 1)) !== 0) {
+                self::markTestSkipped('[needs:os=posix] the temp dir is on another drive than the working directory, so it has no rooted form here');
+            }
+            return $m[2];
+        }
+        return $dir;
+    }
+
     public function testSqliteSingleSlashAbsolutePathOpensAtAbsoluteLocation(): void
     {
         // A real, existing temp directory. sys_get_temp_dir() is absolute with a
         // single leading slash (e.g. /var/folders/xx/.../T on macOS) — exactly the
         // footgun shape once prefixed with "sqlite:".
-        $tmpDir = rtrim(sys_get_temp_dir(), '/');
+        $tmpDir = self::rootedTempDir();
         $this->assertStringStartsWith('/', $tmpDir, 'temp dir must be an absolute path');
         $this->assertDirectoryExists($tmpDir);
 
@@ -146,7 +164,7 @@ class SqliteAbsolutePathParityTest extends TestCase
      */
     public function testFourSlashFormIsAbsoluteAndRoundTrips(): void
     {
-        $tmpDir = rtrim(sys_get_temp_dir(), '/');
+        $tmpDir = self::rootedTempDir();
         $absPath = $tmpDir . '/tina4_fourslash_' . uniqid('', true) . '.db';
         $this->createdPaths[] = $absPath;
 
@@ -200,7 +218,7 @@ class SqliteAbsolutePathParityTest extends TestCase
      */
     public function testRealDatabaseConstructorResolvesSqlitePaths(): void
     {
-        $tmpDir = rtrim(sys_get_temp_dir(), '/');
+        $tmpDir = self::rootedTempDir();
         $absPath = $tmpDir . '/tina4_real_' . uniqid('', true) . '.db';
         // Snapshot BEFORE anything runs: the assertion below must catch a
         // directory this test CREATED, not one that was already there.

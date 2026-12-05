@@ -59,21 +59,17 @@ class MssqlProviderContractTest extends TestCase
 
     private static function mssqlUrl(): string
     {
-        $host = getenv('TINA4_TEST_MSSQL_HOST') ?: '127.0.0.1';
-        $port = (int) (getenv('TINA4_TEST_MSSQL_PORT') ?: 1433);
-        $db   = getenv('TINA4_TEST_MSSQL_DB') ?: 'tina4_test';
-        return "mssql://{$host}:{$port}/{$db}";
+        return \MssqlTestEnv::url();
     }
 
     private static function mssqlUser(): string
     {
-        return getenv('TINA4_TEST_MSSQL_USERNAME') ?: 'sa';
+        return \MssqlTestEnv::username();
     }
 
     private static function mssqlPass(): string
     {
-        $p = getenv('TINA4_TEST_MSSQL_PASSWORD');
-        return ($p === false || $p === '') ? 'TinaSQL123!Secure' : $p;
+        return \MssqlTestEnv::password();
     }
 
     private static function tcpReachable(string $host, int $port): bool
@@ -95,8 +91,8 @@ class MssqlProviderContractTest extends TestCase
                 '[needs:mssql] MSSQL client not installed — neither ext-sqlsrv nor ext-pdo_dblib (FreeTDS) is available'
             );
         }
-        $host = getenv('TINA4_TEST_MSSQL_HOST') ?: '127.0.0.1';
-        $port = (int) (getenv('TINA4_TEST_MSSQL_PORT') ?: 1433);
+        $host = \MssqlTestEnv::host();
+        $port = \MssqlTestEnv::port();
         if (!self::tcpReachable($host, $port)) {
             $this->markTestSkipped("[needs:mssql] MSSQL not reachable at {$host}:{$port} (set TINA4_TEST_MSSQL_*)");
         }

@@ -226,7 +226,7 @@ LISTENER;
             $descriptors,
             $this->pipes,
             null,
-            ['TINA4_WIRE_LOG' => $this->wireLog, 'TINA4_PARENT_PID' => (string)getmypid()]
+            [...\ChildEnv::platform(), 'TINA4_WIRE_LOG' => $this->wireLog, 'TINA4_PARENT_PID' => (string)getmypid()]
         );
 
         if (!is_resource($process)) {
@@ -1117,7 +1117,7 @@ class SessionZeroDependencyFallbackTest extends TestCase
     private function serviceEnvironment(string $sessionDirectory): array
     {
         return [
-            'PATH' => (string)(getenv('PATH') ?: '/usr/bin:/bin'),
+            ...\ChildEnv::platform(), 'PATH' => (string)(getenv('PATH') ?: '/usr/bin:/bin'),
             'TINA4_AUTOLOAD' => dirname(__DIR__) . '/vendor/autoload.php',
             // LOAD-BEARING: without strict mode a dead backend degrades into a
             // clean-looking empty session and every case below goes green

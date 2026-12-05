@@ -187,16 +187,9 @@ final class TcpService
         if ($this->listenSockets !== []) {
             return $this->owner;
         }
-        $context = stream_context_create([
-            'socket' => ['backlog' => 1024, 'tcp_nodelay' => true],
-        ]);
-        $socket = @stream_socket_server(
-            "tcp://{$host}:{$this->port}",
-            $errno,
-            $errstr,
-            STREAM_SERVER_BIND | STREAM_SERVER_LISTEN,
-            $context
-        );
+        // PortBind: exclusive on Windows, where a plain bind would land on top
+        // of the owning worker's listener and break single-owner.
+        $socket = PortBind::listen($host, $this->port, ['backlog' => 1024, 'tcp_nodelay' => true], $errstr);
         if (!$socket) {
             // Already bound by another worker (or the family is unavailable):
             // single-owner, skip without raising.

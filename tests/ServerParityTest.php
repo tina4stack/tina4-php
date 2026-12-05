@@ -112,7 +112,7 @@ class ServerParityTest extends TestCase
     public function testStopOnANeverStartedServerArmsNoUnhandledAlarm(): void
     {
         if (!function_exists('pcntl_alarm')) {
-            $this->markTestSkipped('pcntl_alarm is not available in this PHP build');
+            $this->markTestSkipped('[needs:os=posix] SIGALRM: Windows has no alarm signal, so the shutdown fuse is a different mechanism there');
         }
 
         pcntl_alarm(0); // clear anything an earlier test left behind

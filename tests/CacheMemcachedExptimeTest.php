@@ -72,7 +72,7 @@ class CacheMemcachedExptimeTest extends TestCase
         [$host, $port] = $this->endpoint();
         $sock = @fsockopen($host, $port, $errno, $errstr, 2);
         if (!$sock) {
-            $this->markTestSkipped("memcached service not reachable at {$host}:{$port}");
+            $this->markTestSkipped("[needs:memcached] memcached service not reachable at {$host}:{$port}");
         }
         fclose($sock);
     }
@@ -139,6 +139,31 @@ class CacheMemcachedExptimeTest extends TestCase
         return null;
     }
 
+    /**
+     * A TTL past 30 days goes to memcached as an ABSOLUTE unix time, so the
+     * server reads it against its OWN clock. memcached derives "now" from its
+     * start time plus a monotonic timer: if the host's wall clock is stepped
+     * after the server started (a container VM resuming, NTP correcting), the
+     * two disagree for the life of the process. MEASURED on the Windows lab:
+     * memcached's `stats time` ran 219s behind the host and this case read
+     * 5184211s for a 5184000s TTL. The backend did nothing wrong; the
+     * environment cannot answer the question, so the case says so.
+     */
+    private function requireServerClockInSync(): void
+    {
+        $stats = $this->memcachedTalk("stats\r\n", "END\r\n");
+        if (preg_match('/STAT time (\d+)/', $stats, $matches) !== 1) {
+            return; // no clock reported: let the assertion speak
+        }
+        $drift = (int) $matches[1] - time();
+        if (abs($drift) > 2) {
+            $this->markTestSkipped(
+                "[needs:memcached-clock-in-sync] the memcached server's clock is {$drift}s off this host's, "
+                . 'so an absolute exptime cannot be checked against it (restart the memcached service to resync)'
+            );
+        }
+    }
+
     /** The exptime the backend WOULD send for this ttl (a pure function). */
     private function computedExptime(int $ttl): int
     {
@@ -181,6 +206,7 @@ class CacheMemcachedExptimeTest extends TestCase
      */
     public function testATtlBeyondTheCliffKeepsItsFullLifetime(): void
     {
+        $this->requireServerClockInSync();
         $backend = $this->backend();
         $key = $this->key('cliff');
 

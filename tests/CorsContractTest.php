@@ -85,7 +85,7 @@ PHP);
     {
         $this->stop();
         $env = [
-            'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
+            ...\ChildEnv::platform(), 'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
             'TMPDIR' => sys_get_temp_dir(),
             'TINA4_DEBUG' => 'false',
             'TINA4_SECRET' => 'cors-contract-php-secret-0123456789abcdef',

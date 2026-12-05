@@ -18,6 +18,15 @@
       from setUpBeforeClass() emits only the latter, so listening to the per-test
       event alone let a class-wide service gate skip GREEN.
     -->
+    <!--
+      The full suite runs in one process and needs more than PHP's default
+      128M (it died with "Allowed memory size of 134217728 bytes exhausted" at
+      ~2950/7392 on a box whose php.ini keeps the default). CI's setup-php
+      already runs with memory_limit=-1; this makes every runner match it.
+    -->
+    <php>
+        <ini name="memory_limit" value="-1"/>
+    </php>
     <extensions>
         <bootstrap class="Tina4\Testing\RequireServicesExtension"/>
         <!--

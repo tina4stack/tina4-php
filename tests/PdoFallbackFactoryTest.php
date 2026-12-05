@@ -138,8 +138,17 @@ try {
 echo json_encode($avail);
 PHP;
         $script = sprintf($script, var_export($autoload, true));
-        $cmd = escapeshellarg(PHP_BINARY) . ' -n -r ' . escapeshellarg($script);
-        $out = shell_exec($cmd);
+        // argv, not a shell string: cmd.exe's escapeshellarg() blanks every
+        // double quote and a newline ends the command, so the script never ran
+        // on Windows.
+        $proc = proc_open([PHP_BINARY, '-n', '-r', $script], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $this->assertIsResource($proc);
+        $out = stream_get_contents($pipes[1]);
+        stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        proc_close($proc);
+        $out = $out === '' ? null : $out;
         $this->assertNotNull($out, 'subprocess produced no output');
         $data = json_decode(trim($out), true);
         $this->assertIsArray($data, "subprocess output was not JSON: {$out}");

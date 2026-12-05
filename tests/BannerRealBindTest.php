@@ -110,7 +110,7 @@ class BannerRealBindTest extends TestCase
 
         // A clean environment: nothing inherited can move the bind or hide the banner.
         $environment = array_merge([
-            'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
+            ...\ChildEnv::platform(), 'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
             'HOME' => getenv('HOME') ?: sys_get_temp_dir(),
             'PROBE_BASE_PATH' => $basePath,
             'TINA4_OVERRIDE_CLIENT' => 'true',
@@ -123,7 +123,7 @@ class BannerRealBindTest extends TestCase
 
         $process = proc_open(
             [PHP_BINARY, __DIR__ . '/fixtures/banner_real_bind_app.php'],
-            [0 => ['file', '/dev/null', 'r'], 1 => ['file', $logFile, 'a'], 2 => ['file', $logFile, 'a']],
+            [0 => ['file', \Tina4\Shell::nullDevice(), 'r'], 1 => ['file', $logFile, 'a'], 2 => ['file', $logFile, 'a']],
             $pipes,
             $basePath,
             $environment

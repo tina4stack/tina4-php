@@ -102,12 +102,12 @@ class MigrationFootgunsLiveEngineTest extends TestCase
 
     private static function mssqlHost(): string
     {
-        return getenv('TINA4_TEST_MSSQL_HOST') ?: 'localhost';
+        return \MssqlTestEnv::host();
     }
 
     private static function mssqlPort(): int
     {
-        return (int) (getenv('TINA4_TEST_MSSQL_PORT') ?: 1433);
+        return \MssqlTestEnv::port();
     }
 
     private function mssqlOrSkip(): Database
@@ -124,12 +124,7 @@ class MigrationFootgunsLiveEngineTest extends TestCase
             $this->markTestSkipped('[needs:mssql] ' . sprintf('MSSQL not reachable at %s:%d — skip live migration footgun test', $host, $port));
         }
 
-        $db = new Database(
-            sprintf('mssql://%s:%d/%s', $host, $port, getenv('TINA4_TEST_MSSQL_DB') ?: 'tina4_test'),
-            null,
-            getenv('TINA4_TEST_MSSQL_USERNAME') ?: 'sa',
-            (getenv('TINA4_TEST_MSSQL_PASSWORD') !== false ? getenv('TINA4_TEST_MSSQL_PASSWORD') : 'TinaSQL123!Secure')
-        );
+        $db = new Database(\MssqlTestEnv::url(), null, \MssqlTestEnv::username(), \MssqlTestEnv::password());
 
         $this->dropMssql($db);
 

@@ -28,13 +28,12 @@ use Tina4\Mqtt;
 
 class MqttSessionTest extends TestCase
 {
-    private const BROKER = 'mqtt://127.0.0.1:1883';
 
     private function requireBroker(): void
     {
-        $s = @fsockopen('127.0.0.1', 1883, $e, $s2, 1);
+        $s = @fsockopen(\ServiceEnv::host(\ServiceEnv::mqttUrl()), \ServiceEnv::port(\ServiceEnv::mqttUrl()), $e, $s2, 1);
         if (!$s) {
-            $this->markTestSkipped('no MQTT broker on 127.0.0.1:1883');
+            $this->markTestSkipped('[needs:mqtt] no MQTT broker at ' . \ServiceEnv::mqttUrl() . ' (TINA4_TEST_MQTT_URL)');
         }
         fclose($s);
     }
@@ -47,12 +46,12 @@ class MqttSessionTest extends TestCase
         $durableId = "tina4-phpunit-durable-{$run}";
 
         // Establish the durable subscription, then go offline.
-        $first = new Mqtt(url: self::BROKER, clientId: $durableId, cleanSession: false);
+        $first = new Mqtt(url: \ServiceEnv::mqttUrl(), clientId: $durableId, cleanSession: false);
         $first->subscribe($topic, 1);
         $first->disconnect();
 
         // Publish while the durable subscriber is offline.
-        $pub = new Mqtt(url: self::BROKER, clientId: "tina4-phpunit-pub-{$run}");
+        $pub = new Mqtt(url: \ServiceEnv::mqttUrl(), clientId: "tina4-phpunit-pub-{$run}");
         for ($i = 0; $i < 3; $i++) {
             $pub->publish($topic, "{\"n\":{$i}}", 1);
         }
@@ -60,7 +59,7 @@ class MqttSessionTest extends TestCase
 
         // Resume the SAME client id, cleanSession=false -- the broker hands over
         // what it queued for us while we were gone.
-        $resumed = new Mqtt(url: self::BROKER, clientId: $durableId, cleanSession: false);
+        $resumed = new Mqtt(url: \ServiceEnv::mqttUrl(), clientId: $durableId, cleanSession: false);
         $replayed = [];
         for ($i = 0; $i < 3; $i++) {
             $replayed[] = $resumed->receive(5)->text();
@@ -80,11 +79,11 @@ class MqttSessionTest extends TestCase
         $topic = "tina4/phpunit/session/{$run}/replay-suback";
         $durableId = "tina4-phpunit-replay-{$run}";
 
-        $first = new Mqtt(url: self::BROKER, clientId: $durableId, cleanSession: false);
+        $first = new Mqtt(url: \ServiceEnv::mqttUrl(), clientId: $durableId, cleanSession: false);
         $first->subscribe($topic, 1);
         $first->disconnect();
 
-        $pub = new Mqtt(url: self::BROKER, clientId: "tina4-phpunit-replay-pub-{$run}");
+        $pub = new Mqtt(url: \ServiceEnv::mqttUrl(), clientId: "tina4-phpunit-replay-pub-{$run}");
         for ($i = 0; $i < 3; $i++) {
             $pub->publish($topic, "queued-{$i}", 1);
         }
@@ -92,7 +91,7 @@ class MqttSessionTest extends TestCase
 
         // Resume and immediately issue ANOTHER subscribe: its SUBACK now competes
         // with the replayed PUBLISHes already streaming in.
-        $resumed = new Mqtt(url: self::BROKER, clientId: $durableId, cleanSession: false);
+        $resumed = new Mqtt(url: \ServiceEnv::mqttUrl(), clientId: $durableId, cleanSession: false);
         $this->assertSame(1, $resumed->subscribe($topic, 1));   // must not choke on an interleaved PUBLISH
         $replayed = [];
         for ($i = 0; $i < 3; $i++) {
@@ -111,15 +110,15 @@ class MqttSessionTest extends TestCase
         $topic = "tina4/phpunit/session/{$run}/clean";
         $cleanId = "tina4-phpunit-clean-{$run}";
 
-        $first = new Mqtt(url: self::BROKER, clientId: $cleanId, cleanSession: true);
+        $first = new Mqtt(url: \ServiceEnv::mqttUrl(), clientId: $cleanId, cleanSession: true);
         $first->subscribe($topic, 1);
         $first->disconnect();   // cleanSession=true -> broker throws the subscription away
 
-        $pub = new Mqtt(url: self::BROKER, clientId: "tina4-phpunit-clean-pub-{$run}");
+        $pub = new Mqtt(url: \ServiceEnv::mqttUrl(), clientId: "tina4-phpunit-clean-pub-{$run}");
         $pub->publish($topic, 'lost', 1);
         $pub->disconnect();
 
-        $resumed = new Mqtt(url: self::BROKER, clientId: $cleanId, cleanSession: true);
+        $resumed = new Mqtt(url: \ServiceEnv::mqttUrl(), clientId: $cleanId, cleanSession: true);
         $resumed->subscribe($topic, 1);
         $this->expectException(Throwable::class);   // nothing was queued -> times out
         try {

@@ -282,11 +282,7 @@ class WebSocketTest extends TestCase
     public function testWebSocketConnectionProperties(): void
     {
         // Create a temporary socket pair for testing
-        $sockets = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        if ($sockets === false) {
-            $this->markTestSkipped('stream_socket_pair not available');
-        }
-
+        $sockets = \SocketPair::create();
         $conn = new WebSocketConnection('conn-123', '/ws/chat', $sockets[0]);
 
         $this->assertEquals('conn-123', $conn->id);
@@ -299,11 +295,7 @@ class WebSocketTest extends TestCase
 
     public function testWebSocketConnectionSend(): void
     {
-        $sockets = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        if ($sockets === false) {
-            $this->markTestSkipped('stream_socket_pair not available');
-        }
-
+        $sockets = \SocketPair::create();
         $conn = new WebSocketConnection('conn-abc', '/ws/test', $sockets[0]);
         $conn->send('Hello from server');
 
@@ -321,11 +313,7 @@ class WebSocketTest extends TestCase
 
     public function testWebSocketConnectionClose(): void
     {
-        $sockets = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        if ($sockets === false) {
-            $this->markTestSkipped('stream_socket_pair not available');
-        }
-
+        $sockets = \SocketPair::create();
         $conn = new WebSocketConnection('conn-close', '/ws/test', $sockets[0]);
         $conn->close(WebSocket::CLOSE_NORMAL, 'goodbye');
 
@@ -345,11 +333,7 @@ class WebSocketTest extends TestCase
 
     public function testWebSocketConnectionCloseDefaultCode(): void
     {
-        $sockets = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        if ($sockets === false) {
-            $this->markTestSkipped('stream_socket_pair not available');
-        }
-
+        $sockets = \SocketPair::create();
         $conn = new WebSocketConnection('conn-def', '/ws/test', $sockets[0]);
         $conn->close();
 
@@ -368,12 +352,8 @@ class WebSocketTest extends TestCase
 
     public function testMultipleConnectionsSamePath(): void
     {
-        $sockets1 = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        $sockets2 = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        if ($sockets1 === false || $sockets2 === false) {
-            $this->markTestSkipped('stream_socket_pair not available');
-        }
-
+        $sockets1 = \SocketPair::create();
+        $sockets2 = \SocketPair::create();
         $conn1 = new WebSocketConnection('conn-1', '/ws/chat', $sockets1[0]);
         $conn2 = new WebSocketConnection('conn-2', '/ws/chat', $sockets2[0]);
 
@@ -404,12 +384,8 @@ class WebSocketTest extends TestCase
 
     public function testConnectionsDifferentPaths(): void
     {
-        $sockets1 = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        $sockets2 = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        if ($sockets1 === false || $sockets2 === false) {
-            $this->markTestSkipped('stream_socket_pair not available');
-        }
-
+        $sockets1 = \SocketPair::create();
+        $sockets2 = \SocketPair::create();
         $conn1 = new WebSocketConnection('conn-a', '/ws/chat', $sockets1[0]);
         $conn2 = new WebSocketConnection('conn-b', '/ws/notifications', $sockets2[0]);
 
@@ -455,11 +431,7 @@ class WebSocketTest extends TestCase
      */
     public function testServerTracksAndBroadcastsToRegisteredClient(): void
     {
-        $sockets = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        if ($sockets === false) {
-            $this->markTestSkipped('stream_socket_pair not available');
-        }
-
+        $sockets = \SocketPair::create();
         $server = new Server();
         $server->registerWebSocketClient('srv-1', $sockets[0], '/ws/chat');
 
@@ -589,11 +561,7 @@ class WebSocketTest extends TestCase
      */
     public function testOnMessageCallbackHandlesDrivenFrame(): void
     {
-        $sockets = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        if ($sockets === false) {
-            $this->markTestSkipped('stream_socket_pair not available');
-        }
-
+        $sockets = \SocketPair::create();
         // Register a real route: on open, wire onMessage to echo the payload back.
         $received = null;
         $ws = new WebSocket();
@@ -634,11 +602,7 @@ class WebSocketTest extends TestCase
      */
     public function testOnCloseCallbackFiresOnDrivenClose(): void
     {
-        $sockets = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        if ($sockets === false) {
-            $this->markTestSkipped('stream_socket_pair not available');
-        }
-
+        $sockets = \SocketPair::create();
         $log = [];
         $ws = new WebSocket();
         $ws->route('/ws/lifecycle', function ($conn) use (&$log) {
@@ -671,11 +635,7 @@ class WebSocketTest extends TestCase
      */
     public function testRouteDecoratorRegistersWorkingHandler(): void
     {
-        $sockets = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        if ($sockets === false) {
-            $this->markTestSkipped('stream_socket_pair not available');
-        }
-
+        $sockets = \SocketPair::create();
         $ws = new WebSocket();
         $decorator = $ws->route('/ws/a');
         $this->assertIsCallable($decorator);
@@ -712,11 +672,7 @@ class WebSocketTest extends TestCase
      */
     public function testRouteDirectRegistersWorkingHandler(): void
     {
-        $sockets = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        if ($sockets === false) {
-            $this->markTestSkipped('stream_socket_pair not available');
-        }
-
+        $sockets = \SocketPair::create();
         $seen = null;
         $ws = new WebSocket();
         $result = $ws->route('/ws/b', function ($conn) use (&$seen) {

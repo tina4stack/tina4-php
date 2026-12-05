@@ -69,8 +69,8 @@ class Issue33MalformedPathTest extends TestCase
         $this->port = \FreePort::get();
         $descriptors = [
             0 => ['pipe', 'r'],
-            1 => ['file', '/dev/null', 'w'],
-            2 => ['file', '/dev/null', 'w'],
+            1 => ['file', \Tina4\Shell::nullDevice(), 'w'],
+            2 => ['file', \Tina4\Shell::nullDevice(), 'w'],
         ];
         $this->proc = @proc_open(
             [PHP_BINARY, '-S', "127.0.0.1:{$this->port}", $this->router],

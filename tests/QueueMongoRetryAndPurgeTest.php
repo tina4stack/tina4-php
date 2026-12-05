@@ -62,7 +62,7 @@ class QueueMongoRetryAndPurgeTest extends TestCase
             );
         }
 
-        $this->mongoUri = getenv('TINA4_MONGO_URI') ?: 'mongodb://127.0.0.1:27017';
+        $this->mongoUri = \ServiceEnv::mongoUri();
         if (!$this->mongoReachable($this->mongoUri)) {
             if (getenv('TINA4_REQUIRE_SERVICES')) {
                 $this->fail(

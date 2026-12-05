@@ -80,7 +80,7 @@ class Tina4CssServedTest extends TestCase
             $pipes,
             dirname(__DIR__),
             ['TINA4_PORT' => (string)$this->port, 'TINA4_OVERRIDE_CLIENT' => 'true',
-             'TINA4_NO_BROWSER' => 'true', 'TINA4_DEBUG' => 'false', 'TINA4_SECRET' => 'tina4-php-test-suite-secret-0123456789abcdef', 'PATH' => getenv('PATH')]
+             'TINA4_NO_BROWSER' => 'true', 'TINA4_DEBUG' => 'false', 'TINA4_SECRET' => 'tina4-php-test-suite-secret-0123456789abcdef', ...\ChildEnv::platform(), 'PATH' => getenv('PATH')]
         );
 
         $deadline = microtime(true) + 45;
@@ -100,7 +100,7 @@ class Tina4CssServedTest extends TestCase
         if (is_resource($this->proc)) {
             $status = proc_get_status($this->proc);
             if ($status['running'] ?? false) {
-                proc_terminate($this->proc, SIGTERM);
+                proc_terminate($this->proc, \PosixSignal::TERM);
             }
             proc_close($this->proc);
         }

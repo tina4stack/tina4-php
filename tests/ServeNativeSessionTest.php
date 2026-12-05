@@ -235,9 +235,6 @@ class ServeNativeSessionTest extends TestCase
         if (PortTakeover::inContainer()) {
             $this->markTestSkipped('[needs:no-container] port takeover never signals anything inside a container');
         }
-        if (DIRECTORY_SEPARATOR === '\\') {
-            $this->markTestSkipped('[needs:os=posix] port takeover stops the stale server with a POSIX signal');
-        }
 
         $port = \FreePort::get();
         $stale = $this->processes[$this->serve($port, debug: true, fork: true)];   // the stale server

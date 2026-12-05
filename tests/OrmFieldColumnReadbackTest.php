@@ -155,6 +155,11 @@ class OrmFieldColumnReadbackTest extends TestCase
         if (!self::reachable($host, $port)) {
             $this->markTestSkipped("[needs:{$engine}] {$engine} unreachable at {$host}:{$port}");
         }
+        if ($engine === 'mssql') {
+            // The shared coordinate, so its URL options (the lab's explicit
+            // trustServerCertificate=true, ADR-0113) reach the connection.
+            return new Database(\MssqlTestEnv::url(), null, \MssqlTestEnv::username(), \MssqlTestEnv::password());
+        }
         $database = getenv("TINA4_TEST_{$prefix}_DB") ?: $defaultDb;
         $user = getenv("TINA4_TEST_{$prefix}_USERNAME") ?: $defaultUser;
         $password = getenv("TINA4_TEST_{$prefix}_PASSWORD") ?: $defaultPassword;

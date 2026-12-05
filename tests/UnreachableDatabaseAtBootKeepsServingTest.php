@@ -61,7 +61,7 @@ final class UnreachableDatabaseAtBootKeepsServingTest extends TestCase
         fclose($probe);
 
         self::$server = TestServer::start(self::$dir . '/index.php', [
-            'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
+            ...\ChildEnv::platform(), 'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
             'TMPDIR' => sys_get_temp_dir(),
             'TINA4_DEBUG' => 'false',
             'TINA4_AUTO_MIGRATE' => 'true',

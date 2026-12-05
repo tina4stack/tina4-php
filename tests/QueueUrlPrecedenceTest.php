@@ -83,7 +83,7 @@ class QueueUrlPrecedenceTest extends TestCase
             $this->skipOrFail('the mongo client (ext-mongodb / the mongodb library) is not installed');
         }
 
-        $this->mongoUri = getenv('TINA4_MONGO_URI') ?: 'mongodb://127.0.0.1:27017';
+        $this->mongoUri = \ServiceEnv::mongoUri();
         if (!$this->mongoReachable($this->mongoUri)) {
             $this->skipOrFail('mongo is not reachable at ' . $this->mongoUri);
         }

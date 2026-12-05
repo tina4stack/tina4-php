@@ -185,10 +185,12 @@ class MigrationDialectFirebirdTest extends TestCase
 
         $bin = dirname(__DIR__) . '/bin/tina4php';
         $fields = 'name:string,bio:text,price:float,due:datetime';
-        $cmd = 'cd ' . escapeshellarg($tmp) . ' && '
-            . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($bin)
+        $cmd = \Tina4\Shell::inDirectory(
+            $tmp,
+            escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($bin)
             . ' generate migration create_dialect_probe --fields ' . escapeshellarg($fields)
-            . ' >/dev/null 2>&1';
+            . ' >' . \Tina4\Shell::nullDevice() . ' 2>&1'
+        );
 
         $rc = 0;
         $out = [];

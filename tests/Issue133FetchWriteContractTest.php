@@ -174,6 +174,7 @@ class Issue133FetchWriteContractTest extends TestCase
                 if (!function_exists('odbc_connect')) {
                     $this->markTestSkipped('[needs:runtime=odbc] ext-odbc not loaded');
                 }
+                \OdbcHost::requireDriverFor($dsn);
                 return [$this->keep(new ODBCAdapter($dsn)), 'postgres', 'odbc:///' . $dsn];
             case 'sqlite3':
                 return [$this->keep(new SQLite3Adapter($this->sqlitePath())), 'sqlite', 'sqlite:///' . $this->sqlitePath()];

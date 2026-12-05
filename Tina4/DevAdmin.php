@@ -1076,14 +1076,14 @@ class DevAdmin
             switch ($tool) {
                 case 'test':
                     $cmd = is_file($phpunit)
-                        ? 'cd ' . escapeshellarg($root) . ' && ' . escapeshellarg($phpunit) . ' tests 2>&1'
-                        : 'cd ' . escapeshellarg($root) . ' && composer test 2>&1';
+                        ? Shell::inDirectory($root, 'php ' . escapeshellarg($phpunit) . ' tests 2>&1')
+                        : Shell::inDirectory($root, 'composer test 2>&1');
                     break;
                 case 'migrate':
-                    $cmd = 'cd ' . escapeshellarg($root) . ' && php ' . escapeshellarg($cli) . ' migrate 2>&1';
+                    $cmd = Shell::inDirectory($root, 'php ' . escapeshellarg($cli) . ' migrate 2>&1');
                     break;
                 case 'seed':
-                    $cmd = 'cd ' . escapeshellarg($root) . ' && php ' . escapeshellarg($cli) . ' seed 2>&1';
+                    $cmd = Shell::inDirectory($root, 'php ' . escapeshellarg($cli) . ' seed 2>&1');
                     break;
             }
             // Capture exit code — matches Python's subprocess.run + returncode.
@@ -1155,8 +1155,8 @@ class DevAdmin
             $root = self::devAdminProjectRoot();
             $phpunit = $root . '/vendor/bin/phpunit';
             $cmd = is_file($phpunit)
-                ? 'cd ' . escapeshellarg($root) . ' && ' . escapeshellarg($phpunit) . ' tests 2>&1'
-                : 'cd ' . escapeshellarg($root) . ' && composer test 2>&1';
+                ? Shell::inDirectory($root, 'php ' . escapeshellarg($phpunit) . ' tests 2>&1')
+                : Shell::inDirectory($root, 'composer test 2>&1');
             $output = [];
             $exitCode = 0;
             exec($cmd, $output, $exitCode);
@@ -1985,9 +1985,9 @@ class DevAdmin
         // ── Dependency management: composer search + require ──────
         //
         // `deps/search` hits packagist's public JSON API.
-        // `deps/install` shells out to `composer require`. Package
-        // names are whitelisted against the Composer spec before
-        // being passed to shell — prevents arg injection.
+        // `deps/install` runs `composer require`. Package names are
+        // checked against the Composer spec, then passed as one argv
+        // element with no shell in between (Shell::run).
 
         Router::get('/__dev/api/deps/search', function (Request $request, Response $response) {
             // Python parity: accept ?q= (Python) *and* legacy ?query= (PHP).
@@ -2027,11 +2027,7 @@ class DevAdmin
             // A dev/test dependency (phpunit, etc.) goes in require-dev, not
             // runtime require — `composer require --dev` persists it there.
             $dev = filter_var($body['dev'] ?? false, FILTER_VALIDATE_BOOLEAN);
-            $root = self::devAdminProjectRoot();
-            $cmd = 'cd ' . escapeshellarg($root) . ' && composer require '
-                . ($dev ? '--dev ' : '')
-                . escapeshellarg($name) . ' 2>&1';
-            $output = shell_exec($cmd) ?? '';
+            $output = self::composerRequire(self::devAdminProjectRoot(), $name, $dev)['output'];
             $ok = str_contains($output, 'Generating autoload files')
                || str_contains($output, 'Installs:');
             return $response->json(['ok' => $ok, 'output' => $output]);
@@ -2047,7 +2043,7 @@ class DevAdmin
                 return $response->json($empty);
             }
             $branch = self::devAdminGitBranch();
-            $raw = shell_exec('cd ' . escapeshellarg($root) . ' && git status --porcelain 2>/dev/null') ?? '';
+            $raw = shell_exec(Shell::inDirectory($root, 'git status --porcelain ' . Shell::discardStderr())) ?? '';
             $changes = [];
             foreach (explode("\n", trim($raw)) as $line) {
                 if ($line === '') continue;
@@ -2243,8 +2239,7 @@ class DevAdmin
                 return $response->json(['ok' => false, 'error' => 'name must match [A-Za-z][A-Za-z0-9_-]*'], 400);
             }
             $root = self::devAdminProjectRoot();
-            $cmd = 'cd ' . escapeshellarg($root) . ' && php bin/tina4php generate ' . escapeshellarg($kind) . ' ' . escapeshellarg($name) . ' 2>&1';
-            $output = shell_exec($cmd) ?? '';
+            $output = Shell::run([Shell::php(), 'bin/tina4php', 'generate', $kind, $name], $root)['output'];
             return $response->json(['ok' => true, 'kind' => $kind, 'name' => $name, 'output' => $output]);
         });
 
@@ -2491,6 +2486,18 @@ class DevAdmin
      * is the canonical "project root" across Tina4 — same convention
      * Python and Ruby use.
      */
+    /**
+     * `composer require [--dev] <name>` in `$root`, started from an argv list
+     * so the name is one argument whatever characters it holds.
+     *
+     * @return array{output: string, exit: int}
+     */
+    public static function composerRequire(string $root, string $name, bool $dev = false): array
+    {
+        $argv = array_merge(Shell::composer(), ['require', '--no-interaction'], $dev ? ['--dev'] : [], [$name]);
+        return Shell::run($argv, $root);
+    }
+
     private static function devAdminProjectRoot(): string
     {
         $cwd = getcwd();
@@ -2907,7 +2914,7 @@ class DevAdmin
         if (!self::devAdminIsInGitRepo($root)) {
             return '';
         }
-        $out = shell_exec('cd ' . escapeshellarg($root) . ' && git rev-parse --abbrev-ref HEAD 2>/dev/null') ?? '';
+        $out = shell_exec(Shell::inDirectory($root, 'git rev-parse --abbrev-ref HEAD ' . Shell::discardStderr())) ?? '';
         return trim($out);
     }
 
@@ -2924,7 +2931,7 @@ class DevAdmin
             return $cache ?: null; // false-ish cached "no git" stays sticky
         }
         $root = self::devAdminProjectRoot();
-        $out = @shell_exec('cd ' . escapeshellarg($root) . ' && git rev-parse --show-toplevel 2>/dev/null');
+        $out = @shell_exec(Shell::inDirectory($root, 'git rev-parse --show-toplevel ' . Shell::discardStderr()));
         if (!is_string($out) || trim($out) === '') {
             $cache = '';
             return null;
@@ -2976,7 +2983,7 @@ class DevAdmin
         if (!self::devAdminIsInGitRepo($root)) {
             return [];
         }
-        $raw = @shell_exec('cd ' . escapeshellarg($root) . ' && git status --porcelain -uall 2>/dev/null');
+        $raw = @shell_exec(Shell::inDirectory($root, 'git status --porcelain -uall ' . Shell::discardStderr()));
         if (!is_string($raw)) {
             return [];
         }

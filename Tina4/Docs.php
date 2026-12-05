@@ -81,6 +81,17 @@ class Docs
 
     /** @var int Max framework-file mtime at last framework rebuild */
     private int $frameworkMtime = 0;
+    /** microtime() of the last framework-tree mtime walk (see ensureIndex()). */
+    private float $frameworkCheckedAt = 0.0;
+    /**
+     * Seconds between framework-tree mtime walks. The framework source changes
+     * on an upgrade, not between two searches, and walking every framework file
+     * on EVERY search cost ~50ms on Windows/NTFS (MEASURED: 45-63ms per walk on
+     * Windows 11 / PHP 8.4), which alone broke the 50ms search budget. The user
+     * tree, which does change while a developer works, is still checked on
+     * every search.
+     */
+    private const FRAMEWORK_RECHECK_SECONDS = 2.0;
 
     /** @var array<string, array> Framework-only entries, cached across user rebuilds */
     private array $frameworkEntries = [];
@@ -459,12 +470,17 @@ class Docs
 
     private function ensureIndex(): void
     {
-        // Framework index is built once, only re-built if files change.
-        $fwMtime = $this->maxMtime([$this->frameworkRoot]);
-        if (empty($this->frameworkEntries) || $fwMtime !== $this->frameworkMtime) {
-            $this->frameworkEntries = $this->buildFrameworkIndex();
-            $this->frameworkMtime = $fwMtime;
-            $this->indexCache = null;
+        // Framework index is built once, only re-built if files change; the
+        // framework tree is re-walked at most every FRAMEWORK_RECHECK_SECONDS.
+        $now = microtime(true);
+        if (empty($this->frameworkEntries) || $now - $this->frameworkCheckedAt >= self::FRAMEWORK_RECHECK_SECONDS) {
+            $fwMtime = $this->maxMtime([$this->frameworkRoot]);
+            $this->frameworkCheckedAt = $now;
+            if (empty($this->frameworkEntries) || $fwMtime !== $this->frameworkMtime) {
+                $this->frameworkEntries = $this->buildFrameworkIndex();
+                $this->frameworkMtime = $fwMtime;
+                $this->indexCache = null;
+            }
         }
         // User index is rebuilt on any mtime change under user dirs.
         $userMtime = $this->maxMtime($this->userDirs);

@@ -112,8 +112,15 @@ if (strlen((string)(getenv('TINA4_SECRET') ?: '')) < 32) {
 // live PostgreSQL host/port from TINA4_TEST_PG_URL, and AppTestSupport
 // releases a Tina4\App's global error/exception handlers inside a test boundary.
 require __DIR__ . '/PgTestEnv.php';
+require __DIR__ . '/MssqlTestEnv.php';
+require __DIR__ . '/ServiceEnv.php';
 require __DIR__ . '/AppTestSupport.php';
 require __DIR__ . '/FreePort.php';
+require __DIR__ . '/SocketPair.php';
+require __DIR__ . '/TestLink.php';
+require __DIR__ . '/PosixSignal.php';
+require __DIR__ . '/ChildEnv.php';
+require __DIR__ . '/OdbcHost.php';
 require __DIR__ . '/TestServer.php';
 require __DIR__ . '/SocketServerApp.php';
 require __DIR__ . '/PhpChild.php';

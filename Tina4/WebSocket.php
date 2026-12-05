@@ -405,11 +405,11 @@ class WebSocket
      */
     public function start(): void
     {
-        $address = "tcp://{$this->host}:{$this->port}";
-        $this->server = stream_socket_server($address, $errno, $errstr);
+        // PortBind: exclusive on Windows, so a port in use is refused there too.
+        $this->server = PortBind::listen($this->host, $this->port, [], $error);
 
         if (!$this->server) {
-            throw new \RuntimeException("Failed to start WebSocket server: {$errstr} ({$errno})");
+            throw new \RuntimeException("Failed to start WebSocket server: {$error}");
         }
 
         stream_set_blocking($this->server, false);

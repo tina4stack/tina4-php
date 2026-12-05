@@ -82,7 +82,9 @@ final class TestEnvContractTest extends TestCase
             foreach (self::filesUnder($repositoryRoot . '/' . $scanPath) as $file) {
                 // The contract itself is the definition, and its prose names the
                 // retired spellings on purpose. Everything else is in scope.
-                if ($file === $contractPath) {
+                // (Compared slash-insensitively: the walk yields native
+                // separators on Windows.)
+                if (str_replace(chr(92), '/', $file) === str_replace(chr(92), '/', $contractPath)) {
                     continue;
                 }
 

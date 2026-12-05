@@ -193,10 +193,14 @@ class MSSQLAdapter implements DatabaseAdapter
         }
 
         // sqlsrv's own login timeout, in seconds — the driver's documented
-        // mechanism. NOT verified on the lab box, which has no ext-sqlsrv.
+        // mechanism. It does NOT bound the TCP connect itself: MEASURED on
+        // Windows 11 / ext-sqlsrv / ODBC Driver 18, a host that drops the SYN
+        // took 23.6s with LoginTimeout=2 (the OS's own SYN retries). The
+        // preflight connect bounds that leg, as for Firebird.
         if ($timeout > 0) {
             $connectionInfo['LoginTimeout'] = $timeout;
         }
+        $this->preflightConnectTimeout('MSSQLAdapter', (string) $params['host'], $params['port'] > 0 ? (int) $params['port'] : 1433);
 
         $conn = @sqlsrv_connect($serverName, $connectionInfo);
         if ($conn === false) {

@@ -48,6 +48,7 @@ class ODBCProviderContractTest extends TestCase
         if ($this->dsn === '') {
             $this->markTestSkipped('TINA4_TEST_ODBC_DSN not set (needs a live ODBC source)');
         }
+        \OdbcHost::requireDriverFor($this->dsn);
     }
 
     private function db(): Database

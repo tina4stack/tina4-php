@@ -687,7 +687,7 @@ PHP);
         stream_set_timeout($tcp, 3);
         $this->assertSame("HELLO\n", fread($tcp, 6));
 
-        proc_terminate($this->proc, SIGTERM);
+        proc_terminate($this->proc, \PosixSignal::TERM);
 
         // The live TCP connection must be closed cleanly (EOF) within the drain.
         stream_set_blocking($tcp, true);

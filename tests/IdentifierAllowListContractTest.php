@@ -543,15 +543,12 @@ final class IdentifierAllowListContractTest extends TestCase
             return Database::create("mysql://{$user}:{$password}@{$host}:{$port}/{$name}");
         }
         if ($engine === 'mssql') {
-            $host = getenv('TINA4_TEST_MSSQL_HOST') ?: '127.0.0.1';
-            $port = (int)(getenv('TINA4_TEST_MSSQL_PORT') ?: 1433);
+            $host = \MssqlTestEnv::host();
+            $port = \MssqlTestEnv::port();
             if (!$reach($host, $port)) {
                 $this->markTestSkipped("[needs:mssql] mssql unreachable at {$host}:{$port} (set TINA4_TEST_MSSQL_*)");
             }
-            $name = getenv('TINA4_TEST_MSSQL_DB') ?: 'tina4_test';
-            $user = getenv('TINA4_TEST_MSSQL_USERNAME') ?: 'sa';
-            $password = getenv('TINA4_TEST_MSSQL_PASSWORD') ?: 'TinaSQL123!Secure';
-            return Database::create("mssql://{$host}:{$port}/{$name}", username: $user, password: $password);
+            return Database::create(\MssqlTestEnv::url(), username: \MssqlTestEnv::username(), password: \MssqlTestEnv::password());
         }
         $url = getenv('TINA4_TEST_FIREBIRD_URL') ?: '';
         if ($url === '') {

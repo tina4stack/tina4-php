@@ -201,7 +201,7 @@ class FirebirdSharedLinkTest extends TestCase
             }
         }
         if (!$finished) {
-            proc_terminate($process, SIGKILL);
+            proc_terminate($process, \PosixSignal::KILL);
         }
         proc_close($process);
 

@@ -20,7 +20,10 @@ class MetricsHandoffTest extends TestCase
 
     protected function setUp(): void
     {
-        $this->assertNotEmpty(shell_exec('command -v tina4'), 'the native tina4 CLI must be on PATH');
+        $this->assertNotEmpty(
+            shell_exec(PHP_OS_FAMILY === 'Windows' ? 'where tina4 2>nul' : 'command -v tina4'),
+            'the native tina4 CLI must be on PATH'
+        );
         $this->directory = sys_get_temp_dir() . '/tina4-metrics-handoff-' . bin2hex(random_bytes(6));
         mkdir($this->directory, 0755, true);
         file_put_contents($this->directory . '/orders.php', "<?php\nfunction total(array \$lines): int { return count(\$lines); }\n");

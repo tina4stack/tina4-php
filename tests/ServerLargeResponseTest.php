@@ -23,8 +23,9 @@
  * a 0 return, only giving up on a real error (`false`) or a stalled client.
  *
  * Reproduction needs a SLOW reader to force the send buffer to fill, which
- * needs a second process — hence pcntl_fork. Where pcntl is unavailable the
- * forked test self-skips; the small-payload delivery test always runs.
+ * needs a second process: tests/fixtures/slow_reader_client.php, a real php
+ * child connected over loopback TCP. (It was pcntl_fork, which skipped the one
+ * case that proves the fix everywhere pcntl is absent, Windows included.)
  */
 
 use PHPUnit\Framework\TestCase;
@@ -46,10 +47,7 @@ class ServerLargeResponseTest extends TestCase
      */
     public function testSmallPayloadDeliveredInFull(): void
     {
-        $pair = @stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        if ($pair === false) {
-            $this->markTestSkipped('stream_socket_pair not available');
-        }
+        $pair = \SocketPair::create();
         [$writeEnd, $readEnd] = $pair;
         stream_set_blocking($writeEnd, false);
 
@@ -68,73 +66,49 @@ class ServerLargeResponseTest extends TestCase
 
     /**
      * The actual bug: a 4MB payload through a deliberately slow reader.
-     * Pre-v3.13.12 this truncated at the send-buffer boundary. The fork
-     * gives us a concurrent slow reader so the parent's send buffer fills
-     * and writeFully must wait-and-retry rather than bail.
+     * Pre-v3.13.12 this truncated at the send-buffer boundary. The reader is a
+     * separate php process that connects and then stalls for 250ms, so the
+     * writer's send buffer fills and writeFully must wait-and-retry rather
+     * than bail. The child reports how many bytes reached it.
      */
     public function testLargePayloadSurvivesFullSendBuffer(): void
     {
-        if (!function_exists('pcntl_fork')) {
-            $this->markTestSkipped('pcntl_fork not available — cannot drive a concurrent slow reader');
-        }
-        $pair = @stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        if ($pair === false) {
-            $this->markTestSkipped('stream_socket_pair not available');
-        }
-        [$writeEnd, $readEnd] = $pair;
+        $listener = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        $this->assertNotFalse($listener, "could not listen: {$errstr}");
+        $port = (int)substr((string)strrchr((string)stream_socket_get_name($listener, false), ':'), 1);
 
         $size = 4 * 1024 * 1024; // 4MB — matches the field report
         $payload = str_repeat('x', $size);
 
-        $pid = pcntl_fork();
-        if ($pid === -1) {
+        $child = proc_open(
+            [PHP_BINARY, __DIR__ . '/fixtures/slow_reader_client.php', (string)$port, '250'],
+            [0 => ['file', \Tina4\Shell::nullDevice(), 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes
+        );
+        $this->assertIsResource($child, 'the slow reader process must start');
+
+        try {
+            $writeEnd = stream_socket_accept($listener, 10);
+            $this->assertNotFalse($writeEnd, 'the slow reader never connected');
+            stream_set_blocking($writeEnd, false);
+
+            $server = new Server();
+            $written = $this->writeFully($server, $writeEnd, $payload);
+
+            // Closing signals EOF so the child stops reading and reports.
             fclose($writeEnd);
-            fclose($readEnd);
-            $this->markTestSkipped('pcntl_fork failed');
+
+            $received = trim((string)stream_get_contents($pipes[1]));
+            $stderr = (string)stream_get_contents($pipes[2]);
+        } finally {
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            $exit = proc_close($child);
+            fclose($listener);
         }
-
-        if ($pid === 0) {
-            // ── Child: deliberately stalled reader.
-            // @codeCoverageIgnoreStart
-            fclose($writeEnd);
-            stream_set_blocking($readEnd, true);
-
-            // Stall up front: do NOT read for 250ms. This lets the parent's
-            // send buffer fill COMPLETELY and stay full. Under the old loop,
-            // the parent's fwrite() then returns exactly 0 and it break()s —
-            // truncating the body. Under the fix, writeFully() waits on
-            // writability (up to 5s) and resumes once we start draining.
-            usleep(250000);
-
-            $received = 0;
-            while (!feof($readEnd)) {
-                $chunk = fread($readEnd, 65536);
-                if ($chunk === false || $chunk === '') {
-                    usleep(1000);
-                    continue;
-                }
-                $received += strlen($chunk);
-            }
-            fclose($readEnd);
-            // Exit 0 only if every byte arrived.
-            exit($received === $size ? 0 : 1);
-            // @codeCoverageIgnoreEnd
-        }
-
-        // ── Parent: writer.
-        fclose($readEnd);
-        stream_set_blocking($writeEnd, false);
-
-        $server = new Server();
-        $written = $this->writeFully($server, $writeEnd, $payload);
-
-        // Closing signals EOF so the child stops reading and exits.
-        fclose($writeEnd);
-
-        $status = 0;
-        pcntl_waitpid($pid, $status);
 
         $this->assertSame($size, $written, 'writeFully must write all 4MB, not stop at the buffer boundary');
-        $this->assertSame(0, pcntl_wexitstatus($status), 'reader must receive all 4MB intact (no truncation)');
+        $this->assertSame(0, $exit, "the reader failed: {$stderr}");
+        $this->assertSame((string)$size, $received, 'reader must receive all 4MB intact (no truncation)');
     }
 }
