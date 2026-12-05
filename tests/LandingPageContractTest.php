@@ -160,6 +160,14 @@ class LandingPageContractTest extends TestCase
         $r = $this->bootAndGet($this->makeProjectDir(), dev: true);
         $this->assertSame(200, $r->status);
         $this->assertStringContainsString('Tina4Php', $r->body);
+        // Fixture v2 (ADR-0120): a Demos section linking to tina4stack/tina4-demos,
+        // and no gallery - no cards, no Try It deploy control, no gallery call.
+        $this->assertStringContainsString('id="demos"', $r->body);
+        $this->assertStringContainsString('https://github.com/tina4stack/tina4-demos', $r->body);
+        $this->assertStringNotContainsString('id="gallery"', $r->body);
+        $this->assertStringNotContainsString('gallery-card', $r->body);
+        $this->assertStringNotContainsStringIgnoringCase('try it', $r->body);
+        $this->assertStringNotContainsString('/__dev/api/gallery', $r->body);
     }
 
     // ----------------------------------------------- 2. prod 404s, no leak

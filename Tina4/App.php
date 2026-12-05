@@ -1108,7 +1108,7 @@ class App
         });
     }
 
-    /** The demos live in their own repository; the landing page links to them. */
+    /** ADR-0120: the demos live in their own repository; the landing page links to them. */
     private const DEMOS_REPO_URL = 'https://github.com/tina4stack/tina4-demos';
     private const DEMOS_URL = self::DEMOS_REPO_URL . '/tree/main/php';
 

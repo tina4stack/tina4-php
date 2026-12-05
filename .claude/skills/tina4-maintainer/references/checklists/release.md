@@ -45,6 +45,9 @@ changes; never release-per-tiny-change. The version line stays `3.13.x` while in
       `GH_TOKEN=$(gh auth token --user tina4stack) gh api repos/<owner>/<repo>/actions/runs/<id>/pending_deployments -F "environment_ids[]=<env id>" -f state=approved`.
 - [ ] **Verify LIVE on each registry** — PyPI / Packagist / RubyGems / npm — via the authoritative
       full registry doc (`dist-tags.latest` + `versions`), not the lagging `/latest` endpoint.
+- [ ] **Demos still run on the release (ADR-0120):** after the registries confirm a release, run the
+      tina4-demos consistency workflow ([tina4stack/tina4-demos](https://github.com/tina4stack/tina4-demos),
+      workflow `Demos`, `version=<release>`). It must be green before the release is announced.
 - [ ] **Docker Hub images** (a release is not done without them): run
       `tina4-documentation/scripts/publish-docker-images.sh <version> <repo-root>` from a host logged
       in to Docker Hub (`TINA4_DOCKERPUB_WORK` where `/root` is not writable). Then verify on the Hub
