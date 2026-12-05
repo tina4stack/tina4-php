@@ -5,7 +5,10 @@ services and `TINA4_REQUIRE_SERVICES=1`: no hang, zero failures, and every remai
 machine-readable `[needs:...]` tag that CI Linux supplies. Linux CI stays green.
 
 ## Scope
-- [x] The hang: `FirebirdWriteVisibilityTest` pdo leg blocked forever in `DROP TABLE` behind the
+- [x] The ~50% hang (no services): `LegacyEnvGuardTest` read `php -S` stderr from a pipe after
+      `stream_set_blocking(false)`; Windows pipes cannot be non-blocking, so the read waited for a
+      server that never exits (stalled at 3904/7392). stderr now goes to a file
+- [x] The services hang: `FirebirdWriteVisibilityTest` pdo leg blocked forever in `DROP TABLE` behind the
       native leg's still-open attachment (MON$ATTACHMENTS / MON$TRANSACTIONS, lock timeout -1).
       ext-interbase 5.x keeps the last-opened link as its default link, so `ibase_close($link)`
       only dropped a reference. Fixed in `FirebirdAdapter::releaseSharedLink()`
@@ -27,7 +30,10 @@ machine-readable `[needs:...]` tag that CI Linux supplies. Linux CI stays green.
 - [x] Test hygiene: AITest wrote the real `~/.claude/skills` and ran a real `pip install` ->
       temp HOME/USERPROFILE/PIP_TARGET, regression check
 - [x] Every other Windows-only failure found by the runs (see Bugs)
-- [ ] Full suite green with lab services, `TINA4_REQUIRE_SERVICES=1` (final run)
+- [x] Full suite with lab services, `TINA4_REQUIRE_SERVICES=1`: run #10 7518 tests, 0 failures,
+      0 errors, 131 skipped, 43:52, no hang. Gate: 27 graph cases unexcused pending the driver
+      decision (neo4j/memgraph/arango PHP clients are composer `suggest` only); the AI-port case it
+      also flagged is fixed since
 
 ## Parity
 | Pattern | Python | PHP | Ruby | Node |
@@ -55,6 +61,8 @@ machine-readable `[needs:...]` tag that CI Linux supplies. Linux CI stays green.
 - `bin/tina4php`: `tina4Which` never found .bat/.cmd; lint printed `src\Bad.php`
 - `App::openBrowser`: `start "url"` opened a titled console, not a browser
 - `Docs::search`: walked every framework file per search (50ms budget broken on NTFS)
+- `MSSQLAdapter` (sqlsrv): LoginTimeout does not bound the TCP connect (23.6s for a 2s bound);
+  the preflight connect now does
 - Not fixed, environment: psqlODBC driver absent (`[needs:odbc-driver]`), no pdo_dblib build for
   Windows (`[needs:runtime=pdo_dblib]`), Developer Mode off (`[needs:symlink-privilege]`)
 
@@ -84,6 +92,28 @@ a99996bc  Refuse a port another socket listens on, on Windows too
 c761c0de  Pin test servers' error_log to stderr; inspect the pid on Windows too
 bc6a3e2c  Walk the framework tree for Docs reindexing at most every 2s
 0b184184  Compare log paths by path, not slash style; tag the dblib leg on Windows
+f1498093  Update the Windows test-suite plan
+afe4611d  Bound the MSSQL (sqlsrv) TCP connect by TINA4_DATABASE_CONNECT_TIMEOUT
+494dda16  Split PortBind and SecretFile so the metrics ratchet holds
+f94cc538  Follow the port the server names in the stale-listener case
+5564c177  Start the MSSQL TLS-option cases from the coordinate without its query
+4b199657  Run the suite with memory_limit=-1, as CI already does
+5c18597d  Tag the absolute-exptime case when memcached's clock is out of sync
+d0bcc5ad  Send the memcached stats command with its CRLF terminator
+1a04460c  Honour the coordinate's Redis/Valkey database index in tests
+bf3b260c  Read server RSS and error_log output portably in two suites
+2bff329a  Fix the PHP suite's hang on Windows: LegacyEnvGuardTest read a live pipe
+f14ab898  Run every Kafka integration case on Windows, without pcntl
+314f4876  Run the logger and live-reload contract cases on Windows
+919d8823  Spawn the no-driver probe by argv; MSSQL readback via the shared coordinate
+73286b22  Session tests: platform env for listeners, canonical Redis/Valkey coordinates
+71191124  Run the SQLite absolute-path cases on Windows
+8e842612  Exclude the env contract fixture from its own scan on Windows too
+82a51438  Canonical Redis/RabbitMQ coordinates and portable shell in four suites
+89cd4a6a  Run the mail TLS cases on Windows
+10593b35  S3 retry cases without fork; tag the POSIX-only server modes
+dfd8bc26  Reserve the AI test port with the server port in debug socket apps
 
 ## Status
-In progress: final full run.
+Fixes complete; run #10 (lab, gate on) is green apart from the 27 graph-driver cases awaiting a
+dependency decision. Linux CI on php#450 pending (org runner queue).
