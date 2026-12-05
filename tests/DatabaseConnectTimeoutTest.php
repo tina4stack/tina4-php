@@ -252,6 +252,11 @@ final class DatabaseConnectTimeoutTest extends TestCase
             $result['output'],
             'must name the elapsed seconds'
         );
+        // ...and the seconds it names are the time this connect took, measured
+        // from when it was armed: never more than the probe was allowed to run.
+        preg_match('/timed out after (\d+\.\d+) seconds/', $result['output'], $reported);
+        $this->assertLessThanOrEqual(self::PROBE_CAP, (float) $reported[1],
+            "the reported elapsed is not this connect's duration. Got: {$result['output']}");
         $this->assertStringContainsString(
             self::VAR . '=' . $expectedSeconds,
             $result['output'],
@@ -273,21 +278,54 @@ final class DatabaseConnectTimeoutTest extends TestCase
 
     public function testDriverTimeoutWordingWinsAtTheClockBoundary(): void
     {
-        $translator = new class {
-            use \Tina4\Database\ConnectTimeoutTrait;
+        // ConnectTimeoutTrait::connectTimeoutError, reached through an adapter
+        // that uses the trait. The driver's own clock expired a fraction before ours reached the
+        // bound: its timeout diagnosis still makes this the contract timeout.
+        // The elapsed times are plain numbers handed to the pure decision; no
+        // clock is read or set.
+        $cause = new \RuntimeException('connection failed: timeout expired');
+        $error = PostgresAdapter::connectTimeoutError('PostgresAdapter', '127.0.0.1:5432', 1.999, 1.999, 2, $cause);
 
-            public function translate(string $cause): void
-            {
-                $this->connectTimeoutArmed = 2;
-                $this->connectStartedAt = microtime(true) - 1.999;
-                $this->throwIfConnectTimedOut('PostgresAdapter', '127.0.0.1:5432', $cause);
-            }
-        };
+        $this->assertInstanceOf(\RuntimeException::class, $error);
+        $this->assertStringContainsString('timed out after 2.0 seconds', $error->getMessage());
+        $this->assertStringContainsString('the driver said: connection failed: timeout expired', $error->getMessage());
+        $this->assertSame($cause, $error->getPrevious(), "the driver's failure is kept as the cause");
+    }
 
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('timed out after');
-        $this->expectExceptionMessage('the driver said: connection failed: timeout expired');
-        $translator->translate('connection failed: timeout expired');
+    public function testATimeoutReportsTheMonotonicElapsedNotTheWallClock(): void
+    {
+        // A wall-clock step during the connect (measured on WSL2: 4.7s on the
+        // wall clock for a 2s bound) must not be printed as the time it took.
+        $error = PostgresAdapter::connectTimeoutError('PostgresAdapter', '127.0.0.1:5432', 2.01, 4.7, 2);
+
+        $this->assertInstanceOf(\RuntimeException::class, $error);
+        $this->assertStringContainsString('timed out after 2.0 seconds', $error->getMessage());
+        $this->assertStringNotContainsString('4.7', $error->getMessage());
+        $this->assertStringContainsString('TINA4_DATABASE_CONNECT_TIMEOUT=2 seconds', $error->getMessage());
+    }
+
+    public function testAFastFailureIsNotATimeout(): void
+    {
+        // Refused at once, well inside the bound, and the driver names no
+        // timeout: its own error must go through untranslated.
+        $this->assertNull(PostgresAdapter::connectTimeoutError(
+            'PostgresAdapter', '127.0.0.1:5432', 0.05, 0.05, 2, 'Connection refused'
+        ));
+        // Unbounded (0) is never a timeout, however long it took.
+        $this->assertNull(PostgresAdapter::connectTimeoutError(
+            'PostgresAdapter', '127.0.0.1:5432', 30.0, 30.0, 0, 'timeout expired'
+        ));
+    }
+
+    public function testTheDriverSayingTimeoutIsATimeoutInsideTheBound(): void
+    {
+        $error = PostgresAdapter::connectTimeoutError(
+            'PostgresAdapter', '127.0.0.1:5432', 0.4, 0.4, 2, "server closed the connection: timed out\n  retrying"
+        );
+
+        $this->assertInstanceOf(\RuntimeException::class, $error);
+        $this->assertStringContainsString('timed out after 0.4 seconds', $error->getMessage());
+        $this->assertStringContainsString('the driver said: server closed the connection: timed out retrying', $error->getMessage());
     }
 
     /**

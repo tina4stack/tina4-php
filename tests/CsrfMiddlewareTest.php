@@ -14,19 +14,18 @@
  * Copyright (c) 2026 Code Infinity
  * License: MPL-2.0 https://mozilla.org/MPL/2.0/
  *
- * Behavioural tests for CsrfMiddleware::beforeCsrf() — CSRF token enforcement
- * on state-changing requests.
+ * Behavioural tests for CsrfMiddleware — CSRF token enforcement on
+ * state-changing requests.
  *
- * These tests drive the REAL before-middleware dispatcher
- * (Middleware::runBefore), with a real Request, a real Response, real
- * Auth::getToken tokens, and a real file-backed Session. No request/response/
- * session/token doubles — the middleware sees exactly what it sees when serving
- * traffic, so a regression in the real wiring (e.g. $request->handler never
- * being populated, which made the @noauth bypass dead code) is caught here.
+ * Every case sends a REAL request through Router::dispatch (CookieBrowser):
+ * CsrfMiddleware is attached globally, as TINA4_CSRF=true attaches it; the
+ * routes are real, with real ->noAuth() / ->noCsrf() flags; the session is the
+ * real file session the dispatcher starts from the visitor's cookie; and a
+ * session-bound form token is the one Frond renders into a page during that
+ * visitor's request. Nothing sets a request's handler or session by hand.
  *
- * "passed" means the middleware let the request continue to the handler — the
- * response status is still the un-touched default (200) and no CSRF error
- * envelope was written. "rejected" means a 403 CSRF_INVALID envelope.
+ * "passed" means the handler ran: 200 with its body. "rejected" means the
+ * 403 CSRF_INVALID envelope.
  *
  * Tina4 CSRF convention:
  *   - GET/HEAD/OPTIONS are skipped (safe methods)
@@ -49,115 +48,187 @@ use Tina4\Middleware\CsrfMiddleware;
 use Tina4\Request;
 use Tina4\Response;
 use Tina4\Router;
-use Tina4\Session;
+use Tina4\TestResponse;
 
 class CsrfMiddlewareTest extends TestCase
 {
     private string $secret = 'test-csrf-secret-key-0123456789a';
 
+    private const ENV_KEYS = [
+        'TINA4_SECRET', 'TINA4_CSRF', 'TINA4_API_KEY', 'TINA4_SESSION_BACKEND', 'TINA4_SESSION_PATH',
+        'TINA4_PHP_SESSION_PATH',
+    ];
+
+    /** The public form route: open to anonymous visitors, still CSRF-gated. */
+    private const ITEMS = '/csrf/items';
+
+    /** @var array<string, array{0: string|false, 1: bool, 2: mixed}> */
+    private array $savedEnv = [];
+
+    /** @var string[] */
+    private array $savedGlobalMiddleware = [];
+
+    private string $sessionPath;
+
+    private string|false $savedNativeSavePath = false;
+
+    private ?string $unwritable = null;
+
     protected function setUp(): void
     {
-        // Set the secret through every channel the middleware/Auth reads:
-        // resolveSecret() reads getenv() first, then $_ENV.
-        putenv("TINA4_SECRET={$this->secret}");
-        $_ENV['TINA4_SECRET'] = $this->secret;
-        // CSRF enabled by default for every test (kill-switch tests flip it).
-        putenv('TINA4_CSRF=true');
-        // A native session left open by another test would be a session for
-        // every request here; the binding cases below are about $request->session.
+        foreach (self::ENV_KEYS as $key) {
+            $this->savedEnv[$key] = [getenv($key), array_key_exists($key, $_ENV), $_ENV[$key] ?? null];
+        }
+        // A native session left open by another test would be a second session
+        // for every request here; these cases are about the Tina4 session.
         if (session_status() === PHP_SESSION_ACTIVE) {
             session_write_close();
         }
+        Router::clear();
+        Frond::$formTokenSessionId = '';
+        $this->sessionPath = sys_get_temp_dir() . '/tina4_csrf_mw_' . bin2hex(random_bytes(6));
+        mkdir($this->sessionPath, 0755, true);
+        $this->setEnv('TINA4_SECRET', $this->secret);
+        // CSRF enabled for every test (kill-switch tests flip it).
+        $this->setEnv('TINA4_CSRF', 'true');
+        $this->setEnv('TINA4_API_KEY', null);
+        $this->setEnv('TINA4_SESSION_BACKEND', 'file');
+        $this->setEnv('TINA4_SESSION_PATH', $this->sessionPath);
+
+        // Attached globally, exactly as CsrfMiddleware::attachFromEnv() does
+        // for TINA4_CSRF=true, so it runs after the route is matched and before
+        // the auth gate.
+        $this->savedGlobalMiddleware = Middleware::getGlobal();
+        Middleware::use(CsrfMiddleware::class);
+
+        $ok = fn(Request $request, Response $response) => $response(['ok' => true]);
+
+        // A page with a form: Frond renders a token bound to this request's session.
+        Router::get('/csrf/form', fn(Request $request, Response $response)
+            => $response((new Frond())->renderString('{{ form_token_value() }}')))->noAuth();
+        // Stores a 'session_id' DATA key, which is not the session's id.
+        Router::get('/csrf/set-session-id-key', function (Request $request, Response $response) {
+            $request->session->set('session_id', 'chosen-by-the-app');
+            return $response(['set' => true]);
+        })->noAuth();
+        Router::get(self::ITEMS, $ok);
+        // An explicit OPTIONS handler, so an OPTIONS request reaches the
+        // middleware instead of the router's own 204 Allow answer.
+        Router::options(self::ITEMS, $ok);
+        Router::post(self::ITEMS, $ok)->noAuth();
+        Router::put(self::ITEMS, $ok)->noAuth();
+        Router::patch(self::ITEMS, $ok)->noAuth();
+        Router::delete(self::ITEMS, $ok)->noAuth();
+        // A write that needs an identity (the default for a write route).
+        Router::post('/csrf/secure', $ok);
+        // The server-to-server opt-out.
+        Router::post('/csrf/webhook', $ok)->noAuth()->noCsrf();
     }
 
     protected function tearDown(): void
     {
-        putenv('TINA4_SECRET');
-        unset($_ENV['TINA4_SECRET']);
-        putenv('TINA4_CSRF');
+        Router::clear();
+        Frond::$formTokenSessionId = '';
+        Middleware::reset();
+        foreach ($this->savedGlobalMiddleware as $class) {
+            Middleware::use($class);
+        }
+        foreach ($this->savedEnv as $key => [$value, $hadEnv, $envValue]) {
+            $value === false ? putenv($key) : putenv("{$key}={$value}");
+            if ($hadEnv) {
+                $_ENV[$key] = $envValue;
+            } else {
+                unset($_ENV[$key]);
+            }
+        }
+        if ($this->savedNativeSavePath !== false) {
+            ini_set('session.save_path', $this->savedNativeSavePath);
+        }
+        if ($this->unwritable !== null) {
+            @unlink($this->unwritable);
+        }
+        foreach (glob($this->sessionPath . '/*') ?: [] as $file) {
+            @unlink($file);
+        }
+        @rmdir($this->sessionPath);
     }
 
     // ── Helpers ──────────────────────────────────────────────────
 
-    /**
-     * Build a real Request for the CSRF middleware.
-     *
-     * @param mixed                     $handler  Route-handler metadata exposed
-     *                                            on $request->handler, exactly as
-     *                                            Router::dispatch sets it (an array
-     *                                            carrying the `noAuth` flag).
-     */
-    private function makeRequest(
-        string $method,
-        string $path = '/api/items',
-        ?array $body = null,
-        ?array $headers = null,
-        ?array $query = null,
-        mixed $handler = null,
-        ?Session $session = null,
-    ): Request {
-        $mergedHeaders = array_merge(['content-type' => 'application/json'], $headers ?? []);
-        $request = new Request(
-            method: $method,
-            path: $path,
-            query: $query ?? [],
-            body: $body ?? [],
-            headers: $mergedHeaders,
-            ip: '127.0.0.1',
-        );
-        if ($handler !== null) {
-            $request->handler = $handler;
+    private function setEnv(string $key, ?string $value): void
+    {
+        if ($value === null) {
+            putenv($key);
+            unset($_ENV[$key], $_SERVER[$key]);
+            return;
         }
-        if ($session !== null) {
-            $request->session = $session;
+        putenv("{$key}={$value}");
+        $_ENV[$key] = $value;
+    }
+
+    private function browser(): CookieBrowser
+    {
+        return new CookieBrowser();
+    }
+
+    /** A form token Frond rendered into a page for $browser's session. */
+    private function renderedToken(CookieBrowser $browser): string
+    {
+        $page = $browser->get('/csrf/form');
+        $this->assertSame(200, $page->status);
+        $token = trim($page->body);
+        $this->assertMatchesRegularExpression('/^[\w-]+\.[\w-]+\.[\w-]+$/', $token);
+        $this->assertSame($browser->cookies['tina4_session'] ?? null, Auth::getPayload($token)['session_id'] ?? null,
+            'the rendered token must be bound to the session the browser carries');
+        return $token;
+    }
+
+    /** A visitor who has a session (and so a session cookie) already. */
+    private function visitor(): CookieBrowser
+    {
+        $browser = $this->browser();
+        $this->renderedToken($browser);
+        return $browser;
+    }
+
+    /**
+     * No session of either kind for the next request. An unknown backend makes
+     * the router's Session construction throw; it logs and serves the request
+     * with $request->session = null (ADR-0021 degrade). PHP's native session is
+     * the router's second session, so its storage is made unusable too (a save
+     * path under a regular file): session_start() fails and no id resolves.
+     */
+    private function sessionLayerDown(): void
+    {
+        $this->setEnv('TINA4_SESSION_BACKEND', 'no-such-backend');
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
         }
-        return $request;
+        $this->unwritable = (string)tempnam(sys_get_temp_dir(), 'tina4-no-session-');
+        $this->savedNativeSavePath = ini_get('session.save_path');
+        $this->setEnv('TINA4_PHP_SESSION_PATH', $this->unwritable . '/sessions');
+        ini_set('session.save_path', $this->unwritable . '/sessions');
     }
 
-    /**
-     * Run a request through the REAL before-middleware dispatcher and return
-     * the (request, response, passed) outcome.
-     *
-     * `passed` is true when the middleware let the request continue (status
-     * untouched, < 400); false when it short-circuited with an error.
-     *
-     * @return array{0: Request, 1: Response, 2: bool}
-     */
-    private function dispatchCsrf(Request $request): array
+    /** The handler ran: the CSRF check let the request through. */
+    private function assertPassed(TestResponse $response): void
     {
-        $response = new Response(true);
-        [$req, $res] = Middleware::runBefore([CsrfMiddleware::class], $request, $response);
-        $passed = $res->getStatusCode() < 400;
-        return [$req, $res, $passed];
+        $this->assertSame(200, $response->status,
+            'Expected the request to pass CSRF and reach the handler; got ' . $response->body);
+        $this->assertSame(['ok' => true], $response->json(), 'the handler must have run');
     }
 
-    /**
-     * Assert the middleware let the request through (no CSRF short-circuit):
-     * status is the untouched default and no error envelope was written.
-     */
-    private function assertPassed(Response $response): void
+    /** The real 403 CSRF_INVALID envelope, and the handler never ran. */
+    private function assertRejected(TestResponse $response): void
     {
-        $this->assertSame(
-            200,
-            $response->getStatusCode(),
-            'Expected CSRF middleware to pass the request through (status untouched)'
-        );
-        // A pass writes nothing to the body — the handler (run later) would.
-        $this->assertSame('', $response->getBody(), 'A passed CSRF check must not write a body');
-    }
-
-    /**
-     * Assert the middleware rejected the request with the real 403 envelope.
-     */
-    private function assertRejected(Response $response): void
-    {
-        $this->assertSame(403, $response->getStatusCode(), 'Expected a 403 CSRF rejection');
-        $body = json_decode($response->getBody(), true);
+        $this->assertSame(403, $response->status, 'Expected a 403 CSRF rejection; got ' . $response->body);
+        $body = $response->json();
         $this->assertIsArray($body, 'Rejection must carry a JSON error envelope');
         $this->assertTrue($body['error'] ?? false, 'envelope.error must be true');
         $this->assertSame('CSRF_INVALID', $body['code'] ?? null);
         $this->assertSame(403, $body['status'] ?? null);
         $this->assertArrayHasKey('message', $body);
+        $this->assertArrayNotHasKey('ok', $body, 'the handler must not have run');
     }
 
     private function formToken(array $extraClaims = [], ?string $secret = null): string
@@ -177,9 +248,6 @@ class CsrfMiddlewareTest extends TestCase
      * Auth::getToken()'s ADR-0079 refusal to mint with a weak/blank/short key —
      * so these negative tests must forge by hand to exercise the verifier's
      * rejection with a wrong, blank, or retired-default secret.
-     *
-     * @param string $secret The (deliberately wrong) key the attacker signs with
-     * @param array  $claims Extra claims merged over a valid iat/exp
      */
     private function forgeToken(string $secret, array $claims = []): string
     {
@@ -194,44 +262,20 @@ class CsrfMiddlewareTest extends TestCase
     }
 
     /**
-     * Forge a genuinely-signed JWT whose exp is in the past — so the HMAC
-     * verification passes but the expiry check rejects it. Mirrors the
-     * framework's HS256 signing (Auth::sign) exactly. Auth::getToken cannot
-     * emit a past exp (it only sets exp when expiresIn > 0), so we sign by hand.
+     * A genuinely-signed form token whose exp is in the past — the HMAC
+     * verification passes but the expiry check rejects it. Auth::getToken
+     * cannot emit a past exp, so it is signed by hand with the real secret.
      */
-    private function forgeExpiredToken(): string
+    private function forgeExpiredToken(array $claims = []): string
     {
         $now = time();
-        $header = self::b64url(json_encode(['alg' => 'HS256', 'typ' => 'JWT'], JSON_UNESCAPED_SLASHES));
-        $payload = self::b64url(json_encode([
-            'type' => 'form',
-            'iat' => $now - 7200,
-            'exp' => $now - 3600,
-        ], JSON_UNESCAPED_SLASHES));
-        $sig = self::b64url(hash_hmac('sha256', "{$header}.{$payload}", $this->secret, true));
-        return "{$header}.{$payload}.{$sig}";
-    }
-
-    /** A REAL file-backed Session, started: it mints its own id. */
-    private function startedSession(): Session
-    {
-        $session = new Session('file', [
-            'path' => sys_get_temp_dir() . '/tina4-csrf-test-sessions',
-        ]);
-        $session->start();
-        $this->assertNotSame('', $session->getSessionId());
-        return $session;
-    }
-
-    /** A form token bound to $session, as Frond binds one: to its real id. */
-    private function boundToken(Session $session): string
-    {
-        return $this->formToken(['session_id' => $session->getSessionId()]);
+        return $this->forgeToken($this->secret, array_merge(
+            ['type' => 'form', 'iat' => $now - 7200, 'exp' => $now - 3600],
+            $claims
+        ));
     }
 
     // ── Interface contract (rename guard) ─────────────────────────
-    // One consolidated existence guard for the middleware surface. Cheap
-    // rename guard; the real behaviour is covered by the classes below.
 
     public function testMiddlewareExposesBeforeHook(): void
     {
@@ -249,9 +293,15 @@ class CsrfMiddlewareTest extends TestCase
     #[DataProvider('safeMethods')]
     public function testSafeMethodPassesWithoutToken(string $method): void
     {
-        [, $res, $passed] = $this->dispatchCsrf($this->makeRequest($method));
-        $this->assertTrue($passed);
-        $this->assertPassed($res);
+        // No token, on a visitor who has a session: the handler still runs.
+        $response = $this->visitor()->send($method, self::ITEMS);
+        if ($method === 'HEAD') {
+            // HEAD runs the GET handler and drops the body.
+            $this->assertSame(200, $response->status, "{$method} must never be CSRF-refused");
+            $this->assertSame('', $response->body);
+        } else {
+            $this->assertPassed($response);
+        }
     }
 
     public static function safeMethods(): array
@@ -264,9 +314,7 @@ class CsrfMiddlewareTest extends TestCase
     #[DataProvider('writeMethods')]
     public function testWriteWithoutTokenIsRejected403(string $method): void
     {
-        [, $res, $passed] = $this->dispatchCsrf($this->makeRequest($method));
-        $this->assertFalse($passed);
-        $this->assertRejected($res);
+        $this->assertRejected($this->visitor()->send($method, self::ITEMS, json: []));
     }
 
     public static function writeMethods(): array
@@ -279,41 +327,35 @@ class CsrfMiddlewareTest extends TestCase
     #[DataProvider('writeMethods')]
     public function testValidBodyTokenPasses(string $method): void
     {
-        [, $res] = $this->dispatchCsrf(
-            $this->makeRequest($method, body: ['formToken' => $this->formToken()])
-        );
-        $this->assertPassed($res);
+        $browser = $this->browser();
+        $token = $this->renderedToken($browser);
+        $this->assertPassed($browser->send($method, self::ITEMS, json: ['formToken' => $token]));
     }
 
     // ── Valid token in X-Form-Token header passes ─────────────────
 
     public function testValidHeaderTokenPasses(): void
     {
-        [, $res] = $this->dispatchCsrf(
-            $this->makeRequest('POST', headers: ['X-Form-Token' => $this->formToken()])
-        );
-        $this->assertPassed($res);
+        $browser = $this->browser();
+        $token = $this->renderedToken($browser);
+        $this->assertPassed($browser->post(self::ITEMS, [], ['X-Form-Token' => $token]));
     }
 
     public function testHeaderTokenUsedWhenBodyHasNoToken(): void
     {
         // Body present but with no formToken key — the header is the fallback.
-        [, $res] = $this->dispatchCsrf(
-            $this->makeRequest('POST', body: ['name' => 'Alice'], headers: ['X-Form-Token' => $this->formToken()])
-        );
-        $this->assertPassed($res);
+        $browser = $this->browser();
+        $token = $this->renderedToken($browser);
+        $this->assertPassed($browser->post(self::ITEMS, ['name' => 'Alice'], ['X-Form-Token' => $token]));
     }
 
     public function testBodyTokenTakesPrecedenceOverHeader(): void
     {
         // A valid body token wins even when the header carries garbage —
         // the middleware checks the body first.
-        [, $res] = $this->dispatchCsrf($this->makeRequest(
-            'POST',
-            body: ['formToken' => $this->formToken()],
-            headers: ['X-Form-Token' => 'not.a.token'],
-        ));
-        $this->assertPassed($res);
+        $browser = $this->browser();
+        $token = $this->renderedToken($browser);
+        $this->assertPassed($browser->post(self::ITEMS, ['formToken' => $token], ['X-Form-Token' => 'not.a.token']));
     }
 
     // ── Token rejected when sent in the query string ──────────────
@@ -322,19 +364,16 @@ class CsrfMiddlewareTest extends TestCase
     {
         // A real, otherwise-valid token in the URL is STILL rejected because
         // the URL leaks into logs/referrers/history.
-        [, $res, $passed] = $this->dispatchCsrf(
-            $this->makeRequest('POST', query: ['formToken' => $this->formToken()])
-        );
-        $this->assertFalse($passed);
-        $this->assertRejected($res);
+        $browser = $this->browser();
+        $token = $this->renderedToken($browser);
+        $this->assertRejected($browser->post(self::ITEMS . '?formToken=' . $token, []));
     }
 
     public function testQueryParamRejectionExplainsWhy(): void
     {
-        [, $res] = $this->dispatchCsrf(
-            $this->makeRequest('POST', query: ['formToken' => $this->formToken()])
-        );
-        $body = json_decode($res->getBody(), true);
+        $browser = $this->browser();
+        $token = $this->renderedToken($browser);
+        $body = $browser->post(self::ITEMS . '?formToken=' . $token, [])->json();
         $this->assertSame('CSRF_INVALID', $body['code']);
         $this->assertStringContainsStringIgnoringCase('query string', $body['message']);
     }
@@ -343,46 +382,44 @@ class CsrfMiddlewareTest extends TestCase
 
     public function testMalformedTokenIsRejected403(): void
     {
-        [, $res] = $this->dispatchCsrf(
-            $this->makeRequest('POST', body: ['formToken' => 'not.a.valid.jwt'])
-        );
-        $this->assertRejected($res);
+        $this->assertRejected($this->visitor()->post(self::ITEMS, ['formToken' => 'not.a.valid.jwt']));
     }
 
     public function testExpiredTokenIsRejected403(): void
     {
-        // A genuinely-signed token whose exp is in the past must fail real
-        // validation (signature OK, expiry rejected).
-        $expired = $this->forgeExpiredToken();
-        // Sanity: the token is correctly signed but expired.
+        // A genuinely-signed token bound to this visitor's session, whose exp
+        // is in the past, must fail real validation (signature OK, expiry
+        // rejected).
+        $browser = $this->visitor();
+        $expired = $this->forgeExpiredToken(['session_id' => $browser->cookies['tina4_session']]);
         $this->assertNull(Auth::validToken($expired, $this->secret), 'forged token must be expired-invalid');
 
-        [, $res] = $this->dispatchCsrf($this->makeRequest('POST', body: ['formToken' => $expired]));
-        $this->assertRejected($res);
+        $this->assertRejected($browser->post(self::ITEMS, ['formToken' => $expired]));
     }
 
     public function testTokenSignedWithWrongSecretIsRejected403(): void
     {
-        // Genuine JWT shape, signed with a different secret — the HMAC check
-        // (against TINA4_SECRET) must fail.
-        $forged = $this->forgeToken('a-different-secret', ['type' => 'form']);
-        [, $res] = $this->dispatchCsrf($this->makeRequest('POST', body: ['formToken' => $forged]));
-        $this->assertRejected($res);
+        // Genuine JWT shape, bound to the visitor's session, signed with a
+        // different secret — the HMAC check (against TINA4_SECRET) must fail.
+        $browser = $this->visitor();
+        $forged = $this->forgeToken('a-different-secret',
+            ['type' => 'form', 'session_id' => $browser->cookies['tina4_session']]);
+        $this->assertRejected($browser->post(self::ITEMS, ['formToken' => $forged]));
     }
 
     public function testTamperedTokenPayloadIsRejected403(): void
     {
-        // Take a genuine token, mutate the payload (privilege-escalation style),
-        // keep the original signature — the HMAC check must fail.
-        $good = $this->formToken();
+        // Take the visitor's own genuine token, mutate the payload
+        // (privilege-escalation style), keep the original signature — the HMAC
+        // check must fail.
+        $browser = $this->browser();
+        $good = $this->renderedToken($browser);
         [$header, , $sig] = explode('.', $good);
         $claims = Auth::getPayload($good);
         $claims['admin'] = true;
-        $newPayload = rtrim(strtr(base64_encode(json_encode($claims)), '+/', '-_'), '=');
-        $tampered = "{$header}.{$newPayload}.{$sig}";
+        $tampered = "{$header}." . self::b64url((string)json_encode($claims)) . ".{$sig}";
 
-        [, $res] = $this->dispatchCsrf($this->makeRequest('POST', body: ['formToken' => $tampered]));
-        $this->assertRejected($res);
+        $this->assertRejected($browser->post(self::ITEMS, ['formToken' => $tampered]));
     }
 
     // ── ->noAuth() stays CSRF-gated; ->noCsrf() is the opt-out (#265) ──
@@ -390,109 +427,80 @@ class CsrfMiddlewareTest extends TestCase
     // send it). A PUBLIC form (->noAuth() + {{ form_token() }}) must be open to
     // anonymous visitors AND still protected against cross-site posts, so
     // ->noAuth() no longer skips CSRF. The explicit opt-out for server-to-server
-    // endpoints is ->noCsrf(). The handler metadata is what Router::dispatch
-    // sets on the request (an array carrying the flags).
+    // endpoints is ->noCsrf().
 
     public function testNoAuthWriteRouteWithoutTokenIsRejected(): void
     {
         // The #265 regression: a noAuth POST with NO form token used to pass
         // (CSRF skipped); it must now be blocked 403 like any other write.
-        [, $res, $passed] = $this->dispatchCsrf(
-            $this->makeRequest('POST', handler: ['noAuth' => true])
-        );
-        $this->assertFalse($passed);
-        $this->assertRejected($res);
+        $this->assertRejected($this->visitor()->post(self::ITEMS, []));
     }
 
     public function testNoAuthWriteRouteWithValidFormTokenPasses(): void
     {
         // The public-form happy path: noAuth + a real form token → 200. Open to
         // anonymous visitors (no identity) AND CSRF-protected.
-        [, $res, $passed] = $this->dispatchCsrf(
-            $this->makeRequest('POST', body: ['formToken' => $this->formToken()], handler: ['noAuth' => true])
-        );
-        $this->assertTrue($passed);
-        $this->assertPassed($res);
+        $browser = $this->browser();
+        $token = $this->renderedToken($browser);
+        $this->assertPassed($browser->post(self::ITEMS, ['formToken' => $token]));
     }
 
     public function testNoCsrfWriteRouteSkipsCsrf(): void
     {
         // The webhook opt-out: ->noCsrf() skips CSRF even with no token, so a
         // server-to-server POST does not regress to 403 when TINA4_CSRF=true.
-        [, $res, $passed] = $this->dispatchCsrf(
-            $this->makeRequest('POST', handler: ['noCsrf' => true])
-        );
-        $this->assertTrue($passed);
-        $this->assertPassed($res);
+        $this->assertPassed($this->visitor()->post('/csrf/webhook', []));
     }
 
     public function testNonNoCsrfWriteRouteStillRequiresCsrf(): void
     {
-        // A plain handler (no noCsrf) with no token is blocked — proving the
-        // skip is specific to noCsrf, not a blanket pass for any handler.
-        [, $res, $passed] = $this->dispatchCsrf(
-            $this->makeRequest('POST', handler: ['noCsrf' => false])
-        );
-        $this->assertFalse($passed);
-        $this->assertRejected($res);
+        // A route without ->noCsrf() and no token is blocked — proving the skip
+        // is specific to noCsrf, not a blanket pass for any route.
+        $browser = $this->visitor();
+        $this->assertPassed($browser->post('/csrf/webhook', []));
+        $this->assertRejected($browser->post(self::ITEMS, []));
     }
 
     // ── Valid Bearer auth skips CSRF (API clients) ────────────────
 
     public function testValidBearerSkipsCsrf(): void
     {
+        // No form token at all: the bearer alone carries the write past CSRF
+        // and through the auth gate of an identity-required route.
         $bearer = Auth::getToken(['sub' => 'api-client'], $this->secret, 60);
-        [, $res, $passed] = $this->dispatchCsrf(
-            $this->makeRequest('POST', headers: ['Authorization' => "Bearer {$bearer}"])
-        );
-        $this->assertTrue($passed);
-        $this->assertPassed($res);
+        $this->assertPassed($this->visitor()->post('/csrf/secure', [], ['Authorization' => "Bearer {$bearer}"]));
     }
 
     public function testInvalidBearerDoesNotSkipCsrf(): void
     {
         // A bogus bearer falls through to the form-token check, which then
         // fails for the missing token — 403, not a silent pass.
-        [, $res, $passed] = $this->dispatchCsrf(
-            $this->makeRequest('POST', headers: ['Authorization' => 'Bearer not-a-real-token'])
+        $this->assertRejected(
+            $this->visitor()->post(self::ITEMS, [], ['Authorization' => 'Bearer not-a-real-token'])
         );
-        $this->assertFalse($passed);
-        $this->assertRejected($res);
     }
 
     public function testBearerSignedWithWrongSecretDoesNotSkipCsrf(): void
     {
         $forgedBearer = $this->forgeToken('wrong-secret', ['sub' => 'api-client']);
-        [, $res, $passed] = $this->dispatchCsrf(
-            $this->makeRequest('POST', headers: ['Authorization' => "Bearer {$forgedBearer}"])
+        $this->assertRejected(
+            $this->visitor()->post(self::ITEMS, [], ['Authorization' => "Bearer {$forgedBearer}"])
         );
-        $this->assertFalse($passed);
-        $this->assertRejected($res);
     }
 
     // ── Session binding (real Session, real session_id claim) ─────
 
     public function testTokenSessionIdMismatchIsRejected403(): void
     {
-        $token = $this->boundToken($this->startedSession());
-        [, $res, $passed] = $this->dispatchCsrf($this->makeRequest(
-            'POST',
-            body: ['formToken' => $token],
-            session: $this->startedSession(),
-        ));
-        $this->assertFalse($passed);
-        $this->assertRejected($res);
+        $token = $this->renderedToken($this->browser());
+        $this->assertRejected($this->visitor()->post(self::ITEMS, ['formToken' => $token]));
     }
 
     public function testTokenSessionIdMatchPasses(): void
     {
-        $session = $this->startedSession();
-        [, $res] = $this->dispatchCsrf($this->makeRequest(
-            'POST',
-            body: ['formToken' => $this->boundToken($session)],
-            session: $session,
-        ));
-        $this->assertPassed($res);
+        $browser = $this->browser();
+        $token = $this->renderedToken($browser);
+        $this->assertPassed($browser->post(self::ITEMS, ['formToken' => $token]));
     }
 
     public function testTokenWithoutSessionIdIsRejectedWhenTheRequestHasASession(): void
@@ -500,96 +508,70 @@ class CsrfMiddlewareTest extends TestCase
         // The normal form flow always binds (form_token() binds to the request
         // session), so an unbound token on a request that carries a session is
         // one rendered outside any request or minted by hand: refused.
-        [, $res, $passed] = $this->dispatchCsrf($this->makeRequest(
-            'POST',
-            body: ['formToken' => $this->formToken()],
-            session: $this->startedSession(),
-        ));
-        $this->assertFalse($passed);
-        $this->assertRejected($res);
+        $this->assertRejected($this->visitor()->post(self::ITEMS, ['formToken' => $this->formToken()]));
     }
 
     public function testTokenWithoutSessionIdPassesWhenTheRequestHasNoSession(): void
     {
         // No session at all (the session layer is down and degraded):
         // form_token() renders unbound tokens then, so they keep working.
-        [, $res] = $this->dispatchCsrf($this->makeRequest('POST', body: ['formToken' => $this->formToken()]));
-        $this->assertPassed($res);
+        $this->sessionLayerDown();
+        $this->assertPassed($this->browser()->post(self::ITEMS, ['formToken' => $this->formToken()]));
     }
 
     public function testABoundTokenIsRejectedWhenNoSessionResolves(): void
     {
-        $token = $this->boundToken($this->startedSession());
-        [, $res, $passed] = $this->dispatchCsrf($this->makeRequest('POST', body: ['formToken' => $token]));
-        $this->assertFalse($passed);
-        $this->assertRejected($res);
+        $browser = $this->browser();
+        $token = $this->renderedToken($browser);
+        $this->sessionLayerDown();
+        $this->assertRejected($browser->post(self::ITEMS, ['formToken' => $token]));
     }
 
     public function testASessionIdDataKeyIsNotTheSessionId(): void
     {
         // The id is read through Session::getSessionId(). A 'session_id' DATA
         // key (which nothing in the framework sets) must not stand in for it.
-        $session = $this->startedSession();
-        $session->set('session_id', 'chosen-by-the-app');
-        [, $res, $passed] = $this->dispatchCsrf($this->makeRequest(
-            'POST',
-            body: ['formToken' => $this->formToken(['session_id' => 'chosen-by-the-app'])],
-            session: $session,
-        ));
-        $this->assertFalse($passed);
-        $this->assertRejected($res);
+        $browser = $this->browser();
+        $this->assertSame(200, $browser->get('/csrf/set-session-id-key')->status);
+        $this->assertRejected($browser->post(self::ITEMS,
+            ['formToken' => $this->formToken(['session_id' => 'chosen-by-the-app'])]));
     }
 
     // ── Token rotation / refresh ───────────────────────────────────
 
     public function testRefreshedTokenStillPassesCsrf(): void
     {
-        $original = $this->formToken();
+        $browser = $this->browser();
+        $original = $this->renderedToken($browser);
         $rotated = Auth::refreshToken($original);
         $this->assertNotNull($rotated, 'refreshToken must re-issue a valid token');
         $this->assertNotNull(Auth::validToken($rotated, $this->secret));
 
-        [, $res] = $this->dispatchCsrf($this->makeRequest('POST', body: ['formToken' => $rotated]));
-        $this->assertPassed($res);
+        $this->assertPassed($browser->post(self::ITEMS, ['formToken' => $rotated]));
     }
 
     public function testRefreshedTokenPreservesSessionBinding(): void
     {
-        $session = $this->startedSession();
-        $original = $this->boundToken($session);
-        $rotated = Auth::refreshToken($original);
+        $browser = $this->browser();
+        $rotated = Auth::refreshToken($this->renderedToken($browser));
         $this->assertNotNull($rotated);
 
         // Same session still matches.
-        [, $okRes] = $this->dispatchCsrf($this->makeRequest(
-            'POST',
-            body: ['formToken' => $rotated],
-            session: $session,
-        ));
-        $this->assertPassed($okRes);
+        $this->assertPassed($browser->post(self::ITEMS, ['formToken' => $rotated]));
 
         // ...and a different session is still rejected.
-        [, $badRes, $passed] = $this->dispatchCsrf($this->makeRequest(
-            'POST',
-            body: ['formToken' => $rotated],
-            session: $this->startedSession(),
-        ));
-        $this->assertFalse($passed);
-        $this->assertRejected($badRes);
+        $this->assertRejected($this->visitor()->post(self::ITEMS, ['formToken' => $rotated]));
     }
 
     // ── TINA4_CSRF kill switch (real middleware behaviour) ────────
     // TINA4_CSRF=false (or 0/no, case-insensitive) disables all CSRF
-    // enforcement; any other value (or unset) keeps it on. Driven through the
-    // real middleware, not by re-asserting the parse expression.
+    // enforcement; any other value (or unset) keeps it on.
 
     #[DataProvider('disabledValues')]
     public function testDisabledValueLetsTokenlessWriteThrough(string $value): void
     {
-        putenv("TINA4_CSRF={$value}");
-        [, $res, $passed] = $this->dispatchCsrf($this->makeRequest('POST')); // no token at all
-        $this->assertTrue($passed, "TINA4_CSRF={$value} must disable enforcement");
-        $this->assertPassed($res);
+        $this->setEnv('TINA4_CSRF', $value);
+        $this->assertPassed($this->visitor()->post(self::ITEMS, [])); // no token at all
     }
 
     public static function disabledValues(): array
@@ -600,10 +582,8 @@ class CsrfMiddlewareTest extends TestCase
     #[DataProvider('enabledValues')]
     public function testEnabledOrUnknownValueKeepsEnforcementOn(string $value): void
     {
-        putenv("TINA4_CSRF={$value}");
-        [, $res, $passed] = $this->dispatchCsrf($this->makeRequest('POST')); // no token
-        $this->assertFalse($passed, "TINA4_CSRF={$value} must keep enforcement on");
-        $this->assertRejected($res);
+        $this->setEnv('TINA4_CSRF', $value);
+        $this->assertRejected($this->visitor()->post(self::ITEMS, [])); // no token
     }
 
     public static function enabledValues(): array
@@ -613,56 +593,53 @@ class CsrfMiddlewareTest extends TestCase
 
     public function testUnsetDefaultsToEnforced(): void
     {
-        putenv('TINA4_CSRF');
-        [, $res, $passed] = $this->dispatchCsrf($this->makeRequest('POST'));
-        $this->assertFalse($passed);
-        $this->assertRejected($res);
+        // Attached explicitly (Middleware::use) with TINA4_CSRF unset: on.
+        $this->setEnv('TINA4_CSRF', null);
+        $this->assertRejected($this->visitor()->post(self::ITEMS, []));
     }
 
     // ── Error response structure ──────────────────────────────────
 
     public function test403ResponseHasFullErrorEnvelope(): void
     {
-        [, $res] = $this->dispatchCsrf($this->makeRequest('POST'));
-        $body = json_decode($res->getBody(), true);
+        $response = $this->visitor()->post(self::ITEMS, []);
+        $body = $response->json();
         $this->assertTrue($body['error']);
         $this->assertSame('CSRF_INVALID', $body['code']);
         $this->assertSame(403, $body['status']);
         $this->assertArrayHasKey('message', $body);
-        $this->assertSame(403, $res->getStatusCode());
+        $this->assertSame(403, $response->status);
     }
 
     // ── End-to-end wiring guard ───────────────────────────────────
-    // Locks in the source fix: Router::dispatch must populate
-    // $request->handler with the matched route's metadata (carrying noCsrf)
-    // BEFORE per-route middleware runs, so CsrfMiddleware's noCsrf bypass is
-    // live in production — not dead code. Drives the real dispatch path.
+    // Router::dispatch must populate $request->handler with the matched
+    // route's metadata (carrying noCsrf) BEFORE per-route middleware runs, so
+    // CsrfMiddleware's noCsrf bypass is live — not dead code — when it is a
+    // route's own middleware too, not only a global one.
 
     public function testDispatchPopulatesHandlerMetadataForMiddleware(): void
     {
+        Middleware::reset();
         $captured = null;
         $handler = function (Request $request, Response $response) use (&$captured) {
             $captured = $request->handler;
             return $response(['ok' => true]);
         };
         Router::post('/__csrf_e2e_nocsrf', $handler, [CsrfMiddleware::class])->noAuth()->noCsrf();
+        Router::post('/__csrf_e2e_gated', $handler, [CsrfMiddleware::class])->noAuth();
 
         // POST with NO token. The write-auth gate is opted out by noAuth, and
         // CsrfMiddleware must ALSO skip (via $request->handler carrying noCsrf),
         // so the handler runs and returns 200 — not a 403 from a dead bypass.
-        $request = new Request(
-            method: 'POST',
-            path: '/__csrf_e2e_nocsrf',
-            body: [],
-            headers: ['content-type' => 'application/json'],
-            ip: '127.0.0.1',
-        );
-        $response = Router::dispatch($request, new Response(true));
+        $browser = $this->browser();
+        $response = $browser->post('/__csrf_e2e_nocsrf', []);
 
-        $this->assertSame(200, $response->getStatusCode(), 'noCsrf POST guarded by CsrfMiddleware must reach the handler');
+        $this->assertSame(200, $response->status, 'noCsrf POST guarded by CsrfMiddleware must reach the handler');
         $this->assertIsArray($captured, '$request->handler must be populated before middleware runs');
         $this->assertTrue($captured['noCsrf'] ?? false, 'route metadata must carry the noCsrf flag');
-        $this->assertSame('{"ok":true}', $response->getBody());
+        $this->assertSame('{"ok":true}', $response->body);
+        // Control: the same route middleware without noCsrf refuses.
+        $this->assertSame(403, $browser->post('/__csrf_e2e_gated', [])->status);
     }
 
     // ── Cross-framework conformance: the csrf_contract.json invariants ──────
@@ -672,19 +649,18 @@ class CsrfMiddlewareTest extends TestCase
     // tina4-documentation/plan/v3/fixtures/csrf_contract.json, so the shared
     // auditor (scripts/audit-contract-fixtures.py) credits this suite. The SAME
     // case names appear in the Python (reference), Ruby and Node CSRF suites.
-    // Real HS256, real Request pipeline, real Frond generation, real Session;
-    // no mocks.
+    // Real HS256, real dispatch, real Frond generation, real Session; no mocks.
 
     // csrf-no-default-secret (SEC-01)
     public function testForgedDefaultSecretTokenIsRejected(): void
     {
         // TINA4_SECRET unset: a formToken forged with the retired public
         // 'tina4-default-secret' must be rejected (fail closed — no default).
-        putenv('TINA4_SECRET');
-        unset($_ENV['TINA4_SECRET']);
-        $forged = $this->forgeToken('tina4-default-secret', ['type' => 'form']);
-        [, $res] = $this->dispatchCsrf($this->makeRequest('POST', body: ['formToken' => $forged]));
-        $this->assertRejected($res);
+        $browser = $this->visitor();
+        $this->setEnv('TINA4_SECRET', null);
+        $forged = $this->forgeToken('tina4-default-secret',
+            ['type' => 'form', 'session_id' => $browser->cookies['tina4_session']]);
+        $this->assertRejected($browser->post(self::ITEMS, ['formToken' => $forged]));
     }
 
     public function testForgedBlankSecretTokenIsRejected(): void
@@ -692,178 +668,126 @@ class CsrfMiddlewareTest extends TestCase
         // TINA4_SECRET unset: the resolved key is BLANK, and a blank HMAC key is
         // publicly reproducible — a token forged with '' must NOT validate. The
         // middleware fails closed: no secret means no trusted token.
-        putenv('TINA4_SECRET');
-        unset($_ENV['TINA4_SECRET']);
-        $forged = $this->forgeToken('', ['type' => 'form']);
-        [, $res] = $this->dispatchCsrf($this->makeRequest('POST', body: ['formToken' => $forged]));
-        $this->assertRejected($res);
+        $browser = $this->visitor();
+        $this->setEnv('TINA4_SECRET', null);
+        $forged = $this->forgeToken('', ['type' => 'form', 'session_id' => $browser->cookies['tina4_session']]);
+        $this->assertRejected($browser->post(self::ITEMS, ['formToken' => $forged]));
     }
 
     // csrf-frond-token-validates
     public function testAFrondEmittedFormTokenPassesCsrf(): void
     {
-        // TINA4_SECRET is set by setUp(); generate a token via the REAL Frond
-        // generator and confirm the middleware passes it. The generator and the
-        // middleware both resolve the SAME fail-closed secret, so a legitimately
-        // rendered token is never self-rejected. No active session → no binding.
-        Frond::$formTokenSessionId = '';
-        $frond = new Frond();
-        $globals = $frond->getGlobals();
-        $this->assertArrayHasKey('form_token_value', $globals, 'Frond must expose the form_token_value generator');
-        $generate = $globals['form_token_value'];   // returns the raw JWT string
-        $token = $generate('');
-        $this->assertNotSame('', $token, 'Frond generator must emit a token');
-
-        [, $res] = $this->dispatchCsrf($this->makeRequest('POST', body: ['formToken' => $token]));
-        $this->assertPassed($res);
+        // The token Frond renders into a page during the visitor's request is
+        // accepted on that visitor's write: the generator and the middleware
+        // resolve the SAME fail-closed secret and the SAME session.
+        $browser = $this->browser();
+        $token = $this->renderedToken($browser);
+        $this->assertSame('form', Auth::getPayload($token)['type'] ?? null);
+        $this->assertPassed($browser->post(self::ITEMS, ['formToken' => $token]));
     }
 
     // csrf-type-must-be-form
     public function testANonFormJwtInTheFormTokenSlotIsRejected(): void
     {
-        // A validly-signed but non-form JWT (e.g. an auth token) must not be
-        // accepted in the formToken slot even though its signature verifies.
-        $authJwt = Auth::getToken(['user_id' => 1], $this->secret, 60);
-        [, $res] = $this->dispatchCsrf($this->makeRequest('POST', body: ['formToken' => $authJwt]));
-        $this->assertRejected($res);
+        // A validly-signed but non-form JWT (e.g. an auth token) bound to the
+        // visitor's session must not be accepted in the formToken slot even
+        // though its signature verifies.
+        $browser = $this->visitor();
+        $authJwt = Auth::getToken(['user_id' => 1, 'session_id' => $browser->cookies['tina4_session']], $this->secret, 60);
+        $this->assertRejected($browser->post(self::ITEMS, ['formToken' => $authJwt]));
     }
 
     // csrf-session-binding
     public function testATokenBoundToAForeignSessionIsRejected(): void
     {
-        // A token minted for session A cannot be replayed against session B.
-        $token = $this->boundToken($this->startedSession());
-        [, $res] = $this->dispatchCsrf($this->makeRequest(
-            'POST',
-            body: ['formToken' => $token],
-            session: $this->startedSession(),
-        ));
-        $this->assertRejected($res);
+        // A token rendered for session A cannot be replayed against session B.
+        $token = $this->renderedToken($this->browser());
+        $this->assertRejected($this->visitor()->post(self::ITEMS, ['formToken' => $token]));
     }
 
     // csrf-safe-methods-skipped
     public function testASafeGetRequestSkipsCsrf(): void
     {
-        [, $res, $passed] = $this->dispatchCsrf($this->makeRequest('GET'));
-        $this->assertTrue($passed);
-        $this->assertPassed($res);
+        $this->assertPassed($this->browser()->get(self::ITEMS));
     }
 
     // csrf-write-methods-gated
     public function testAPostWithoutATokenIsRejected(): void
     {
-        [, $res] = $this->dispatchCsrf($this->makeRequest('POST'));
-        $this->assertRejected($res);
+        $this->assertRejected($this->visitor()->post(self::ITEMS, []));
     }
 
     // csrf-noauth-still-gated (CSRF-DEC-03, supersedes csrf-noauth-exempt)
     public function testANoauthWriteRouteWithoutATokenIsRejected(): void
     {
-        [, $res] = $this->dispatchCsrf(
-            $this->makeRequest('POST', handler: ['noAuth' => true])
-        );
-        $this->assertRejected($res);
+        $this->assertRejected($this->visitor()->post(self::ITEMS, []));
     }
 
     public function testANoauthWriteRouteWithAValidFormTokenPasses(): void
     {
-        [, $res, $passed] = $this->dispatchCsrf(
-            $this->makeRequest('POST', body: ['formToken' => $this->formToken()], handler: ['noAuth' => true])
-        );
-        $this->assertTrue($passed);
-        $this->assertPassed($res);
+        $browser = $this->browser();
+        $token = $this->renderedToken($browser);
+        $this->assertPassed($browser->post(self::ITEMS, ['formToken' => $token]));
     }
 
     // csrf-no-csrf-exempt (CSRF-DEC-03)
     public function testANoCsrfWriteRouteSkipsCsrf(): void
     {
-        [, $res, $passed] = $this->dispatchCsrf(
-            $this->makeRequest('POST', handler: ['noCsrf' => true])
-        );
-        $this->assertTrue($passed);
-        $this->assertPassed($res);
+        $this->assertPassed($this->visitor()->post('/csrf/webhook', []));
     }
 
     // csrf-bearer-exempt
     public function testAValidBearerTokenSkipsCsrf(): void
     {
         $bearer = Auth::getToken(['user_id' => 1], $this->secret, 60);
-        [, $res, $passed] = $this->dispatchCsrf(
-            $this->makeRequest('POST', headers: ['Authorization' => "Bearer {$bearer}"])
-        );
-        $this->assertTrue($passed);
-        $this->assertPassed($res);
+        $this->assertPassed($this->visitor()->post('/csrf/secure', [], ['Authorization' => "Bearer {$bearer}"]));
     }
 
     // csrf-query-token-rejected
     public function testAFormTokenInTheQueryStringIsRejected(): void
     {
-        $token = $this->formToken();
-        [, $res] = $this->dispatchCsrf($this->makeRequest('POST', query: ['formToken' => $token]));
-        $this->assertRejected($res);
+        $browser = $this->browser();
+        $token = $this->renderedToken($browser);
+        $this->assertRejected($browser->post(self::ITEMS . '?formToken=' . $token, []));
     }
 
     // csrf-env-attach
     public function testCsrfIsOffByDefault(): void
     {
-        // TINA4_CSRF unset → the attach function returns false AND CsrfMiddleware
-        // is NOT in the global middleware list. Save/restore the global list so
-        // no state leaks to other tests.
-        putenv('TINA4_CSRF');
-        $saved = Middleware::getGlobal();
-        try {
-            Middleware::reset();
-            foreach ($saved as $mw) {
-                if ($mw !== CsrfMiddleware::class) {
-                    Middleware::use($mw);
-                }
-            }
-            $this->assertFalse(CsrfMiddleware::attachFromEnv(), 'unset TINA4_CSRF must not attach');
-            $this->assertNotContains(CsrfMiddleware::class, Middleware::getGlobal());
-        } finally {
-            Middleware::reset();
-            foreach ($saved as $mw) {
-                Middleware::use($mw);
-            }
-        }
+        // TINA4_CSRF unset → the attach function returns false, CsrfMiddleware
+        // is NOT in the global middleware list, and a tokenless write passes.
+        $this->setEnv('TINA4_CSRF', null);
+        Middleware::reset();
+        $this->assertFalse(CsrfMiddleware::attachFromEnv(), 'unset TINA4_CSRF must not attach');
+        $this->assertNotContains(CsrfMiddleware::class, Middleware::getGlobal());
+        $this->assertPassed($this->visitor()->post(self::ITEMS, []));
     }
 
     public function testCsrfTrueAttachesTheMiddleware(): void
     {
-        // TINA4_CSRF=true → the attach function returns true AND CsrfMiddleware
-        // IS in the global list. Save/restore the global list.
-        putenv('TINA4_CSRF=true');
-        $saved = Middleware::getGlobal();
-        try {
-            Middleware::reset();
-            foreach ($saved as $mw) {
-                if ($mw !== CsrfMiddleware::class) {
-                    Middleware::use($mw);
-                }
-            }
-            $this->assertTrue(CsrfMiddleware::attachFromEnv(), 'TINA4_CSRF=true must attach');
-            $this->assertContains(CsrfMiddleware::class, Middleware::getGlobal());
-            // Idempotent — a second attach does not duplicate the registration.
-            CsrfMiddleware::attachFromEnv();
-            $this->assertSame(
-                1,
-                count(array_filter(Middleware::getGlobal(), static fn($c) => $c === CsrfMiddleware::class)),
-                'attachFromEnv must be idempotent (Middleware::use de-dupes)'
-            );
-        } finally {
-            Middleware::reset();
-            foreach ($saved as $mw) {
-                Middleware::use($mw);
-            }
-        }
+        // TINA4_CSRF=true → the attach function returns true, CsrfMiddleware IS
+        // in the global list, and a tokenless write is refused.
+        $this->setEnv('TINA4_CSRF', 'true');
+        Middleware::reset();
+        $this->assertPassed($this->visitor()->post(self::ITEMS, []), 'CONTROL: nothing attached yet');
+        $this->assertTrue(CsrfMiddleware::attachFromEnv(), 'TINA4_CSRF=true must attach');
+        $this->assertContains(CsrfMiddleware::class, Middleware::getGlobal());
+        // Idempotent — a second attach does not duplicate the registration.
+        CsrfMiddleware::attachFromEnv();
+        $this->assertSame(
+            1,
+            count(array_filter(Middleware::getGlobal(), static fn($c) => $c === CsrfMiddleware::class)),
+            'attachFromEnv must be idempotent (Middleware::use de-dupes)'
+        );
+        $this->assertRejected($this->visitor()->post(self::ITEMS, []));
     }
 
     // csrf-403-envelope
     public function testTheRejectionBodyIsTheCsrfInvalidEnvelope(): void
     {
-        [, $res] = $this->dispatchCsrf($this->makeRequest('POST'));
-        $this->assertSame(403, $res->getStatusCode());
-        $body = json_decode($res->getBody(), true);
+        $response = $this->visitor()->post(self::ITEMS, []);
+        $this->assertSame(403, $response->status);
+        $body = $response->json();
         $this->assertTrue($body['error']);
         $this->assertSame('CSRF_INVALID', $body['code']);
         $this->assertSame(403, $body['status']);

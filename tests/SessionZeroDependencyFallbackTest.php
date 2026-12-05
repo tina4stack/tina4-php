@@ -608,6 +608,54 @@ class SessionZeroDependencyFallbackTest extends TestCase
         }
     }
 
+    // ---- the instrument follows the host's real scan dir ---------------------
+
+    /**
+     * The request-path child must start from the .ini files this host REALLY
+     * parsed, including any a PHP_INI_SCAN_DIR adds, not from the compile-time
+     * conf.d. A real php "host" process is started with PHP_INI_SCAN_DIR naming
+     * an extra directory (after the default one) whose .ini sets a marker; the
+     * host builds the request-path child exactly as the cases above do, and the
+     * child must still see the marker. When the child was built from
+     * PHP_CONFIG_FILE_SCAN_DIR it never saw that directory: an extension loaded
+     * there was missing from the child and the exact count failed on a healthy
+     * host. Needs no service.
+     */
+    public function testTheRequestPathChildKeepsWhatPhpIniScanDirAdds(): void
+    {
+        $extra = $this->temporaryDirectory('extra-scan-dir');
+        $marker = 'tina4-scan-dir-probe-' . bin2hex(random_bytes(4));
+        file_put_contents($extra . '/zz-tina4-probe.ini', "user_agent=\"{$marker}\"\n");
+        $this->temporaryPaths[] = $extra . '/zz-tina4-probe.ini';
+
+        $repo = dirname(__DIR__);
+        $host = $this->temporaryDirectory('scan-dir-host') . '/host.php';
+        $this->temporaryPaths[] = $host;
+        file_put_contents($host, '<?php
+            $repo = ' . var_export($repo, true) . ';
+            require $repo . "/vendor/autoload.php";
+            require_once $repo . "/tests/ChildEnv.php";
+            require_once $repo . "/tests/PhpChild.php";
+            require_once $repo . "/tests/SessionZeroDependencyFallbackTest.php";
+            $case = new \Tina4\Tests\SessionZeroDependencyFallbackTest("host");
+            $run = new \ReflectionMethod($case, "runWithOptionalClientExtensionsRemoved");
+            $child = $run->invoke($case, "echo \"TINA4_REPORT \" . json_encode([\"user_agent\" => ini_get(\"user_agent\")]) . \"\n\";",
+                [...\ChildEnv::platform(), "PATH" => (string)getenv("PATH")]);
+            echo "TINA4_REPORT " . json_encode(["host" => ini_get("user_agent"), "child" => $child["user_agent"]]) . "\n";
+        ');
+
+        // A leading empty element keeps this build's own default scan dir.
+        $report = $this->runChild([PHP_BINARY, '-d', 'display_startup_errors=0'], '', [
+            ...\ChildEnv::platform(),
+            'PATH' => (string)(getenv('PATH') ?: '/usr/bin:/bin'),
+            'PHP_INI_SCAN_DIR' => PATH_SEPARATOR . $extra,
+        ], $host);
+
+        $this->assertSame($marker, $report['host'], 'CONTROL: the host must have parsed the extra scan dir');
+        $this->assertSame($marker, $report['child'],
+            'the request-path child lost a .ini the host parsed through PHP_INI_SCAN_DIR');
+    }
+
     // ---- the instrument ------------------------------------------------------
 
     /**
@@ -645,42 +693,23 @@ class SessionZeroDependencyFallbackTest extends TestCase
      */
     private function runWithOptionalClientExtensionsRemoved(string $source, array $environment): array
     {
-        $environment['PHP_INI_SCAN_DIR'] = $this->scanDirectoryWithoutOptionalClients();
+        // The filtered copies come from \PhpChild, the SAME builder the baseline
+        // child (expectedChildExtensionCount) goes through, so both children
+        // start from what THIS process really parsed: php_ini_scanned_files()
+        // (which honours PHP_INI_SCAN_DIR) and php.ini itself. This used to copy
+        // the compile-time PHP_CONFIG_FILE_SCAN_DIR instead: an extension loaded
+        // through PHP_INI_SCAN_DIR was in the baseline and missing here, and the
+        // exact count failed (61 where 62 were expected) on a healthy host.
+        $environment['PHP_INI_SCAN_DIR'] = \PhpChild::scanDirectoryWithout(self::OPTIONAL_CLIENT_EXTENSIONS);
 
-        return $this->runChild([PHP_BINARY, '-d', 'display_startup_errors=0'], $source, $environment);
-    }
-
-    /**
-     * A copy of this host's conf.d holding every .ini EXCEPT the ones that load
-     * an optional client extension.
-     *
-     * Each file is inspected for its own `extension=` / `zend_extension=` line,
-     * so the decision is made on what the file actually loads rather than on its
-     * name.
-     */
-    private function scanDirectoryWithoutOptionalClients(): string
-    {
-        $target = $this->temporaryDirectory('conf.d');
-        $source = PHP_CONFIG_FILE_SCAN_DIR;
-
-        foreach ((array)glob(rtrim($source, '/') . '/*.ini') as $file) {
-            $file = (string)$file;
-            $body = (string)@file_get_contents($file);
-
-            $loaded = [];
-            if (preg_match_all('/^\s*(?:zend_)?extension\s*=\s*"?([^"\s;]+)/mi', $body, $matches)) {
-                foreach ($matches[1] as $name) {
-                    $loaded[] = strtolower(preg_replace('/\.so$/i', '', basename($name)));
-                }
-            }
-
-            if (array_intersect($loaded, self::OPTIONAL_CLIENT_EXTENSIONS) !== []) {
-                continue;   // this file loads an optional client - leave it out
-            }
-            copy($file, $target . '/' . basename($file));
+        $command = [PHP_BINARY, '-d', 'display_startup_errors=0'];
+        $iniFile = \PhpChild::phpIniWithout(self::OPTIONAL_CLIENT_EXTENSIONS);
+        if ($iniFile !== null) {
+            $command[] = '-c';
+            $command[] = $iniFile;
         }
 
-        return $target;
+        return $this->runChild($command, $source, $environment);
     }
 
     /**
@@ -691,11 +720,13 @@ class SessionZeroDependencyFallbackTest extends TestCase
      * @param array<string, string> $environment The child's COMPLETE environment.
      * @return array<string, mixed> The decoded TINA4_REPORT payload.
      */
-    private function runChild(array $command, string $source, array $environment): array
+    private function runChild(array $command, string $source, array $environment, ?string $script = null): array
     {
-        $script = $this->temporaryDirectory('child') . '/case.php';
-        $this->temporaryPaths[] = $script;
-        file_put_contents($script, "<?php\n" . $source);
+        if ($script === null) {
+            $script = $this->temporaryDirectory('child') . '/case.php';
+            $this->temporaryPaths[] = $script;
+            file_put_contents($script, "<?php\n" . $source);
+        }
         $command[] = $script;
 
         $pipes = [];

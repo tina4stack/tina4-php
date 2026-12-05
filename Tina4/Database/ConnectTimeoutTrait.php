@@ -78,6 +78,14 @@ trait ConnectTimeoutTrait
     /** Wall clock at the moment the driver connect was armed. */
     private float $connectStartedAt = 0.0;
 
+    /**
+     * Monotonic clock (hrtime, nanoseconds) at the same moment. The elapsed
+     * time a timeout REPORTS is measured on this clock: a wall-clock step
+     * (NTP, a resumed VM, WSL2) during the connect would otherwise print a
+     * duration the connect never took.
+     */
+    private int|float $connectStartedAtMonotonic = 0;
+
     /** Seconds armed for the current connect; <= 0 means unbounded. */
     private int $connectTimeoutArmed = 0;
 
@@ -93,6 +101,7 @@ trait ConnectTimeoutTrait
     {
         $this->connectTimeoutArmed = $this->resolveConnectTimeout();
         $this->connectStartedAt = microtime(true);
+        $this->connectStartedAtMonotonic = hrtime(true);
 
         return $this->connectTimeoutArmed;
     }
@@ -133,29 +142,63 @@ trait ConnectTimeoutTrait
         #[\SensitiveParameter] string $target,
         #[\SensitiveParameter] string|\Throwable|null $cause = null
     ): void {
-        $elapsed = microtime(true) - $this->connectStartedAt;
-        $driverSaid = $cause instanceof \Throwable ? $cause->getMessage() : (string) $cause;
-        $driverReportedTimeout = preg_match('/\b(?:timed\s+out|timeout(?:\s+expired)?)\b/i', $driverSaid) === 1;
-        if ($this->connectTimeoutArmed <= 0
-            || ($elapsed < $this->connectTimeoutArmed && !$driverReportedTimeout)) {
-            return;
+        $error = self::connectTimeoutError(
+            $engine,
+            $target,
+            (hrtime(true) - $this->connectStartedAtMonotonic) / 1e9,
+            microtime(true) - $this->connectStartedAt,
+            $this->connectTimeoutArmed,
+            $cause
+        );
+        if ($error !== null) {
+            throw $error;
+        }
+    }
+
+    /**
+     * The contract exception for a connect failure, or null when the failure
+     * is not a timeout. Pure: it reads no clock, so every case is testable
+     * with the elapsed times as plain numbers.
+     *
+     * The DECISION is unchanged: a timeout is a wall-clock elapsed at or past
+     * the armed bound, or the driver's own timeout diagnosis. The elapsed time
+     * the message REPORTS is the monotonic one, so a wall-clock step during
+     * the connect cannot print a duration the connect never took.
+     *
+     * @param string $engine Adapter label for the message (e.g. "PostgresAdapter").
+     * @param string $target What it tried to reach, as "host:port" (redacted for display).
+     * @param float  $elapsedMonotonic Seconds elapsed on the monotonic clock; reported.
+     * @param float  $elapsedRealtime  Seconds elapsed on the wall clock; decides.
+     * @param int    $armed  Seconds armed; <= 0 means unbounded (never a timeout).
+     * @param string|\Throwable|null $driverSaid The driver's own failure, kept as the cause.
+     */
+    public static function connectTimeoutError(
+        string $engine,
+        #[\SensitiveParameter] string $target,
+        float $elapsedMonotonic,
+        float $elapsedRealtime,
+        int $armed,
+        #[\SensitiveParameter] string|\Throwable|null $driverSaid = null
+    ): ?\RuntimeException {
+        $driverText = $driverSaid instanceof \Throwable ? $driverSaid->getMessage() : (string) $driverSaid;
+        $driverReportedTimeout = preg_match('/\b(?:timed\s+out|timeout(?:\s+expired)?)\b/i', $driverText) === 1;
+        if ($armed <= 0 || ($elapsedRealtime < $armed && !$driverReportedTimeout)) {
+            return null;
         }
 
-        $driverSaid = trim((string) preg_replace('/\s+/', ' ', $driverSaid));
+        $driverText = trim((string) preg_replace('/\s+/', ' ', $driverText));
 
-        $target = self::displayTarget($target);
-
-        throw new \RuntimeException(
+        return new \RuntimeException(
             sprintf(
                 '%s: connect to %s timed out after %.1f seconds '
                 . '(TINA4_DATABASE_CONNECT_TIMEOUT=%d seconds; set it to 0 to wait indefinitely)',
                 $engine,
-                $target,
-                $elapsed,
-                $this->connectTimeoutArmed
-            ) . ($driverSaid !== '' ? ' — the driver said: ' . $driverSaid : ''),
+                self::displayTarget($target),
+                $elapsedMonotonic,
+                $armed
+            ) . ($driverText !== '' ? ' — the driver said: ' . $driverText : ''),
             0,
-            $cause instanceof \Throwable ? $cause : null
+            $driverSaid instanceof \Throwable ? $driverSaid : null
         );
     }
 

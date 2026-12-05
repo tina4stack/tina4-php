@@ -13,9 +13,7 @@ namespace Tina4\Tests;
 
 use PHPUnit\Framework\TestCase;
 use Tina4\Log;
-use Tina4\Request;
-use Tina4\Response;
-use Tina4\Router;
+use Tina4\TestResponse;
 
 /**
  * SESSION CONTRACT: a backend failure is LOUD, then degrades - on the REAL request path.
@@ -52,7 +50,8 @@ use Tina4\Router;
  *
  * NO MOCKS. The unreachable backend is a genuinely closed TCP port, the logger is
  * the REAL logger writing real bytes to a real file which the test reads back,
- * and the request goes through the real Router::dispatch.
+ * and the request goes through the real Router::dispatch carrying its session
+ * cookie in a real Cookie header (CookieBrowser), never planted in $_COOKIE.
  */
 class SessionFailureRequestPathTest extends TestCase
 {
@@ -98,8 +97,6 @@ class SessionFailureRequestPathTest extends TestCase
             array_filter($this->loggedErrors(), fn($m) => str_contains($m, 'sink-selftest')),
             'the real logger wrote nothing to ' . $this->logDir . ' - every log assertion here would be meaningless'
         );
-
-        $_COOKIE = [];
     }
 
     protected function tearDown(): void
@@ -111,7 +108,6 @@ class SessionFailureRequestPathTest extends TestCase
                 putenv("{$name}={$value}");
             }
         }
-        $_COOKIE = [];
         foreach (glob($this->logDir . '/*') ?: [] as $file) {
             @unlink($file);
         }
@@ -180,14 +176,17 @@ class SessionFailureRequestPathTest extends TestCase
         return $port;
     }
 
-    private function dispatch(): Response
+    /**
+     * One request through the real Router::dispatch, carrying $sessionCookie
+     * (when given) as the session cookie in its Cookie header.
+     */
+    private function dispatch(?string $sessionCookie = null): TestResponse
     {
-        // Request's method/path are READONLY - they are constructor arguments,
-        // not assignable properties. Building one by assignment throws an Error
-        // that a broad catch in case 4 happily mistook for a strict-mode raise,
-        // which is exactly why that case now asserts the raise came with a log.
-        $request = new Request('GET', '/session-failure-probe-' . uniqid('', true));
-        return Router::dispatch($request, new Response());
+        $browser = new \CookieBrowser();
+        if ($sessionCookie !== null) {
+            $browser->cookies[\Tina4\Session::cookieName()] = $sessionCookie;
+        }
+        return $browser->get('/session-failure-probe-' . uniqid('', true));
     }
 
     /**
@@ -224,12 +223,11 @@ class SessionFailureRequestPathTest extends TestCase
         putenv('TINA4_SESSION_BACKEND=redis');
         putenv('TINA4_SESSION_REDIS_HOST=127.0.0.1');
         putenv('TINA4_SESSION_REDIS_PORT=' . $port);
-        $_COOKIE[\Tina4\Session::cookieName()] = self::UNKNOWN_SESSION_COOKIE;
         $this->markLog();
 
-        $result = $this->dispatch();
+        $result = $this->dispatch(self::UNKNOWN_SESSION_COOKIE);
 
-        $status = $result->getStatusCode();
+        $status = $result->status;
         $this->assertLessThan(
             500,
             $status,
@@ -265,11 +263,10 @@ class SessionFailureRequestPathTest extends TestCase
         // (a) a brand new visitor with no cookie at all
         $fresh = $this->dispatch();
         // (b) a returning visitor whose session the store has never heard of
-        $_COOKIE[\Tina4\Session::cookieName()] = self::UNKNOWN_SESSION_COOKIE;
-        $unknown = $this->dispatch();
+        $unknown = $this->dispatch(self::UNKNOWN_SESSION_COOKIE);
 
-        $this->assertLessThan(500, $fresh->getStatusCode());
-        $this->assertLessThan(500, $unknown->getStatusCode());
+        $this->assertLessThan(500, $fresh->status);
+        $this->assertLessThan(500, $unknown->status);
         $this->assertSame(
             [],
             $this->sessionErrors(),
