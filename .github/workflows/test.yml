@@ -803,6 +803,84 @@ jobs:
             tests/CacheMemcachedExptimeTest.php \
             tests/RateLimitSharedCacheTest.php
 
+  # The graph layer (Tina4\Graph) runs against REAL Neo4j, Memgraph and ArangoDB
+  # in its OWN job. Images and versions match the tina4-documentation lab
+  # (lab/compose.yaml), and the ports and TINA4_TEST_*_URL values match
+  # lab/lab-env.sh, so the same GraphTest run works locally and here. The drivers
+  # (laudis/neo4j-php-client for Bolt, triagens/arangodb) are composer DEV
+  # dependencies only: for an app they stay optional `suggest` entries (ADR-0067).
+  #
+  # Kept out of `test` for the same reason Firebird is: three JVM/C++ database
+  # servers on top of that job's services would crowd the shared runner.
+  #
+  # TINA4_REQUIRE_SERVICES gives the job teeth: every engine URL below is set, so
+  # a neo4j/memgraph/arango skip (server down, driver missing) FAILS the run. Only
+  # the Ultipa cases skip, excused because TINA4_TEST_ULTIPA_URL is not set here.
+  graph:
+    runs-on: ubuntu-latest
+
+    services:
+      neo4j:
+        image: neo4j:5.26-community
+        ports:
+          - 24122:7687
+        env:
+          NEO4J_AUTH: neo4j/tina4-graph
+          NEO4J_server_memory_heap_max__size: 1G
+        options: >-
+          --health-cmd "cypher-shell -u neo4j -p tina4-graph 'RETURN 1'"
+          --health-interval 5s
+          --health-timeout 15s
+          --health-retries 40
+
+      memgraph:
+        image: memgraph/memgraph:2.21.0
+        ports:
+          - 24123:7687
+        options: >-
+          --health-cmd "echo 'RETURN 1;' | mgconsole"
+          --health-interval 5s
+          --health-timeout 10s
+          --health-retries 40
+
+      arangodb:
+        image: arangodb:3.12
+        ports:
+          - 24124:8529
+        env:
+          ARANGO_ROOT_PASSWORD: tina4
+        options: >-
+          --health-cmd "wget -q -O- http://root:tina4@127.0.0.1:8529/_api/version | grep -q version"
+          --health-interval 5s
+          --health-timeout 10s
+          --health-retries 40
+
+    env:
+      TINA4_REQUIRE_SERVICES: '1'
+      TINA4_TEST_NEO4J_URL: neo4j://neo4j:tina4-graph@127.0.0.1:24122
+      TINA4_TEST_MEMGRAPH_URL: memgraph://127.0.0.1:24123
+      TINA4_TEST_ARANGO_URL: arango://root:tina4@127.0.0.1:24124
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # v2
+        with:
+          php-version: '8.2'
+          extensions: sockets, mbstring, curl, sqlite3, pdo_sqlite
+
+      - name: Install dependencies
+        run: composer install --prefer-dist --no-progress
+
+      # Fail before the suite if either driver is missing, so a broken install
+      # can never look like a server problem.
+      - name: Assert the graph drivers are installed
+        run: |
+          php -r 'require "vendor/autoload.php"; foreach (["Laudis\\Neo4j\\ClientBuilder", "ArangoDBClient\\Connection"] as $c) { if (!class_exists($c)) { echo "missing $c\n"; exit(1); } echo "$c ok\n"; }'
+
+      - name: Run the graph contract suite against Neo4j, Memgraph and ArangoDB
+        run: vendor/bin/phpunit --colors=never --display-skipped tests/GraphTest.php
+
   # The SWOOLE transport runs in its OWN job, because App::__invoke() is a
   # documented integration point that nothing in this pipeline ever executed.
   #
