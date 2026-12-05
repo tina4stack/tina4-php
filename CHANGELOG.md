@@ -10,6 +10,7 @@ https://tina4.com/php/36-releases
 
 ### Changed
 
+- A database connect timeout is decided on the monotonic clock as well as reported on it (as in Python, Ruby and Node); it was decided on the wall clock, so a wall-clock step turned a fast connect failure into a "timeout". `ConnectTimeoutTrait::connectTimeoutError()` no longer takes a wall-clock elapsed argument.
 - A route parameter never carries a `..` segment: `/files/..`, `/files/%2e%2e` and `/files/a%2F..` now get 404 instead of reaching a `/files/{name}` route with `..` in the parameter (same in all four frameworks).
 - New `Auth::needsRehash($hash)`: after the password check passes, it says whether the stored hash should be replaced with a fresh `Auth::hashPassword($password)` (it is not in the `pbkdf2_sha256$iterations$salt$hash` form, or uses fewer iterations than new hashes). The generated `/api/auth/login` route now does this.
 - `Tina4\Api` treats a path as an absolute URL only when it starts with `http://` or `https://`; `httpbin/x` is now joined to the base URL (it was sent as the URL itself).

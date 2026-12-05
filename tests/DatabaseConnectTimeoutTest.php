@@ -284,7 +284,7 @@ final class DatabaseConnectTimeoutTest extends TestCase
         // The elapsed times are plain numbers handed to the pure decision; no
         // clock is read or set.
         $cause = new \RuntimeException('connection failed: timeout expired');
-        $error = PostgresAdapter::connectTimeoutError('PostgresAdapter', '127.0.0.1:5432', 1.999, 1.999, 2, $cause);
+        $error = PostgresAdapter::connectTimeoutError('PostgresAdapter', '127.0.0.1:5432', 1.999, 2, $cause);
 
         $this->assertInstanceOf(\RuntimeException::class, $error);
         $this->assertStringContainsString('timed out after 2.0 seconds', $error->getMessage());
@@ -296,7 +296,9 @@ final class DatabaseConnectTimeoutTest extends TestCase
     {
         // A wall-clock step during the connect (measured on WSL2: 4.7s on the
         // wall clock for a 2s bound) must not be printed as the time it took.
-        $error = PostgresAdapter::connectTimeoutError('PostgresAdapter', '127.0.0.1:5432', 2.01, 4.7, 2);
+        // Monotonic 2.01s against a 2s bound, while the wall clock read 4.7s:
+        // the wall reading is not an input, and 2.0 is what is reported.
+        $error = PostgresAdapter::connectTimeoutError('PostgresAdapter', '127.0.0.1:5432', 2.01, 2);
 
         $this->assertInstanceOf(\RuntimeException::class, $error);
         $this->assertStringContainsString('timed out after 2.0 seconds', $error->getMessage());
@@ -304,23 +306,32 @@ final class DatabaseConnectTimeoutTest extends TestCase
         $this->assertStringContainsString('TINA4_DATABASE_CONNECT_TIMEOUT=2 seconds', $error->getMessage());
     }
 
+    public function testAWallClockStepDoesNotMakeAFastFailureATimeout(): void
+    {
+        // A refusal 1.2s into a 2s bound, while the wall clock jumped to read
+        // 4.7s. Only monotonic time decides: this is the refusal, not a timeout.
+        $this->assertNull(PostgresAdapter::connectTimeoutError(
+            'PostgresAdapter', '127.0.0.1:5432', 1.2, 2, 'Connection refused'
+        ));
+    }
+
     public function testAFastFailureIsNotATimeout(): void
     {
         // Refused at once, well inside the bound, and the driver names no
         // timeout: its own error must go through untranslated.
         $this->assertNull(PostgresAdapter::connectTimeoutError(
-            'PostgresAdapter', '127.0.0.1:5432', 0.05, 0.05, 2, 'Connection refused'
+            'PostgresAdapter', '127.0.0.1:5432', 0.05, 2, 'Connection refused'
         ));
         // Unbounded (0) is never a timeout, however long it took.
         $this->assertNull(PostgresAdapter::connectTimeoutError(
-            'PostgresAdapter', '127.0.0.1:5432', 30.0, 30.0, 0, 'timeout expired'
+            'PostgresAdapter', '127.0.0.1:5432', 30.0, 0, 'timeout expired'
         ));
     }
 
     public function testTheDriverSayingTimeoutIsATimeoutInsideTheBound(): void
     {
         $error = PostgresAdapter::connectTimeoutError(
-            'PostgresAdapter', '127.0.0.1:5432', 0.4, 0.4, 2, "server closed the connection: timed out\n  retrying"
+            'PostgresAdapter', '127.0.0.1:5432', 0.4, 2, "server closed the connection: timed out\n  retrying"
         );
 
         $this->assertInstanceOf(\RuntimeException::class, $error);

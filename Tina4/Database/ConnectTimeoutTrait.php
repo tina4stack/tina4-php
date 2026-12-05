@@ -75,14 +75,12 @@ trait ConnectTimeoutTrait
     /** Contract default, in SECONDS, when the variable is unset or garbage. */
     private const CONNECT_TIMEOUT_DEFAULT = 10;
 
-    /** Wall clock at the moment the driver connect was armed. */
-    private float $connectStartedAt = 0.0;
-
     /**
-     * Monotonic clock (hrtime, nanoseconds) at the same moment. The elapsed
-     * time a timeout REPORTS is measured on this clock: a wall-clock step
-     * (NTP, a resumed VM, WSL2) during the connect would otherwise print a
-     * duration the connect never took.
+     * Monotonic clock (hrtime, nanoseconds) at the moment the driver connect
+     * was armed. A timeout is decided and reported on this clock only: a
+     * wall-clock step (NTP, a resumed VM, WSL2, Docker Desktop) during the
+     * connect can neither make a fast failure a timeout nor print a duration
+     * the connect never took.
      */
     private int|float $connectStartedAtMonotonic = 0;
 
@@ -100,7 +98,6 @@ trait ConnectTimeoutTrait
     protected function beginConnectTimeout(): int
     {
         $this->connectTimeoutArmed = $this->resolveConnectTimeout();
-        $this->connectStartedAt = microtime(true);
         $this->connectStartedAtMonotonic = hrtime(true);
 
         return $this->connectTimeoutArmed;
@@ -146,7 +143,6 @@ trait ConnectTimeoutTrait
             $engine,
             $target,
             (hrtime(true) - $this->connectStartedAtMonotonic) / 1e9,
-            microtime(true) - $this->connectStartedAt,
             $this->connectTimeoutArmed,
             $cause
         );
@@ -160,15 +156,15 @@ trait ConnectTimeoutTrait
      * is not a timeout. Pure: it reads no clock, so every case is testable
      * with the elapsed times as plain numbers.
      *
-     * The DECISION is unchanged: a timeout is a wall-clock elapsed at or past
-     * the armed bound, or the driver's own timeout diagnosis. The elapsed time
-     * the message REPORTS is the monotonic one, so a wall-clock step during
-     * the connect cannot print a duration the connect never took.
+     * A timeout is a MONOTONIC elapsed at or past the armed bound, or the
+     * driver's own timeout diagnosis, and the message reports that monotonic
+     * elapsed - the same clock in all four frameworks. It used to be decided on
+     * the wall clock, so a wall-clock step turned a fast failure into a
+     * "timeout".
      *
      * @param string $engine Adapter label for the message (e.g. "PostgresAdapter").
      * @param string $target What it tried to reach, as "host:port" (redacted for display).
-     * @param float  $elapsedMonotonic Seconds elapsed on the monotonic clock; reported.
-     * @param float  $elapsedRealtime  Seconds elapsed on the wall clock; decides.
+     * @param float  $elapsedMonotonic Seconds elapsed on the monotonic clock; decides and is reported.
      * @param int    $armed  Seconds armed; <= 0 means unbounded (never a timeout).
      * @param string|\Throwable|null $driverSaid The driver's own failure, kept as the cause.
      */
@@ -176,13 +172,12 @@ trait ConnectTimeoutTrait
         string $engine,
         #[\SensitiveParameter] string $target,
         float $elapsedMonotonic,
-        float $elapsedRealtime,
         int $armed,
         #[\SensitiveParameter] string|\Throwable|null $driverSaid = null
     ): ?\RuntimeException {
         $driverText = $driverSaid instanceof \Throwable ? $driverSaid->getMessage() : (string) $driverSaid;
         $driverReportedTimeout = preg_match('/\b(?:timed\s+out|timeout(?:\s+expired)?)\b/i', $driverText) === 1;
-        if ($armed <= 0 || ($elapsedRealtime < $armed && !$driverReportedTimeout)) {
+        if ($armed <= 0 || ($elapsedMonotonic < $armed && !$driverReportedTimeout)) {
             return null;
         }
 
