@@ -101,21 +101,29 @@ class ResponseCacheFreshnessTest extends TestCase
     {
         $path = $this->route('s-maxage-one', ['Cache-Control' => 'public, s-maxage=1']);
         $client = new TestClient();
-        $this->assertSame(['page_for' => 'alice'], json_decode($client->get($path, $this->as('alice'))->body, true));
-        // Still fresh: the opt-in stands, the stored page is served.
-        $this->assertSame(['page_for' => 'alice'], json_decode($client->get($path, $this->as('bob'))->body, true));
+        $alice = $this->as('alice');
+        $this->assertSame('MISS', $this->xCache($client->get($path, $alice)));
+        // Still fresh: the opt-in stands, the stored page is served (to the same
+        // credential only, ADR-0020 rule 1 as amended 2026-12-05).
+        $this->assertSame('HIT', $this->xCache($client->get($path, $alice)));
         usleep(2_100_000);
         // Past its own lifetime (the configured TTL is 60): never served stale.
-        $this->assertSame(['page_for' => 'bob'], json_decode($client->get($path, $this->as('bob'))->body, true));
+        $this->assertSame('MISS', $this->xCache($client->get($path, $alice)));
     }
 
     public function testResponseCacheStillServesAFreshPublicResponse(): void
     {
         $path = $this->route('public-fresh', ['Cache-Control' => 'public, max-age=60']);
         $client = new TestClient();
-        $this->assertSame(['page_for' => 'alice'], json_decode($client->get($path, $this->as('alice'))->body, true));
-        $second = $client->get($path, $this->as('bob'));
+        $alice = $this->as('alice');
+        $this->assertSame(['page_for' => 'alice'], json_decode($client->get($path, $alice)->body, true));
+        $second = $client->get($path, $alice);
         $this->assertSame(['page_for' => 'alice'], json_decode($second->body, true));
-        $this->assertSame('HIT', $second->headers['X-Cache'] ?? $second->headers['x-cache'] ?? null);
+        $this->assertSame('HIT', $this->xCache($second));
+    }
+
+    private function xCache(object $result): ?string
+    {
+        return $result->headers['X-Cache'] ?? $result->headers['x-cache'] ?? null;
     }
 }

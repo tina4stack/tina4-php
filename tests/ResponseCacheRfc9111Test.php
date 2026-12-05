@@ -77,7 +77,9 @@ class ResponseCacheRfc9111Test extends TestCase
         $cache->handle($first, new Response(testing: true), $publicHandler);
 
         $ran = false;
-        $second = Request::create(method: 'GET', path: '/api/rates', headers: ['authorization' => 'Bearer other']);
+        // Since the ADR-0020 rule 1 amendment (2026-12-05) the entry is served to
+        // the same credential only.
+        $second = Request::create(method: 'GET', path: '/api/rates', headers: ['authorization' => 'Bearer any']);
         $res = $cache->handle($second, new Response(testing: true), function (Request $q, Response $r) use (&$ran): Response {
             $ran = true;
             return $r->json(['v' => 'recomputed']);
