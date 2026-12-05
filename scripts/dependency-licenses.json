@@ -410,7 +410,7 @@
     {
       "ecosystem": "composer",
       "name": "symfony/yaml",
-      "version": "v7.4.22",
+      "version": "v7.4.25",
       "platform": "",
       "lock_license": "MIT",
       "upstream_declaration": "MIT",
