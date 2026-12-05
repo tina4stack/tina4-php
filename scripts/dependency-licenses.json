@@ -13,12 +13,39 @@
     },
     {
       "ecosystem": "composer",
+      "name": "clue/stream-filter",
+      "version": "v1.7.0",
+      "platform": "",
+      "lock_license": "MIT",
+      "upstream_declaration": "MIT",
+      "evidence": "composer.lock: https://github.com/clue/stream-filter@049509fef80032cb3f051595029ab75b49a3c2f7 (LICENSE); dev-only, graph driver test dependency (ADR-0067)"
+    },
+    {
+      "ecosystem": "composer",
       "name": "justinrainbow/json-schema",
       "version": "6.10.0",
       "platform": "",
       "lock_license": "MIT",
       "upstream_declaration": "MIT",
       "evidence": "composer.lock"
+    },
+    {
+      "ecosystem": "composer",
+      "name": "laudis/neo4j-php-client",
+      "version": "3.7.1",
+      "platform": "",
+      "lock_license": "MIT",
+      "upstream_declaration": "MIT",
+      "evidence": "composer.lock: https://github.com/neo4j-php/neo4j-php-client@d6d90e436689699803ce7132da796dc22f8c39cb (LICENSE); dev-only, graph driver test dependency (ADR-0067)"
+    },
+    {
+      "ecosystem": "composer",
+      "name": "laudis/typed-enum",
+      "version": "1.3.2",
+      "platform": "",
+      "lock_license": "MIT",
+      "upstream_declaration": "MIT",
+      "evidence": "composer.lock: https://github.com/transistive/typed-enum@65cddd2ed0eedd1ff642d1ef632745ab2522c976 (LICENSE); dev-only, graph driver test dependency (ADR-0067)"
     },
     {
       "ecosystem": "composer",
@@ -85,6 +112,24 @@
     },
     {
       "ecosystem": "composer",
+      "name": "php-http/discovery",
+      "version": "1.21.0",
+      "platform": "",
+      "lock_license": "MIT",
+      "upstream_declaration": "MIT",
+      "evidence": "composer.lock: https://github.com/php-http/discovery@ada129ac8a187eadcd9ebaaa48ff6f989bd179f6 (LICENSE); dev-only, graph driver test dependency (ADR-0067)"
+    },
+    {
+      "ecosystem": "composer",
+      "name": "php-http/message",
+      "version": "1.16.2",
+      "platform": "",
+      "lock_license": "MIT",
+      "upstream_declaration": "MIT",
+      "evidence": "composer.lock: https://github.com/php-http/message@06dd5e8562f84e641bf929bfe699ee0f5ce8080a (LICENSE); dev-only, graph driver test dependency (ADR-0067)"
+    },
+    {
+      "ecosystem": "composer",
       "name": "phpunit/php-code-coverage",
       "version": "11.0.12",
       "platform": "",
@@ -139,6 +184,15 @@
     },
     {
       "ecosystem": "composer",
+      "name": "psr/http-client",
+      "version": "1.0.3",
+      "platform": "",
+      "lock_license": "MIT",
+      "upstream_declaration": "MIT",
+      "evidence": "composer.lock: https://github.com/php-fig/http-client@bb5906edc1c324c9a05aa0873d40117941e5fa90 (LICENSE); dev-only, graph driver test dependency (ADR-0067)"
+    },
+    {
+      "ecosystem": "composer",
       "name": "psr/http-factory",
       "version": "1.1.0",
       "platform": "",
@@ -163,6 +217,15 @@
       "lock_license": "MIT",
       "upstream_declaration": "MIT",
       "evidence": "composer.lock"
+    },
+    {
+      "ecosystem": "composer",
+      "name": "psr/simple-cache",
+      "version": "3.0.0",
+      "platform": "",
+      "lock_license": "MIT",
+      "upstream_declaration": "MIT",
+      "evidence": "composer.lock: https://github.com/php-fig/simple-cache@764e0b3939f5ca87cb904f570ef9be2d78a07865 (LICENSE.md); dev-only, graph driver test dependency (ADR-0067)"
     },
     {
       "ecosystem": "composer",
@@ -310,6 +373,15 @@
     },
     {
       "ecosystem": "composer",
+      "name": "stefanak-michal/bolt",
+      "version": "v7.5.3",
+      "platform": "",
+      "lock_license": "MIT",
+      "upstream_declaration": "MIT",
+      "evidence": "composer.lock: https://github.com/stefanak-michal/php-bolt-driver@b3fc15d42413ce335515eb5c0b2dc40d27b0eb34 (LICENSE); dev-only, graph driver test dependency (ADR-0067)"
+    },
+    {
+      "ecosystem": "composer",
       "name": "symfony/deprecation-contracts",
       "version": "v3.7.1",
       "platform": "",
@@ -352,6 +424,15 @@
       "lock_license": "BSD-3-Clause",
       "upstream_declaration": "BSD-3-Clause",
       "evidence": "composer.lock"
+    },
+    {
+      "ecosystem": "composer",
+      "name": "triagens/arangodb",
+      "version": "v3.8.0",
+      "platform": "",
+      "lock_license": "Apache-2.0",
+      "upstream_declaration": "Apache-2.0",
+      "evidence": "composer.lock: https://github.com/arangodb/arangodb-php@5104c4e2803d8b7fab97a0c80a3abe3f3ff3253e (LICENSE); dev-only, graph driver test dependency (ADR-0067)"
     }
   ]
 }

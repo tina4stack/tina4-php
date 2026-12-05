@@ -31,13 +31,18 @@
         "lint": "@php bin/tina4php lint"
     },
     "config": {
-        "process-timeout": 0
+        "process-timeout": 0,
+        "allow-plugins": {
+            "php-http/discovery": false
+        }
     },
     "require-dev": {
         "phpunit/phpunit": "^10 || ^11",
         "mongodb/mongodb": "^2.4.1",
         "cebe/php-openapi": "^1.8",
-        "nyholm/psr7": "^1.8"
+        "nyholm/psr7": "^1.8",
+        "laudis/neo4j-php-client": "^3.7",
+        "triagens/arangodb": "^3.8"
     },
     "bin": [
         "bin/tina4php"
