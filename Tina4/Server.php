@@ -186,6 +186,9 @@ class Server
     /** True inside a forked request child, so it exits instead of looping. */
     private bool $inRequestChild = false;
 
+    /** Worker processes serving requests; more than 1 means a pre-forked pool. */
+    private int $workerCount = 1;
+
     /**
      * @var array<int, true> Connections that have had response bytes written
      *      for the request in hand, so the safety net never writes a 500 into
@@ -262,6 +265,17 @@ class Server
     public static function getInstance(): ?self
     {
         return self::$instance;
+    }
+
+    /**
+     * True when every request is served by this one process, so in-memory
+     * state one request leaves is there for the next. False with per-request
+     * forking or a worker pool (the rate limiter then keeps its counts on disk
+     * or in the shared cache).
+     */
+    public function servesFromOneProcess(): bool
+    {
+        return !$this->forkPerRequest && $this->workerCount <= 1;
     }
 
     /**
@@ -611,6 +625,7 @@ class Server
         // than one pre-forks a pool of long-lived workers that each accept on
         // this same listening socket.
         $workers = $this->resolveWorkerCount();
+        $this->workerCount = $workers;
         if ($workers > 1) {
             $this->runWorkerPool($workers);
             $this->cleanup();
