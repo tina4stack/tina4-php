@@ -2254,9 +2254,11 @@ class Router
      * FreshToken response header and the other two do not.
      *
      * @param Request $request The incoming request
+     * @param bool $withSession False leaves the session token out: a live SSO
+     *        identity takes the session's place in the order
      * @return array<int, array{0: string, 1: string}> [token, source] pairs
      */
-    private static function extractAuthTokens(Request $request): array
+    private static function extractAuthTokens(Request $request, bool $withSession = true): array
     {
         $candidates = [];
 
@@ -2269,7 +2271,7 @@ class Router
             $candidates[] = [$request->body['formToken'], 'body'];
         }
 
-        if ($request->session !== null && $request->session->has('token')) {
+        if ($withSession && $request->session !== null && $request->session->has('token')) {
             $sessionToken = $request->session->get('token');
             if (is_string($sessionToken) && $sessionToken !== '') {
                 $candidates[] = [$sessionToken, 'session'];
@@ -2443,16 +2445,10 @@ class Router
             }
 
             // A provider-verified OIDC identity counts only while it is live
-            // (ADR-0079 s5).
+            // (ADR-0079 s5). It ranks with the session's own token, AFTER the
+            // header and body slots: a token the request presents decides who the
+            // request is, and a live SSO session for someone else is not used.
             $ssoIdentity = Sso::liveSessionIdentity($request->session?->get('_tina4_sso'));
-            if ($ssoIdentity !== null) {
-                $request->user = $ssoIdentity;
-                $deny = self::rbacForbidden($route, $request, $response);
-                if ($deny !== null) {
-                    return $deny;
-                }
-                return null;
-            }
 
             // The first slot holding a token decides, except that a form token
             // ("type": "form") proves where a write came from, not who sent it:
@@ -2470,7 +2466,7 @@ class Router
             $payload = null;
             $tokenSource = null;
             $token = null;
-            foreach (self::extractAuthTokens($request) as [$candidate, $source]) {
+            foreach (self::extractAuthTokens($request, $ssoIdentity === null) as [$candidate, $source]) {
                 $candidatePayload = Auth::validToken($candidate);
                 if ($candidatePayload === null && $source !== 'body') {
                     // ERR-DEC-02 (#342): a browser gets errors/401.twig, an API
@@ -2484,6 +2480,11 @@ class Router
                 }
                 [$payload, $tokenSource, $token] = [$candidatePayload, $source, $candidate];
                 break;
+            }
+
+            if ($payload === null && $ssoIdentity !== null) {
+                $request->user = $ssoIdentity;
+                return self::rbacForbidden($route, $request, $response);
             }
 
             if ($payload === null) {
