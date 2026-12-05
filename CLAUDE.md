@@ -476,7 +476,7 @@ Auth::isIdentityPayload($payload): bool  // gate a login on this, not on validTo
 Auth::getPayload($token): ?array
 Auth::refreshToken($token, $expiresIn=null): ?string
 Auth::hashPassword($password, $salt=null, $iterations=260000): string  // PBKDF2-SHA256, $ delimiter
-Auth::checkPassword($password, $hash): bool
+Auth::checkPassword($password, $hash): bool  // a stored count must be plain digits from 1 to 5000000 (the MAX_PASSWORD_ITERATIONS constant), else false; hashPassword throws \ValueError outside that range
 Auth::validateApiKey($provided, $expected=null): bool  // reads TINA4_API_KEY from env
 Auth::authenticateRequest($headers, $secret=null, $algorithm=null): ?array  // Bearer JWT (scheme in any case), falls back to API key; refuses form tokens
 Auth::ensureDevSecret($cwd=null): ?string  // dev-secret bootstrap (run once at boot)
@@ -544,7 +544,7 @@ $session->has($key): bool
 $session->all(): array
 $session->clear(): void
 $session->destroy(): void
-$session->regenerate(): string
+$session->regenerate(): string              // call it at sign-in
 $session->flash($key, $value=null): mixed   // Dual-mode: set with value, get+remove without
 $session->getFlash($key, $default=null): mixed
 $session->save(): void
@@ -557,7 +557,15 @@ Backends: file, redis, valkey, mongodb, memcached, database.
 
 **An unrecognised backend name RAISES at startup**, naming the bad value and the valid ones. It used to fall through to the file backend silently, so a typo in `TINA4_SESSION_BACKEND` produced a running app writing sessions to local disk while the operator believed they were in Redis. The name is normalised (trimmed + lowercased), so ` Redis ` resolves; unset or blank still means file. Aliases: `filesystem`, `mongo`, `memcache`, `db`.
 
-**Backend-failure policy (all 4 frameworks): log-loud + degrade.** A backend (Redis/Valkey/Mongo/DB) that becomes unreachable mid-request is logged via `\Tina4\Log::error` and degraded rather than crashing the app or losing data silently: a read failure yields an empty session (the request still serves), and `save()` returns `false` (best-effort, dirty flag retained for a later retry). A genuinely empty session (no data yet) is NOT an error and is never logged. Set `TINA4_SESSION_STRICT=true` to re-throw instead. Call `regenerate()` right after a successful login or privilege change to defeat session fixation. The `DatabaseSessionHandler` binds every query (parameterised) — the `session_id` cookie value can never be SQL-injected.
+**Backend-failure policy (all 4 frameworks): log-loud + degrade.** A backend (Redis/Valkey/Mongo/DB) that becomes unreachable mid-request is logged via `\Tina4\Log::error` and degraded rather than crashing the app or losing data silently: a read failure yields an empty session (the request still serves), and `save()` returns `false` (best-effort, dirty flag retained for a later retry). A genuinely empty session (no data yet) is NOT an error and is never logged. Set `TINA4_SESSION_STRICT=true` to re-throw instead. The `DatabaseSessionHandler` binds every query (parameterised) — the `session_id` cookie value can never be SQL-injected.
+
+**Sign-in calls `$request->session->regenerate()`** right after the credentials check and before the identity is stored (and on any privilege change), so the id the browser had before signing in stops working. Every sign-in example must show it.
+
+**`TINA4_SESSION_NAME` must be an HTTP token** (ADR-0068). Any other value (`=`, `;`, a space, a line break) is logged once as `Cookie name must be a valid HTTP token [...]` and `tina4_session` is used instead. Blank means the default.
+
+**MongoDB logins go through the driver.** Credentials in `TINA4_SESSION_MONGO_URI` or `TINA4_SESSION_MONGO_USERNAME` / `TINA4_SESSION_MONGO_PASSWORD` are only ever sent by ext-mongodb + `mongodb/mongodb`; without them every operation fails with an error naming the packages. The built-in client fails loudly on any reply that is not `ok: 1`. `gc()` sweeps expired Mongo records (a zero stamp means never expires and is never swept).
+
+**A public form page creates sessions.** Rendering `{{ form_token() }}` for a visitor without a cookie stores a session so the form's post can be checked against it: one record per such visitor, kept for `TINA4_SESSION_TTL`. The rate limiter caps how fast one client can create them.
 
 **Session cookie (all 4 frameworks).** Every response for a stored session sends the cookie again, so its lifetime slides with the stored deadline (`TINA4_SESSION_TTL` seconds of inactivity; `0` = never expires, sent with no Max-Age so the browser keeps it until it closes; a value that is not a whole number of 0 or more uses 3600 and logs a warning). `destroy()` sends an expired cookie. When the store fails to answer the read, the cookie's id is kept (ADR-0021: an outage never rotates ids) but the session is marked unconfirmed: nothing is written under that id and no cookie of any kind is sent for that request, so the browser keeps its cookie and resumes once the store answers. `Secure` follows the real connection, or `X-Forwarded-Proto` only from a proxy listed in `TINA4_TRUSTED_PROXIES`; behind a TLS proxy that is not listed, set `TINA4_SESSION_SECURE=true`. Two saves of one session at the same instant in one process both keep their changes; across processes the record is always whole, but the later save can drop the earlier one's change (last writer wins).
 
