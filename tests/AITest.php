@@ -215,6 +215,11 @@ class AITest extends TestCase
         $scratchHome = $this->tempDir . '/home';
         $this->assertSame($scratchHome, getenv('HOME'));
         $this->assertSame($scratchHome, getenv('USERPROFILE'));
+        // Skills come from the tag of the running version. On a release branch
+        // that tag does not exist until the release is cut, so fetch from v3:
+        // this test is about where the global copy lands, not which ref.
+        $this->savedHome['TINA4_SKILLS_REF'] = getenv('TINA4_SKILLS_REF');
+        putenv('TINA4_SKILLS_REF=v3');
 
         AITools::installAll($this->tempDir);
 

@@ -6,6 +6,72 @@ number means the same thing everywhere.
 **The authoritative release notes for every shipped version live in the documentation:**
 https://tina4.com/php/36-releases
 
+## 3.13.170 - 2026-12-05
+
+### Hardening and behaviour changes
+
+- **A token always expires.** `Auth::getToken($p, null, 0)` (or the 2-arg `getToken($p, 0)`) now uses the default lifetime (`TINA4_TOKEN_EXPIRES_IN`, then `TINA4_TOKEN_LIMIT`, then 60 minutes); a lifetime of 0 or less used to mint a token with no `exp`. A negative lifetime logs one warning. An `exp` passed in the payload no longer survives a lifetime of 0 (#447).
+- **A failed Bearer token is a 401,** also next to a live SSO session (it used to be let in on the SSO identity) (#447).
+- **A token on the request decides who the request is.** With a valid Bearer (or body `formToken`) token and a live SSO session for someone else, the request used to run as the session's user. The SSO session now ranks after the header and body tokens, and an invalid presented token is refused even with a live SSO session (#445).
+- **`FreshToken` keeps the expiry it arrived with.** For a body `formToken` the gate returns the same token instead of re-signing it with a new full lifetime (#447).
+- `validToken` returns null for a signed token whose payload is a JSON list (the gate used to accept one) (#447).
+- **Token time claims** beyond the integer range are compared as the number they are: a far-future `nbf` keeps a token not yet valid, and a non-finite claim is a 401 (#452).
+- **Password hashes:** `checkPassword` refuses a stored iteration count that is not a plain whole number from 1 to 5,000,000, or an empty salt or hash, before any hashing; `hashPassword` throws `ValueError` outside that range. The default stays 260000 (#447, #452).
+- A route with `->role()`/`->can()` that is also `->noAuth()` needs a token in either order: the right role gets 200, the wrong role 403, no token 401 (every caller used to get 403). The Swagger document uses the gate's own rule (#444).
+- **Debug gallery routes:** in debug mode only the shipped gallery demos answer without a token. An application route under `/gallery/` or `/api/gallery/` keeps the normal auth rules (#444).
+- `TINA4_CSRF` is read through `DotEnv::getEnv`, so a value set only in `$_ENV` takes effect. With it on, a Bearer value with whitespace around it no longer exempts a write from the form-token check, and the scheme is read in any case (#444, #447).
+- **Proxy headers:** the session cookies (`tina4_session` and `PHPSESSID`), HSTS and the CORS same-origin check honour `X-Forwarded-Proto` only from a peer listed in `TINA4_TRUSTED_PROXIES` (#446).
+- **Sessions:** a failed store read keeps the cookie's id but marks it unconfirmed, so for the rest of that request nothing is written under that id and no cookie is sent. The native session starts in `use_strict_mode` under a web server whatever the host's ini says. A session id that ends in a line break is no longer well formed (#446, #451).
+- **Sign-in:** the README, example app and skill references now call `$request->session->regenerate()` at sign-in, so the id the browser had before signing in does not open the signed-in session. Do the same in your own sign-in routes (#451).
+- **Rate-limit counts outlive the request.** Under php-fpm, Apache, `php -S` and the built-in server's fork and worker modes, each request used to start from an empty count. Counts now live in the configured shared cache (atomic increment on Redis, Valkey and Memcached) or, without one, in a locked file per client under `data/ratelimit/`. The global limiter runs before route matching and the auth gate, so 404s and failed sign-ins count (#448).
+- **SSO:** introspection mode (the default) now checks the ID token's `iss`, `aud`/`azp`, `exp`, `iat`, `sub` and `nonce`, as `TINA4_SSO_VERIFY=jwks` does; its `sub` must match the introspected subject, and a refresh that returns an ID token is checked the same way. `iat` is required in both modes. A wrong `state` gets a 400 without cancelling the sign-in in progress (#445).
+- **SSO settings have ceilings:** `TINA4_SSO_CLOCK_SKEW` at most 300 and `TINA4_SSO_JWKS_MAX_AGE` at most 86400, plain ASCII digits only; anything else fails configuration with an error naming the setting (#452).
+- **`$request->path` is the path the router matches:** percent-escapes decoded once, except `%2F` and `%25`. The new `$request->rawPath` is the path as sent; the dev-admin gate, the feedback widget and the CORS preflight read it (#449).
+- **Response cache:** an entry never outlives the response's own `s-maxage`/`max-age`/`Expires`, and a response that is stale on arrival is not stored (#449).
+- The dev dashboard's `deps/install` and `scaffold/run` start composer and `tina4php generate` from an argument list, without a shell (#450).
+
+### Fixes
+
+- **The API key works as documented.** `Authorization: Bearer <TINA4_API_KEY>` opens secured routes (it answered 401). No user is attached, so `->role()`/`->can()` routes still answer 403. With `TINA4_CSRF` on, a write authenticated by the key is not asked for a form token (#444, #447).
+- With `TINA4_JWT_ALGORITHM=RS256` and the private key in `TINA4_SECRET`, `validToken` verifies with its public half, so the app accepts the tokens it signs (#447).
+- `Auth::getToken` and `Auth::refreshToken` honour `TINA4_TOKEN_EXPIRES_IN`/`TINA4_TOKEN_LIMIT` (both were a fixed 60), as do Frond form tokens. New helper `Auth::bearerFromHeader()` (#447).
+- `auth_required` in `Router::getRoutes()` and the dev MCP `route_list` now matches the gate (`Router::routeRequiresAuth()`) (#443).
+- **Sign-out always works.** `POST /auth/logout` is public and ends the local session even after the provider's token lifetime has passed, or with no session. `post_logout_redirect_uri` defaults to the local path on the origin of `TINA4_SSO_REDIRECT_URI` (#445).
+- **Session cookie:** it is re-sent on every response for a stored session, so it no longer lapses one TTL after the first visit; `destroy()` sends an expired cookie; the sweep runs for the `filesystem` handler; `gc()` sweeps the MongoDB store (#446, #451).
+- **Concurrent session saves:** the file store writes to a temporary file and renames it into place, so a reader never sees a half-written or locked record. Across processes the later save wins (documented in CLAUDE.md) (#446).
+- The MongoDB session store's built-in client fails loudly on an `ok: 0` reply (#451).
+- A status set with `$response->status()` is kept by `$response($data)` and `render()` called without a status (#449).
+- `new Api('')` sends its Authorization header, and per-call Authorization/Cookie headers, to the URL each call names. A redirect to another origin still drops them (#449).
+- Under a web server, SSO no longer fetches the provider's discovery document on every request: it is fetched when the SSO routes are used and cached under `TINA4_CACHE_DIR` for an hour (#452).
+- Firebird: the final release of a connection now closes the attachment, which could hold a table open and hang a later `DROP TABLE` (#450).
+
+### Windows
+
+- `PortBind` binds exclusively on Windows, so two servers can no longer share a port and the free-port probe tells the truth. `App::findAvailablePort` probes the host the server binds without listening (#450).
+- `PortTakeover` matches the exact local port and stops the holder with `taskkill` (#450).
+- The dev dashboard and MCP shell commands, the post-write `php -l` and the test runner work on Windows; `SecretFile::update` persists the dev secret; `bin/tina4php` finds `.bat`/`.cmd` tools; `App::openBrowser` opens a browser instead of a console window; `Docs::search` stays within its time budget on NTFS (#450).
+- The full PHPUnit suite runs on Windows against the lab services (#450).
+
+### Behaviour changes users will notice
+
+- **Setting `TINA4_RATE_LIMIT` switches the limiter on**; before, it also needed `Router::use()`. A `TINA4_RATE_LIMIT` or `TINA4_RATE_WINDOW` that is not a positive whole number throws `RateLimitConfigError` naming the setting: the built-in server does not start, and under php-fpm, Apache or `php -S` every request answers 500. `false`, `0`, `no` or `off` switches it off (logged once). Health and readiness probes are never counted (#448).
+- **SSO starts while the provider is unreachable.** The SSO routes answer `503 SSO_PROVIDER_UNAVAILABLE` and retry discovery at most once every 60 seconds; under a web server every page used to answer 500 (#452).
+- **`TINA4_SESSION_TTL=0` never expires** (it used to be replaced by 3600), and the cookie lasts for the browser session. Negative, decimal and text values use 3600 with one warning (#446).
+- An invalid `TINA4_SESSION_NAME` (not an HTTP token) is replaced by `tina4_session` with one logged error (#451).
+- A MongoDB session store with credentials (in `TINA4_SESSION_MONGO_URI` or the new `TINA4_SESSION_MONGO_USERNAME`/`TINA4_SESSION_MONGO_PASSWORD`) needs ext-mongodb and `mongodb/mongodb`; without them each operation fails with an error naming them (#451).
+- A body `formToken` that fails verification is skipped, so a signed-in user posting a stale form is authenticated by the session (it was a 401) (#447).
+- `getToken` throws `\JsonException` for a payload `json_encode` cannot encode, instead of signing an empty payload (#447).
+- A doubled leading slash is no longer collapsed: `//admin/report` does not reach `/admin/report` (#449).
+- On a request the auth gate refuses, the app-wide after-hooks now run and the route's own do not; the 401 page gets the debug toolbar (#449).
+- In debug mode a gallery demo deployed into `src/routes` by an earlier version asks for a token until it is deployed again from the dev dashboard (#444).
+
+### Upgrade notes
+
+- If your app ever minted tokens with a lifetime of 0 or less, those tokens never expire: rotate `TINA4_SECRET`.
+- Behind a TLS-terminating proxy, list it in `TINA4_TRUSTED_PROXIES` (or set `TINA4_SESSION_SECURE=true`). Only a listed proxy's `X-Forwarded-Proto` counts for the session cookies' `Secure` flag, HSTS and the CORS same-origin check, and the rate limiter tells clients apart only through a listed proxy.
+- A MongoDB session store with credentials needs the official driver: ext-mongodb and `composer require mongodb/mongodb`.
+- An invalid rate-limit setting now stops startup: check `TINA4_RATE_LIMIT` and `TINA4_RATE_WINDOW` before you deploy.
+
 ## 3.13.169 - 2026-12-02
 
 ### Breaking: behaviour that changed

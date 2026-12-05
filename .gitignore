@@ -116,6 +116,7 @@ example/data/*.db-*
 example/data/sessions/
 example/logs/
 tests/logs/*.log
+tests/fixtures/logs/
 .claude/settings.local.json
 .claude/worktrees/
 /data/sessions/
