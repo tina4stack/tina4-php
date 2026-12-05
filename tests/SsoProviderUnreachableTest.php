@@ -107,9 +107,9 @@ class SsoProviderUnreachableTest extends TestCase
     }
 
     /** @return array{status: int, location: ?string, body: string} */
-    private static function get(string $url): array
+    private static function get(string $url, string $method = 'GET'): array
     {
-        $context = stream_context_create(['http' => ['ignore_errors' => true, 'follow_location' => 0, 'timeout' => 20,
+        $context = stream_context_create(['http' => ['method' => $method, 'ignore_errors' => true, 'follow_location' => 0, 'timeout' => 20,
             'header' => 'Connection: close']]);
         $body = @file_get_contents($url, false, $context);
         $lines = $http_response_header ?? [];
@@ -157,6 +157,8 @@ class SsoProviderUnreachableTest extends TestCase
         $login = self::get($this->app->base() . '/auth/login');
         $this->assertSame(503, $login['status'], $login['body']);
         $this->assertSame('SSO_PROVIDER_UNAVAILABLE', json_decode($login['body'], true)['code'] ?? null, $login['body']);
+        $logout = self::get($this->app->base() . '/auth/logout', 'POST');
+        $this->assertSame([302, '/'], [$logout['status'], $logout['location']], 'signing out still returns to the application');
 
         $this->startProvider();
         $this->assertSame(503, self::get($this->app->base() . '/auth/login')['status']);
