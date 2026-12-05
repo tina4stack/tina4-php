@@ -8,7 +8,7 @@ https://tina4.com/php/36-releases
 
 ## 3.13.170 - 2026-12-05
 
-### Security-related behaviour changes
+### Hardening and behaviour changes
 
 - **A token always expires.** `Auth::getToken($p, null, 0)` (or the 2-arg `getToken($p, 0)`) now uses the default lifetime (`TINA4_TOKEN_EXPIRES_IN`, then `TINA4_TOKEN_LIMIT`, then 60 minutes); a lifetime of 0 or less used to mint a token with no `exp`. A negative lifetime logs one warning. An `exp` passed in the payload no longer survives a lifetime of 0 (#447).
 - **A failed Bearer token is a 401,** also next to a live SSO session (it used to be let in on the SSO identity) (#447).
