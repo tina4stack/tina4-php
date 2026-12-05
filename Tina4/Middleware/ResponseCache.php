@@ -414,8 +414,7 @@ class ResponseCache
         }
         $entry = null;
         foreach ($keys as $key) {
-            $entry = $this->usableEntry($key, $request);
-            if ($entry !== null) {
+            if (($entry = $this->usableEntry($key, $request)) !== null) {
                 break;
             }
         }
@@ -638,10 +637,7 @@ class ResponseCache
     private function storedKey(string $method, string $url, ?object $request): string
     {
         $credential = $request === null ? null : $this->credentialHash($request);
-        if ($credential === null) {
-            return $this->cacheKey($method, $url);
-        }
-        return $this->cacheKey($method, $url) . '#credential=' . $credential;
+        return $this->cacheKey($method, $url) . ($credential === null ? '' : '#credential=' . $credential);
     }
 
     /**
@@ -691,10 +687,7 @@ class ResponseCache
         }
         // RFC 9111 s4.1 — a stored response with Vary is only reusable when
         // every nominated request header matches the request that stored it.
-        if ($request !== null && !$this->varyMatches($entry, $request)) {
-            return null;
-        }
-        return $entry;
+        return ($request === null || $this->varyMatches($entry, $request)) ? $entry : null;
     }
 
     // ── RFC 9111 conformance (shared-cache rules) ────────────────
