@@ -28,6 +28,10 @@ use Tina4\Database\DatabaseAdapter;
  *   POST   /api/{table}        — create record
  *   PUT    /api/{table}/{id}   — update record
  *   DELETE /api/{table}/{id}   — delete record
+ *
+ * Writes are secure by default ($public opens them). Reads are public by
+ * default (ADR-0094); $secureReads makes the list and get-by-id routes require
+ * a token, as ->secure() does, and route lists and Swagger show them secured.
  */
 class AutoCrud
 {
@@ -45,6 +49,8 @@ class AutoCrud
     private array $models = [];
     /** @var array<string, bool> tableName -> public-writes flag (default secure) */
     private array $public = [];
+    /** @var array<string, bool> tableName -> secure-reads flag (default public reads) */
+    private array $secureReads = [];
 
     /**
      * @param DatabaseAdapter|null $db The adapter to use. NULL (the default) means
@@ -76,9 +82,12 @@ class AutoCrud
      * @param class-string<ORM> $modelClass Fully qualified class name
      * @param bool $public If true, write routes (POST/PUT/DELETE) are OPEN (->noAuth()).
      *                     Default false keeps them secure-by-default (token required).
+     * @param bool $secureReads If true, the read routes (GET list and GET by id)
+     *                     require a token too, as ->secure() does. Default false
+     *                     keeps reads public (ADR-0094).
      * @return $this
      */
-    public function register(string $modelClass, bool $public = false): self
+    public function register(string $modelClass, bool $public = false, bool $secureReads = false): self
     {
         // Read tableName WITHOUT a DB (the ORM constructor accepts a null adapter),
         // so registration never forces ORM::database() at route-discovery time.
@@ -91,6 +100,7 @@ class AutoCrud
 
         $this->models[$tableName] = $modelClass;
         $this->public[$tableName] = $public;
+        $this->secureReads[$tableName] = $secureReads;
         return $this;
     }
 
@@ -98,9 +108,11 @@ class AutoCrud
      * Discover model classes from a directory and register them.
      *
      * @param string $modelsDir Directory to scan (e.g., src/models)
+     * @param bool $public Open the write routes of every discovered model (see register()).
+     * @param bool $secureReads Require a token on the read routes of every discovered model (see register()).
      * @return array<string> List of discovered model class names
      */
-    public function discover(string $modelsDir, bool $public = false): array
+    public function discover(string $modelsDir, bool $public = false, bool $secureReads = false): array
     {
         $discovered = [];
 
@@ -121,7 +133,7 @@ class AutoCrud
             // Check common namespaces
             foreach ([$className, "\\{$className}", "App\\{$className}"] as $fqcn) {
                 if (class_exists($fqcn) && is_subclass_of($fqcn, ORM::class)) {
-                    $this->register($fqcn, $public);
+                    $this->register($fqcn, $public, $secureReads);
                     $discovered[] = $fqcn;
                     break;
                 }
@@ -145,16 +157,19 @@ class AutoCrud
             $prettyName = str_replace('_', ' ', ucwords($tableName, '_'));
             $example = $this->buildExample($modelClass);
             $isPublic = $this->public[$tableName] ?? false;
+            $readsSecure = $this->secureReads[$tableName] ?? false;
 
             // GET /api/{table} — list. 'model' tags the route so Swagger builds a
             // components.schema from the ORM fields and $refs it (modelList -> array).
-            Router::get($basePath, $this->createListHandler($modelClass))
-                ->swagger(['summary' => "List all {$prettyName}", 'tags' => [$tableName], 'model' => $modelClass, 'modelList' => true]);
+            $listRoute = Router::get($basePath, $this->createListHandler($modelClass));
+            if ($readsSecure) { $listRoute->secure(); }
+            $listRoute->swagger(['summary' => "List all {$prettyName}", 'tags' => [$tableName], 'model' => $modelClass, 'modelList' => true]);
             $generated[] = ['method' => 'GET', 'path' => $basePath, 'table' => $tableName];
 
             // GET /api/{table}/{id} — get one
-            Router::get($basePath . '/{id}', $this->createGetHandler($modelClass))
-                ->swagger(['summary' => "Get {$prettyName} by ID", 'tags' => [$tableName], 'model' => $modelClass]);
+            $getRoute = Router::get($basePath . '/{id}', $this->createGetHandler($modelClass));
+            if ($readsSecure) { $getRoute->secure(); }
+            $getRoute->swagger(['summary' => "Get {$prettyName} by ID", 'tags' => [$tableName], 'model' => $modelClass]);
             $generated[] = ['method' => 'GET', 'path' => $basePath . '/{id}', 'table' => $tableName];
 
             // POST /api/{table} — create (secure-by-default; ->noAuth() only when opted public)
@@ -195,6 +210,7 @@ class AutoCrud
     public function clear(): void
     {
         $this->models = [];
+        $this->secureReads = [];
     }
 
     /**
