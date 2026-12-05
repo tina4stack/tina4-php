@@ -29,7 +29,7 @@
  *   1. dev_mode_serves_the_branded_landing_page - TINA4_DEBUG on, no user /
  *      route -> 200 + the branded banner.
  *   2. production_returns_404_and_leaks_nothing - TINA4_DEBUG off -> 404, and
- *      the body carries NO framework version, NO /__dev link, NO gallery (the
+ *      the body carries NO framework version, NO /__dev link, NO demos section (the
  *      SECURITY case - LAND-PROD-DECIDED).
  *   3. a_user_root_route_always_wins - a registered GET / handler wins in
  *      BOTH dev and prod.
@@ -160,6 +160,14 @@ class LandingPageContractTest extends TestCase
         $r = $this->bootAndGet($this->makeProjectDir(), dev: true);
         $this->assertSame(200, $r->status);
         $this->assertStringContainsString('Tina4Php', $r->body);
+        // Fixture v2 (ADR-0120): a Demos section linking to tina4stack/tina4-demos,
+        // and no gallery - no cards, no Try It deploy control, no gallery call.
+        $this->assertStringContainsString('id="demos"', $r->body);
+        $this->assertStringContainsString('https://github.com/tina4stack/tina4-demos', $r->body);
+        $this->assertStringNotContainsString('id="gallery"', $r->body);
+        $this->assertStringNotContainsString('gallery-card', $r->body);
+        $this->assertStringNotContainsStringIgnoringCase('try it', $r->body);
+        $this->assertStringNotContainsString('/__dev/api/gallery', $r->body);
     }
 
     // ----------------------------------------------- 2. prod 404s, no leak
@@ -171,7 +179,7 @@ class LandingPageContractTest extends TestCase
         $this->assertStringNotContainsString('Tina4Php', $r->body);
         $this->assertStringNotContainsString(App::$VERSION, $r->body);
         $this->assertStringNotContainsString('/__dev', $r->body);
-        $this->assertStringNotContainsString('id="gallery"', $r->body);
+        $this->assertStringNotContainsString('id="demos"', $r->body);
     }
 
     // ------------------------------------------- 3. user route always wins

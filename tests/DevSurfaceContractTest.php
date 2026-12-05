@@ -26,7 +26,6 @@ require_once __DIR__ . '/FreePort.php';
 
 use PHPUnit\Framework\TestCase;
 use Tina4\App;
-use Tina4\Auth;
 use Tina4\DevAdmin;
 use Tina4\ErrorTracker;
 use Tina4\McpServer;
@@ -394,30 +393,28 @@ class DevSurfaceContractTest extends TestCase
 
     // ── PHP-only rows ────────────────────────────────────────────
 
-    public function testGalleryRoutesAreNotExemptOutsideDebug(): void
+    public function testRoutesUnderTheGalleryPathsTakeTheNormalRulesInDebugAndProduction(): void
     {
-        $this->env('TINA4_DEBUG', 'false');
-        Router::galleryRoutes(function (): void {
-            Router::post('/api/gallery/products', fn(Request $request, Response $response) => $response->json(['created' => true]));
-        });
-        $resp = $this->dispatch('POST', '/api/gallery/products', [], '127.0.0.1', ['name' => 'x']);
-        $this->assertSame(401, $resp->getStatusCode(), 'a production /api/gallery/ write skipped auth');
-
-        $this->env('TINA4_DEBUG', 'true');
-        $this->assertSame(200, $this->dispatch('POST', '/api/gallery/products', [], '127.0.0.1', ['name' => 'x'])->getStatusCode());
+        // The demos moved to tina4stack/tina4-demos: no route is exempt from the
+        // auth gate because of its path, in debug or in production.
+        Router::post('/api/gallery/products', fn(Request $request, Response $response) => $response->json(['created' => true]));
+        foreach (['false', 'true'] as $debug) {
+            $this->env('TINA4_DEBUG', $debug);
+            $resp = $this->dispatch('POST', '/api/gallery/products', [], '127.0.0.1', ['name' => 'x']);
+            $this->assertSame(401, $resp->getStatusCode(), "TINA4_DEBUG={$debug}: a /api/gallery/ write skipped auth");
+        }
     }
 
-    public function testGalleryDemoDoesNotMintARealToken(): void
+    public function testTheDashboardHasNoGalleryEndpoints(): void
     {
-        $this->env('TINA4_SECRET', 'the-real-application-secret');
-        $this->env('SECRET', 'the-real-application-secret');
-        require __DIR__ . '/../Tina4/gallery/auth/src/routes/api/gallery_auth.php';
-        $resp = $this->dispatch('POST', '/api/gallery/auth/login', [], '127.0.0.1', ['username' => 'admin', 'password' => 'secret']);
-        $this->assertSame(200, $resp->getStatusCode());
-        $token = (string) ($resp->getJsonBody()['token'] ?? '');
-        $this->assertNotSame('', $token);
-        $this->assertEmpty(Auth::validToken($token, 'the-real-application-secret'), 'the gallery demo minted a token the real app accepts');
-        $this->assertEmpty(Auth::validToken($token), 'the gallery demo minted a token the real app accepts');
+        DevAdmin::register();
+        // A dashboard endpoint that exists answers this caller, so the 404s
+        // below are the missing routes, not the gate.
+        $this->assertSame(200, $this->dispatch('GET', '/__dev/api/status')->getStatusCode());
+        $this->assertSame(404, $this->dispatch('GET', '/__dev/api/gallery')->getStatusCode());
+        $this->assertSame(404, $this->dispatch('POST', '/__dev/api/gallery/deploy', [], '127.0.0.1', ['name' => 'auth'])->getStatusCode());
+        $this->assertFalse(method_exists(Router::class, 'galleryRoutes'), 'Router::galleryRoutes() is back');
+        $this->assertDirectoryDoesNotExist(__DIR__ . '/../Tina4/gallery');
     }
 
     public function testADoubleSlashDevPathIsStillGated(): void

@@ -145,7 +145,7 @@ This checklist tracks feature parity against the Python reference implementation
 | DevAdmin dashboard | [x] | [x] | `DevAdmin.php` — 1769 lines |
 | DevMailbox | [x] | [x] | `DevMailbox.php` |
 | DevReload | [x] | [ ] | Less sophisticated than Python (no jurigged) |
-| Gallery (interactive examples) | [x] | [x] | |
+| Demos (moved to tina4stack/tina4-demos in 3.13.171) | n/a | n/a | the framework ships no demo code |
 | Metrics (code analysis) | [ ] | [ ] | Not yet implemented — Python has it |
 | Version check (proxy) | [x] | [x] | |
 

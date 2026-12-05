@@ -1065,7 +1065,7 @@ class App
      * TINA4_DEBUG=true. When debug is off, the route is not registered at all,
      * so "/" falls through to static / template resolution and finally a 404.
      * This is symmetric with how /__dev/* gates on TINA4_DEBUG — the framework
-     * version, dev-admin link, and gallery never leak to real users.
+     * version and dev-admin link never leak to real users.
      *
      * If the user has a "/" route, or a src/templates/pages/index.* template,
      * that takes precedence over the landing page.
@@ -1095,7 +1095,7 @@ class App
 
         // Production hides the landing page entirely. /__dev/* already gates
         // on TINA4_DEBUG; the landing page is the same kind of dev-only
-        // surface (framework version, gallery, deploy buttons).
+        // surface (framework version, dev-admin link).
         if (!$this->isDevelopment()) {
             return;
         }
@@ -1108,55 +1108,14 @@ class App
         });
     }
 
-    /**
-     * Render the built-in Tina4 landing page HTML.
-     */
-    /**
-     * Check if a gallery item's files exist in the project's src/ folder.
-     */
-    private static function isGalleryDeployed(string $name): bool
-    {
-        $galleryDir = __DIR__ . '/gallery/' . $name;
-        $metaFile = $galleryDir . '/meta.json';
-        if (!file_exists($metaFile)) {
-            return false;
-        }
-        $srcDir = $galleryDir . '/src';
-        if (!is_dir($srcDir)) {
-            return false;
-        }
-        $projectSrc = getcwd() . '/src';
-        $iterator = new \RecursiveIteratorIterator(
-            new \RecursiveDirectoryIterator($srcDir, \RecursiveDirectoryIterator::SKIP_DOTS)
-        );
-        $srcDirNorm = str_replace('\\', '/', $srcDir);
-        foreach ($iterator as $file) {
-            if ($file->isFile()) {
-                $pathname = str_replace('\\', '/', $file->getPathname());
-                $rel = str_replace($srcDirNorm . '/', '', $pathname);
-                if (!file_exists($projectSrc . '/' . $rel)) {
-                    return false;
-                }
-            }
-        }
-        return true;
-    }
+    /** ADR-0120: the demos live in their own repository; the landing page links to them. */
+    private const DEMOS_REPO_URL = 'https://github.com/tina4stack/tina4-demos';
+    private const DEMOS_URL = self::DEMOS_REPO_URL . '/tree/main/php';
 
     /**
-     * Render a Try It or View button depending on deployment state.
+     * Render the built-in Tina4 landing page HTML. It links to the demos and
+     * makes no request of its own.
      */
-    private static function galleryBtn(string $name, string $tryUrl): string
-    {
-        $safeName = htmlspecialchars($name, ENT_QUOTES, 'UTF-8');
-        $safeUrl = htmlspecialchars($tryUrl, ENT_QUOTES, 'UTF-8');
-        if (self::isGalleryDeployed($name)) {
-            return '<button class="try-btn try-btn-deployed" data-name="' . $safeName
-                . '" data-try-url="' . $safeUrl . '" data-deployed="1">View &#8599;</button>';
-        }
-        return '<button class="try-btn" data-name="' . $safeName
-            . '" data-try-url="' . $safeUrl . '">Try It</button>';
-    }
-
     private static function renderLandingPage(string $version, bool $isDev): string
     {
         $port = $_SERVER['SERVER_PORT'] ?? getenv('TINA4_PORT') ?: getenv('PORT') ?: '7145';
@@ -1165,13 +1124,8 @@ class App
         // Content-Security-Policy without 'unsafe-inline'.
         $nonce = Csp::currentCspNonce();
 
-        $btnRestApi = self::galleryBtn('rest-api', '/api/gallery/hello');
-        $btnOrm = self::galleryBtn('orm', '/api/gallery/products');
-        $btnAuth = self::galleryBtn('auth', '/gallery/auth');
-        $btnQueue = self::galleryBtn('queue', '/api/gallery/queue/status');
-        $btnTemplates = self::galleryBtn('templates', '/gallery/page');
-        $btnDatabase = self::galleryBtn('database', '/api/gallery/db/tables');
-        $btnErrorOverlay = self::galleryBtn('error-overlay', '/api/gallery/crash');
+        $demosRepoUrl = self::DEMOS_REPO_URL;
+        $demosUrl = self::DEMOS_URL;
 
         $html = <<<HTML
 <!DOCTYPE html>
@@ -1198,27 +1152,13 @@ h1{font-size:3rem;font-weight:700;margin-bottom:0.25rem;letter-spacing:-1px}
 .card{background:#1e293b;border-radius:0.75rem;padding:2rem;border:1px solid #334155}
 .card h2{font-size:1.4rem;font-weight:600;margin-bottom:1.25rem;color:#e2e8f0}
 .code-block{background:#0f172a;border-radius:0.5rem;padding:1.25rem;overflow-x:auto;font-family:'SF Mono',SFMono-Regular,Consolas,'Liberation Mono',Menlo,monospace;font-size:0.85rem;line-height:1.6;color:#4ade80;border:1px solid #1e293b}
-.gallery{z-index:1;width:100%;max-width:800px;padding:0 2rem;margin-bottom:3rem}
-.gallery h2{font-size:1.4rem;font-weight:600;margin-bottom:1.25rem;color:#e2e8f0;text-align:center}
-.gallery-grid{display:flex;gap:1rem;flex-wrap:wrap}
-.gallery-card{flex:1 1 220px;background:#1e293b;border:1px solid #334155;border-radius:0.75rem;padding:1.5rem;position:relative;overflow:hidden}
-.gallery-card .accent{position:absolute;top:0;left:0;right:0;height:3px}
-.gallery-card .accent-purple{background:#7b1fa2}
-.gallery-card .accent-green{background:#22c55e}
-.gallery-card .accent-blue{background:#a78bfa}
-.gallery-card .icon{font-size:1.5rem;margin-bottom:0.75rem}
-.gallery-card h3{font-size:1rem;font-weight:600;margin-bottom:0.5rem;color:#e2e8f0}
-.gallery-card p{font-size:0.85rem;color:#94a3b8;line-height:1.5}
-.gallery-card .try-btn{display:inline-block;margin-top:0.75rem;padding:0.3rem 0.8rem;background:#7b1fa2;color:#fff;border:none;border-radius:0.375rem;font-size:0.75rem;font-weight:600;cursor:pointer;transition:opacity 0.15s}
-.gallery-card .try-btn:hover{opacity:0.85}
+.btn-primary{background:#7b1fa2;color:#fff;border-color:#7b1fa2}
+.btn-primary:hover{opacity:0.9;transform:translateY(-1px)}
+.demos p{color:#94a3b8;font-size:0.9rem;line-height:1.6;margin-bottom:1rem}
+.demos code{color:#4ade80}
+.demo-links{display:flex;gap:0.75rem;flex-wrap:wrap}
 @keyframes wiggle{0%{transform:rotate(0deg)}15%{transform:rotate(14deg)}30%{transform:rotate(-10deg)}45%{transform:rotate(8deg)}60%{transform:rotate(-4deg)}75%{transform:rotate(2deg)}100%{transform:rotate(0deg)}}
 .star-wiggle{display:inline-block;transform-origin:center}
-.try-btn-deployed{background:#22c55e}
-.gallery-hint{color:#64748b;font-size:0.85rem;text-align:center;margin-bottom:1.25rem}
-.gallery-hint strong{color:#94a3b8}
-.gallery-hint code{color:#4ade80}
-.gallery-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1rem}
-.card-code{background:#0f172a;color:#4ade80;padding:0.75rem;border-radius:0.375rem;font-size:0.75rem;overflow-x:auto;margin-top:0.5rem;font-family:'SF Mono',SFMono-Regular,Consolas,monospace}
 .tok-comment{color:#64748b}
 .tok-kw{color:#c084fc}
 .tok-str{color:#4ade80}
@@ -1235,7 +1175,7 @@ h1{font-size:3rem;font-weight:700;margin-bottom:0.25rem;letter-spacing:-1px}
     <div class="actions">
         <a href="https://tina4.com/php" class="btn" target="_blank">Website</a>
         <a href="/__dev" class="btn">Dev Admin</a>
-        <a href="#gallery" class="btn">Gallery</a>
+        <a href="#demos" class="btn">Demos</a>
         <a href="https://github.com/tina4stack/tina4-php" class="btn" target="_blank">GitHub</a>
         <a href="https://github.com/tina4stack/tina4-php/stargazers" class="btn" target="_blank"><span class="star-wiggle">&#9734;</span> Star</a>
     </div>
@@ -1261,135 +1201,16 @@ h1{font-size:3rem;font-weight:700;margin-bottom:0.25rem;letter-spacing:-1px}
 \$app-&gt;run();  <span class="tok-comment">// starts on port 7145</span></code></pre>
     </div>
 </div>
-<div class="gallery">
-    <h2 id="gallery">What You Can Build</h2>
-    <p class="gallery-hint">Click <strong>Try It</strong> to deploy working example code into your <code>src/</code> folder</p>
-    <div class="gallery-cards">
-        <div class="gallery-card">
-            <div class="accent accent-purple"></div>
-            <div class="icon">&#128640;</div>
-            <h3>REST API</h3>
-            <p>Define routes with one closure</p>
-            <pre class="card-code">Router::get('/api/users', function(\$req, \$res) {
-    return \$res-&gt;json(['users' =&gt; []]);
-});</pre>
-            {$btnRestApi}
-        </div>
-        <div class="gallery-card">
-            <div class="accent accent-green"></div>
-            <div class="icon">&#128451;</div>
-            <h3>ORM</h3>
-            <p>Active record models, zero config</p>
-            <pre class="card-code">class User extends ORM {
-    public \$tableName = "users";
-    public \$primaryKey = "id";
-}</pre>
-            {$btnOrm}
-        </div>
-        <div class="gallery-card">
-            <div class="accent accent-blue"></div>
-            <div class="icon">&#128274;</div>
-            <h3>Auth</h3>
-            <p>JWT tokens built-in</p>
-            <pre class="card-code">\$token = Auth::getToken(["user_id" =&gt; 1]);
-\$valid = Auth::validToken(\$token);</pre>
-            {$btnAuth}
-        </div>
-        <div class="gallery-card">
-            <div class="accent accent-purple"></div>
-            <div class="icon">&#9889;</div>
-            <h3>Queue</h3>
-            <p>Background jobs, no Redis needed</p>
-            <pre class="card-code">\$producer = new Producer(new Queue("emails"));
-\$producer-&gt;produce(["to" =&gt; "a@b.com"]);</pre>
-            {$btnQueue}
-        </div>
-        <div class="gallery-card">
-            <div class="accent accent-green"></div>
-            <div class="icon">&#128196;</div>
-            <h3>Templates</h3>
-            <p>Twig templates with auto-reload</p>
-            <pre class="card-code">Router::get('/dashboard', function(\$req, \$res) {
-    return \$res-&gt;template("dashboard.twig", \$data);
-});</pre>
-            {$btnTemplates}
-        </div>
-        <div class="gallery-card">
-            <div class="accent accent-blue"></div>
-            <div class="icon">&#128225;</div>
-            <h3>Database</h3>
-            <p>Multi-engine, one API</p>
-            <pre class="card-code">\$db = new Database("sqlite:///app.db");
-\$result = \$db-&gt;fetch("SELECT * FROM users");</pre>
-            {$btnDatabase}
-        </div>
-        <div class="gallery-card">
-            <div class="accent accent-purple"></div>
-            <div class="icon">&#128680;</div>
-            <h3>Error Overlay</h3>
-            <p>Rich debug page with source code</p>
-            <pre class="card-code">\$user = ["name" =&gt; "Alice"];
-\$role = \$user["role"];  // KeyError!</pre>
-            {$btnErrorOverlay}
+<div class="section demos">
+    <div class="card">
+        <h2 id="demos">Demos</h2>
+        <p>Working example apps (REST API, ORM, Auth, Queue, Templates, Database and the error overlay) live in their own repository. Each one is a standalone app you clone and run with <code>tina4 serve</code>.</p>
+        <div class="demo-links">
+            <a href="{$demosUrl}" class="btn btn-primary" target="_blank" rel="noopener">PHP demos</a>
+            <a href="{$demosRepoUrl}" class="btn" target="_blank" rel="noopener">All demos</a>
         </div>
     </div>
 </div>
-<script nonce="{$nonce}">
-function deployGallery(btn, name, tryUrl) {
-    if (btn.dataset.deployed) {
-        window.open(tryUrl, '_blank');
-        return;
-    }
-    if (!confirm('This will add example code to your src/ folder. Continue?')) return;
-    btn.textContent = 'Deploying...';
-    btn.disabled = true;
-    fetch('/__dev/api/gallery/deploy', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({name: name})
-    }).then(function(r) { return r.json(); }).then(function(d) {
-        if (d.deployed) {
-            btn.textContent = 'View \\u2197';
-            btn.style.background = '#22c55e';
-            btn.dataset.deployed = '1';
-            btn.disabled = false;
-            // Wait for the newly deployed route to become reachable, then
-            // open in a new tab so the gallery home stays open (tina4-book#115).
-            var attempts = 0;
-            var maxAttempts = 5;
-            function pollRoute() {
-                fetch(tryUrl, {method: 'HEAD'}).then(function() {
-                    window.open(tryUrl, '_blank');
-                }).catch(function() {
-                    attempts++;
-                    if (attempts < maxAttempts) {
-                        setTimeout(pollRoute, 500);
-                    } else {
-                        window.open(tryUrl, '_blank');
-                    }
-                });
-            }
-            setTimeout(pollRoute, 500);
-        } else {
-            btn.textContent = 'Try It';
-            btn.disabled = false;
-            alert(d.error || 'Deploy failed');
-        }
-    }).catch(function() {
-        btn.textContent = 'Try It';
-        btn.disabled = false;
-        alert('Deploy failed — check console');
-    });
-}
-// CSP-clean wiring: no inline onclick handlers — bind every Try It / View
-// button from its data-* attributes (a nonce covers script elements, not
-// event-handler attributes).
-document.querySelectorAll('.try-btn').forEach(function(btn){
-    btn.addEventListener('click', function(){
-        deployGallery(btn, btn.dataset.name, btn.dataset.tryUrl);
-    });
-});
-</script>
 <script nonce="{$nonce}">
 (function(){
     var star=document.querySelector('.star-wiggle');
