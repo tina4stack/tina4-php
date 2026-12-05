@@ -960,7 +960,7 @@ class Swagger
         array $schemes
     ): void {
         // The gate's own rule (a role/permission guard needs a token even on a
-        // ->noAuth() route; debug gallery demos and dashboard routes need none),
+        // ->noAuth() route; the dashboard's own routes need none),
         // so the document says what the runtime enforces.
         $routeRequiresAuth = Router::routeNeedsToken($route, $method);
 

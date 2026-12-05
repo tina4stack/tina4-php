@@ -68,7 +68,7 @@ MySQL/MSSQL/ODBC already use PDO/mysqli — left untouched.
   PostgreSQL ran vs a real server (docker postgres:16 on :55432).
 - Full suite: 2792 tests, 6965 assertions, 0 failures / 0 errors, 48 skipped
   (unprovisioned MySQL/MSSQL/Firebird + optional services), 1 pre-existing risky
-  (GalleryTest), deprecations all pre-existing (LogTest). Native selection is
+  (GalleryTest, removed in 3.13.171), deprecations all pre-existing (LogTest). Native selection is
   byte-identical to before (factory routes to native when the ext is present).
 - Factory native-absent decision proven for real via a no-extension subprocess
   (php -n unloads ext-interbase; no pdo_firebird) -> combined error raised.
@@ -100,7 +100,7 @@ the fallback for real over TCP. The hold is lifted.
   (nothing to compare against); they run on a host with a working ext-interbase.
 - **Full suite (macOS, live FB5):** 2851 tests, 7059 assertions, 0 failures /
   0 errors, 89 skipped (unprovisioned MySQL/MSSQL/PG/Mongo + broken-native
-  Firebird parity), 1 pre-existing risky (GalleryTest).
+  Firebird parity), 1 pre-existing risky (GalleryTest, removed in 3.13.171).
 
 ## Scope — Firebird (done)
 - [x] `PdoFirebirdAdapter` numeric caster (NUMERIC/DECIMAL -> float) + DOUBLE-string doc

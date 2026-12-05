@@ -50,7 +50,7 @@ found afterwards.
       A comment saying "no mocks" is fine. A fake collaborator is a block - including a test that
       builds on a long-standing fake helper already in the file (it is still a fake; replace the
       helper, as nodejs#200 did for `mockReq`/`mockRes`).
-- [ ] **No patching the framework from outside it.** In an example app, a gallery demo, a docs
+- [ ] **No patching the framework from outside it.** In an example app, a demo app, a docs
       sample or an agent's output, code that monkey-patches Tina4 (assigns over a framework
       function, class or prototype at runtime, reopens a `Tina4::` class, edits `vendor/`,
       `node_modules` or `site-packages`) to make something work is a framework bug report in

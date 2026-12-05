@@ -9,8 +9,8 @@
  */
 
 /**
- * The CSRF switch, the CSRF check's view of the Bearer header, and the debug
- * gallery exemption.
+ * The CSRF switch, the CSRF check's view of the Bearer header, and debug mode
+ * opening no route by its path.
  *
  * Every request goes through the real Router::dispatch (TestClient) with the
  * CSRF middleware attached the way App::start() attaches it at boot.
@@ -288,7 +288,10 @@ class CsrfAndRouteGuardsTest extends TestCase
         $this->assertEmpty($spec['paths']['/public-write-2']['post']['security'] ?? [], 'an unguarded ->noAuth() route stays public');
     }
 
-    // ── Debug mode opens the shipped gallery demos, not the app's routes ─
+    // ── Debug mode opens no route by its path ───────────────────────────
+    // Routes under /gallery/ and /api/gallery/ once had a debug exemption for
+    // the demos the framework shipped. The demos moved to tina4stack/tina4-demos
+    // and the exemption went with them: these paths take the normal rules.
 
     public function testDebugModeDoesNotOpenTheApplicationsOwnRoutesUnderTheGalleryPaths(): void
     {
@@ -302,32 +305,6 @@ class CsrfAndRouteGuardsTest extends TestCase
         $this->assertSame(401, $client->post('/api/gallery/orders', json: [])->status);
         $this->assertSame(401, $client->delete('/api/gallery/orders/7')->status);
         $this->assertSame(401, $client->get('/gallery/private')->status);
-    }
-
-    public function testTheShippedGalleryDemosAreOpenInDebugModeOnly(): void
-    {
-        Router::galleryRoutes(function (): void {
-            Router::post('/api/gallery/products', fn (Request $request, Response $response)
-                => $response->json(['created' => true]));
-        });
-        $client = new TestClient();
-
-        $this->setEnv('TINA4_DEBUG', 'false');
-        $this->assertSame(401, $client->post('/api/gallery/products', json: [])->status);
-
-        $this->setEnv('TINA4_DEBUG', 'true');
-        $this->assertSame(200, $client->post('/api/gallery/products', json: [])->status);
-    }
-
-    public function testEveryShippedGalleryRouteFileRegistersItsRoutesAsGalleryDemos(): void
-    {
-        $this->setEnv('TINA4_DEBUG', 'true');
-        foreach (glob(__DIR__ . '/../Tina4/gallery/*/src/routes/{,*/}*.php', GLOB_BRACE) ?: [] as $file) {
-            $source = (string)file_get_contents($file);
-            $this->assertStringContainsString('Router::galleryRoutes(', $source, basename($file));
-        }
-        require __DIR__ . '/../Tina4/gallery/rest-api/src/routes/api/gallery_hello.php';
-        $this->assertContains((new TestClient())->post('/api/gallery/hello', json: ['name' => 'x'])->status, [200, 201]);
     }
 
     // ── A write authenticated by the API key is not a browser form ──────

@@ -23,7 +23,7 @@ doc, do not paper over it.
 
 ## Grounding — the source tree and live API index are the authority
 
-Before writing framework code or the app-style examples that ship in docs / the gallery /
+Before writing framework code or the app-style examples that ship in docs / tina4-demos /
 parity demos, ground in the two authorities that never lie and are always available:
 
 1. **The source in `tina4_python/`** (and the sibling repos) — read it. It is the single source

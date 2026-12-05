@@ -139,9 +139,6 @@ class Router
     /** @var bool True while devAdminRoutes() runs: routes added then are the dev dashboard's own */
     private static bool $registeringDevAdmin = false;
 
-    /** @var bool True while galleryRoutes() runs: routes added then are the shipped gallery demos */
-    private static bool $registeringGallery = false;
-
     /**
      * Memoised continuations for string middleware specs ("ResponseCache:300")
      * so one ResponseCache instance (and its backend) is reused across requests
@@ -326,28 +323,6 @@ class Router
             $callback();
         } finally {
             self::$registeringDevAdmin = false;
-        }
-    }
-
-    /**
-     * Register the shipped gallery demo routes.
-     *
-     * In debug mode a route added inside the callback skips the auth gate, so
-     * a deployed demo can be tried without a token. Only these routes do: a
-     * route of the application's own under /gallery/ or /api/gallery/ keeps the
-     * normal auth rules, debug or not. Outside debug mode the demos take the
-     * normal rules too.
-     *
-     * @param callable $callback Closure that registers the demo routes
-     */
-    public static function galleryRoutes(callable $callback): void
-    {
-        $previous = self::$registeringGallery;
-        self::$registeringGallery = true;
-        try {
-            $callback();
-        } finally {
-            self::$registeringGallery = $previous;
         }
     }
 
@@ -2383,10 +2358,6 @@ class Router
      *   path starts with "/__dev": that prefix test also opened any write route
      *   of the application's own named /__developer, /__devices or /__dev/anything.
      *   The dashboard's routes never need a token.
-     * - ADR-0078: the gallery demo routes skip auth ONLY in debug mode. A demo
-     *   is a route registered through galleryRoutes(), not any route whose path
-     *   starts with /gallery/ or /api/gallery/: the application's own routes
-     *   under those paths take the normal auth rules, debug or not.
      * - A role or permission guard always needs a token, whatever order
      *   ->noAuth() and ->role()/->can() were chained in: without one the guard
      *   could never be satisfied.
@@ -2399,9 +2370,6 @@ class Router
     public static function routeNeedsToken(array $route, string $method): bool
     {
         if (!empty($route['devAdmin'])) {
-            return false;
-        }
-        if (!empty($route['gallery']) && DotEnv::isTruthy(DotEnv::getEnv('TINA4_DEBUG', 'false'))) {
             return false;
         }
         if (!empty($route['roles']) || !empty($route['perms'])) {
@@ -2963,7 +2931,6 @@ class Router
                     'roles' => $route['roles'] ?? [],
                     'perms' => $route['perms'] ?? [],
                     'devAdmin' => $route['devAdmin'] ?? false,
-                    'gallery' => $route['gallery'] ?? false,
                     'handler' => $handler,
                     'module' => $module,
                     'callback' => $route['callback'],
@@ -3291,7 +3258,6 @@ class Router
             'secure' => $secure,
             'noAuth' => $noAuth,
             'devAdmin' => self::$registeringDevAdmin,
-            'gallery' => self::$registeringGallery,
             'catchAll' => $parsed['catchAll'],
             'catchAllName' => $parsed['catchAllName'],
             'swagger' => $swagger,

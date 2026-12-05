@@ -6,6 +6,15 @@ number means the same thing everywhere.
 **The authoritative release notes for every shipped version live in the documentation:**
 https://tina4.com/php/36-releases
 
+## Unreleased (3.13.171)
+
+### Changed
+
+- **The gallery has moved to [tina4stack/tina4-demos](https://github.com/tina4stack/tina4-demos)** (the `php/` folder). If you deployed a gallery demo into `src/`, delete it; [`demos/README.md`](demos/README.md) lists the files. A deployed demo calls `Router::galleryRoutes()`, which is gone, so a demo left in `src/routes` stops the app at boot.
+- The package no longer ships `Tina4/gallery/`. The dashboard no longer serves `/__dev/api/gallery` or `/__dev/api/gallery/deploy`.
+- `Router::galleryRoutes()` is removed, with the debug exemption it gave: no route skips the auth gate because of how or where it was registered, in debug or not. `Router::getRoutes()` entries no longer carry a `gallery` key, and the Swagger document follows the same rule.
+- The welcome page shows a short Demos section with links to the demos repository instead of the gallery cards and **Try It** buttons. It makes no request of its own.
+
 ## 3.13.170 - 2026-12-05
 
 ### Hardening and behaviour changes
