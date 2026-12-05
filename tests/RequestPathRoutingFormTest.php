@@ -16,7 +16,9 @@
  * middleware that guards an area by path therefore reads /admin/report for
  * /%61dmin/report, exactly as the router does. $request->rawPath keeps the path
  * as sent. A doubled leading slash is not collapsed, so //admin/report reaches
- * no route (tina4-python matches the same way).
+ * no route (tina4-python matches the same way). One trailing slash is dropped
+ * before matching, never more: /rpf-items/ reaches /rpf-items, /rpf-items//
+ * reaches nothing.
  *
  * Real dispatch through the TestClient front controller; no test doubles.
  * Case names match tina4-python, tina4-ruby and tina4-nodejs.
@@ -60,6 +62,10 @@ class RequestPathRoutingFormTest extends TestCase
         Router::get('/rpf-open/{name}', function ($req, $res) {
             self::$served[] = $req->path;
             return $res->json(['name' => $req->params['name'], 'path' => $req->path, 'raw' => $req->rawPath]);
+        })->noAuth();
+        Router::get('/rpf-items', function ($req, $res) {
+            self::$served[] = $req->path;
+            return $res->json(['items' => true]);
         })->noAuth();
         Middleware::use(RpfAreaGuard::class);
     }
@@ -110,5 +116,19 @@ class RequestPathRoutingFormTest extends TestCase
         $r = (new TestClient())->get('/rpf-open/caf%C3%A9');
         $this->assertSame(200, $r->status);
         $this->assertSame(['name' => 'café', 'path' => '/rpf-open/café', 'raw' => '/rpf-open/caf%C3%A9'], json_decode($r->body, true));
+    }
+
+    public function testOneTrailingSlashReachesTheRoute(): void
+    {
+        $this->assertSame(200, (new TestClient())->get('/rpf-items/')->status);
+        $this->assertSame(200, (new TestClient())->get('/rpf-open/x/')->status);
+    }
+
+    public function testMoreThanOneTrailingSlashReachesNoRoute(): void
+    {
+        foreach (['/rpf-items//', '/rpf-items///', '/rpf-open/x//'] as $path) {
+            $this->assertSame(404, (new TestClient())->get($path)->status, $path);
+        }
+        $this->assertSame([], self::$served);
     }
 }

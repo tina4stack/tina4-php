@@ -524,7 +524,12 @@ class Router
 
     /**
      * The path a route is matched against: decoded once (matchablePath), with
-     * trailing slashes dropped and a leading "/" ensured.
+     * ONE trailing slash dropped and a leading "/" ensured.
+     *
+     * Only one: "/users/" reaches the /users route, "/users//" reaches none
+     * (tina4-python matches the same way). Dropping every trailing slash let
+     * "/users///" reach /users while a middleware comparing the path saw a
+     * different string.
      *
      * A doubled leading slash is NOT collapsed: "//admin/report" is not
      * "/admin/report", so it reaches no route (tina4-python matches the same
@@ -534,7 +539,10 @@ class Router
      */
     private static function routingPath(string $path): string
     {
-        $path = rtrim(self::matchablePath($path), '/');
+        $path = self::matchablePath($path);
+        if (str_ends_with($path, '/')) {
+            $path = substr($path, 0, -1);
+        }
         return str_starts_with($path, '/') ? $path : '/' . $path;
     }
 

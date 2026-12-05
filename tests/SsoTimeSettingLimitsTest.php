@@ -75,7 +75,7 @@ class SsoTimeSettingLimitsTest extends TestCase
         $cases = [];
         foreach (self::settings() as $label => [$name, $option, , $ceiling]) {
             foreach ([(string)($ceiling + 1), '99999999999999999999', '-1', '+60', '6_0', '60s', '1e3',
-                         "\u{FF16}\u{FF10}", "\u{0666}\u{0660}", ''] as $value) {
+                         "\u{FF16}\u{FF10}", "\u{0666}\u{0660}", '', ' 60', '60 ', ' 45 '] as $value) {
                 $cases["{$label} " . json_encode($value)] = [$name, $option, $value];
             }
         }
@@ -114,7 +114,7 @@ class SsoTimeSettingLimitsTest extends TestCase
     #[DataProvider('settings')]
     public function testPlainDigitsWithinTheCeilingAreAccepted(string $name, string $option, string $property, int $ceiling): void
     {
-        foreach (['0' => 0, ' 45 ' => 45, (string)$ceiling => $ceiling] as $text => $expected) {
+        foreach (['0' => 0, '45' => 45, (string)$ceiling => $ceiling] as $text => $expected) {
             self::set($name, (string)$text);
             $this->assertSame($expected, (new Sso(self::BASE))->$property);
             self::unset($name);

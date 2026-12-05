@@ -217,7 +217,10 @@ class RateLimiter
      * Reads TINA4_RATE_LIMIT / TINA4_RATE_WINDOW (see the class comment). Its
      * counts live in RateLimitStore, so they survive between requests under
      * php-fpm, Apache and `php -S` too. Attached to a single route, it runs
-     * ahead of the auth gate, so requests with a wrong token are counted.
+     * after the auth gate (owner decision, 3.13.170), so it counts only
+     * requests that passed auth; a wrong token is refused 401 and not counted.
+     * The global limiter App::start() attaches runs before route matching and
+     * does count failed sign-ins.
      *
      * Returns a 429 response if the limit is exceeded, causing a short-circuit.
      *

@@ -291,6 +291,20 @@ class RateLimiterSettingsTest extends TestCase
         $this->assertSame([200 => 5, 429 => 3], $this->statuses(8, '/rl170/orders', ['Authorization' => "Bearer {$token}"]));
     }
 
+    #[DataProvider('routeLimiters')]
+    public function testARouteLimiterDoesNotCountARequestTheAuthGateRefused(string $limiter): void
+    {
+        $this->setEnv('TINA4_RATE_LIMIT', '5');
+        Router::post('/rl170/refused', fn(Request $request, Response $response) => $response->json(['ok' => true]))
+            ->middleware([$limiter]);
+
+        // The route's limiter runs after the auth gate: eight wrong tokens are
+        // eight 401s, never a 429, and none of them uses up the allowance.
+        $this->assertSame([401 => 8], $this->statuses(8, '/rl170/refused', ['Authorization' => 'Bearer not-a-token']));
+        $token = Auth::getToken(['user_id' => 1]);
+        $this->assertSame([200 => 5, 429 => 1], $this->statuses(6, '/rl170/refused', ['Authorization' => "Bearer {$token}"]));
+    }
+
     // ── the table of addresses ─────────────────────────────────────────
 
     private function hit(string $class, string $address): Response
