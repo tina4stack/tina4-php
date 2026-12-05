@@ -63,6 +63,10 @@ machine-readable `[needs:...]` tag that CI Linux supplies. Linux CI stays green.
 - `Docs::search`: walked every framework file per search (50ms budget broken on NTFS)
 - `MSSQLAdapter` (sqlsrv): LoginTimeout does not bound the TCP connect (23.6s for a 2s bound);
   the preflight connect now does
+- [x] `DevAdmin` deps/install and scaffold/run built a cmd/sh string around request values; they
+  now start composer / `tina4php generate` from an argv list (`Shell::run`), no shell. The old
+  allowlist + escapeshellarg already kept a name to one argument (the quoted mutant stays green);
+  the unquoted string shape is red in `ShellTest::testDependencyInstallKeepsThePackageNameAsOneArgument`
 - Not fixed, environment: psqlODBC driver absent (`[needs:odbc-driver]`), no pdo_dblib build for
   Windows (`[needs:runtime=pdo_dblib]`), Developer Mode off (`[needs:symlink-privilege]`)
 

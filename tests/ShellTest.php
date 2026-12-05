@@ -87,4 +87,61 @@ final class ShellTest extends TestCase
 
         $this->assertSame(realpath($dir), realpath(trim((string)$out)));
     }
+
+    /**
+     * Characters a shell would act on: command separators, a pipe, quotes,
+     * a variable reference and a newline. Each one must arrive as text.
+     */
+    private static function shellCharacters(string $marker): string
+    {
+        return "a/b & echo made > {$marker} ; echo made > {$marker} | x \"q\" 'q' %PATH% \$HOME\nsecond";
+    }
+
+    public function testRunPassesEachArgumentThroughUnchanged(): void
+    {
+        $dir = \TempPath::dir('tina4_shell_run_');
+        $marker = $dir . DIRECTORY_SEPARATOR . 'marker.txt';
+        $value = self::shellCharacters($marker);
+
+        $result = Shell::run([PHP_BINARY, '-r', 'echo json_encode(array_slice($argv, 1));', $value, 'next'], $dir);
+
+        $this->assertSame(0, $result['exit'], $result['output']);
+        $this->assertSame([$value, 'next'], json_decode($result['output'], true), 'each argv element is one argument, unparsed');
+        $this->assertFileDoesNotExist($marker, 'no shell ran, so nothing after a separator ran');
+    }
+
+    public function testRunStartsInTheGivenDirectoryWithStdinClosed(): void
+    {
+        $dir = \TempPath::dir('tina4_shell_run_cwd_');
+
+        $result = Shell::run([PHP_BINARY, '-r', 'echo getcwd(), "|", var_export(fgets(STDIN), true);'], $dir);
+
+        [$cwd, $stdin] = explode('|', $result['output'], 2);
+        $this->assertSame(realpath($dir), realpath($cwd));
+        $this->assertSame('false', $stdin, 'stdin is the null device, so a prompt reads EOF instead of waiting');
+    }
+
+    public function testRunMergesStderrAndReportsTheExitCode(): void
+    {
+        $result = Shell::run([PHP_BINARY, '-r', 'fwrite(STDERR, "to-stderr"); exit(3);']);
+
+        $this->assertSame(3, $result['exit']);
+        $this->assertStringContainsString('to-stderr', $result['output']);
+    }
+
+    public function testDependencyInstallKeepsThePackageNameAsOneArgument(): void
+    {
+        // DevAdmin's deps/install checks the name against the Composer spec
+        // first; this drives the runner behind it directly, with a name that
+        // would start a second command if any shell parsed it.
+        $dir = \TempPath::dir('tina4_deps_install_');
+        file_put_contents($dir . DIRECTORY_SEPARATOR . 'composer.json', '{}');
+        $marker = $dir . DIRECTORY_SEPARATOR . 'marker.txt';
+
+        $result = \Tina4\DevAdmin::composerRequire($dir, self::shellCharacters($marker));
+
+        $this->assertNotSame(-1, $result['exit'], 'composer must start: ' . $result['output']);
+        $this->assertNotSame(0, $result['exit'], 'composer must reject the name: ' . $result['output']);
+        $this->assertFileDoesNotExist($marker, 'the name stayed one argument to composer');
+    }
 }
