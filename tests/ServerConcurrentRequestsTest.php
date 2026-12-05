@@ -44,7 +44,7 @@ class ServerConcurrentRequestsTest extends TestCase
     protected function setUp(): void
     {
         if (!function_exists('pcntl_fork')) {
-            $this->markTestSkipped('ext-pcntl is not installed, so per-request forking cannot be exercised here');
+            $this->markTestSkipped('[needs:os=posix] per-request forking is a POSIX-only server mode (pcntl_fork), absent on Windows');
         }
         $this->appDir = \TempPath::dir('tina4_concurrency_');
     }

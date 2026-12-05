@@ -55,7 +55,7 @@ class ServerWorkerPoolTest extends TestCase
     protected function setUp(): void
     {
         if (!function_exists('pcntl_fork') || !function_exists('posix_kill')) {
-            $this->markTestSkipped('ext-pcntl/ext-posix are required for a worker pool');
+            $this->markTestSkipped('[needs:os=posix] the worker pool is a POSIX-only server mode (pcntl_fork + posix), absent on Windows');
         }
         $this->appDir = \TempPath::dir('tina4_pool_');
     }
