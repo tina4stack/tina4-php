@@ -115,9 +115,25 @@ class MongoSessionHandler
         $this->host = $parsed['host'] ?? 'localhost';
         $this->port = $parsed['port'] ?? 27017;
 
-        $this->username = ($config['username'] ?? (getenv('TINA4_SESSION_MONGO_USERNAME') ?: null)) ?: null;
-        $this->password = ($config['password'] ?? (getenv('TINA4_SESSION_MONGO_PASSWORD') ?: null)) ?: null;
-        $this->hasLogin = isset($parsed['user']) || $this->username !== null || $this->password !== null;
+        $this->resolveLogin($config, isset($parsed['user']));
+    }
+
+    /**
+     * Credentials: the USERNAME/PASSWORD pair (config first, then the
+     * environment), or user info in the URI.
+     */
+    private function resolveLogin(array $config, bool $urlHasLogin): void
+    {
+        $this->username = self::setting($config, 'username', 'TINA4_SESSION_MONGO_USERNAME');
+        $this->password = self::setting($config, 'password', 'TINA4_SESSION_MONGO_PASSWORD');
+        $this->hasLogin = $urlHasLogin || $this->username !== null || $this->password !== null;
+    }
+
+    /** A config value, else the environment variable; blank means unset. */
+    private static function setting(array $config, string $key, string $env): ?string
+    {
+        $value = (string) ($config[$key] ?? getenv($env) ?: '');
+        return $value === '' ? null : $value;
     }
 
     /**
