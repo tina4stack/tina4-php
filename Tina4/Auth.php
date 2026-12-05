@@ -758,6 +758,32 @@ class Auth
         return hash_equals($expectedHash, $computed);
     }
 
+    /**
+     * True when a stored hash should be replaced at the next sign-in.
+     * Maps to Python: needs_rehash(hashed, iterations)
+     *
+     * After checkPassword() accepts a password, store hashPassword($password) in
+     * place of the old hash when this is true: the stored value is not in the
+     * pbkdf2_sha256$iterations$salt$hash form, or it uses fewer iterations than
+     * $iterations (the default 260000). A hash at or above the count is left alone.
+     *
+     * @param string $hash       The stored hash string
+     * @param int    $iterations The iteration count new hashes use
+     * @return bool True when the hash should be rewritten
+     */
+    public static function needsRehash(string $hash, int $iterations = 260000): bool
+    {
+        $parts = explode('$', $hash);
+        if (count($parts) !== 4 || $parts[0] !== 'pbkdf2_sha256' || $parts[2] === '' || $parts[3] === '') {
+            return true;
+        }
+        if (!ctype_digit($parts[1])) {
+            return true;
+        }
+        $count = (int)$parts[1];
+        return $count < $iterations || $count > self::MAX_PASSWORD_ITERATIONS;
+    }
+
     // ── Middleware Helper ──────────────────────────────────────────
 
     /**
