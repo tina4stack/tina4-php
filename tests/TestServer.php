@@ -90,12 +90,14 @@ final class TestServer
      * @param string                $router router/front-controller script to serve
      * @param array<string, string> $env    extra environment for the child (null = inherit)
      * @param string|null           $cwd    working directory (default: the router's directory)
+     * @param int|null              $port   a fixed port (default: a free one) - for a server
+     *                                      that must stop and come back on the same address
      *
      * @throws \RuntimeException when the process cannot be started, or never accepts
      */
-    public static function start(string $router, array $env = [], ?string $cwd = null): self
+    public static function start(string $router, array $env = [], ?string $cwd = null, ?int $port = null): self
     {
-        $port = self::freePort();
+        $port ??= self::freePort();
 
         // `exec` replaces the /bin/sh wrapper with php itself — see the class docblock.
         // Windows has no /bin/sh: an argv array runs php directly (no shell at all).

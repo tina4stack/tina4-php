@@ -16,7 +16,19 @@ class Sso
 {
     public const PENDING_KEY = '_tina4_sso_pending';
     public const SESSION_KEY = '_tina4_sso';
+    /**
+     * Ceilings for the two time settings: a larger leeway would switch the ID
+     * token's expiry check off, and keys trusted longer than a day would keep a
+     * key the provider removed working long after it was withdrawn.
+     */
+    public const MAX_CLOCK_SKEW = 300;
+    public const MAX_JWKS_MAX_AGE = 86400;
+    /** After a failed discovery fetch the next one waits this long. */
+    public const DISCOVERY_RETRY_SECONDS = SsoDiscoveryCache::RETRY_SECONDS;
+    /** How long a discovery document fetched under a web server is reused from the file cache. */
+    public const DISCOVERY_CACHE_SECONDS = SsoDiscoveryCache::CACHE_SECONDS;
     private array $metadata = [];
+    private ?SsoDiscoveryCache $discoveryCache = null;
     public readonly string $issuer;
     public readonly string $clientId;
     public readonly ?string $clientSecret;
@@ -42,19 +54,24 @@ class Sso
         $this->verify = strtolower((string)($options['verify'] ?? DotEnv::getEnv('TINA4_SSO_VERIFY', 'introspection')));
         $this->postLogoutRedirectUri = $options['post_logout_redirect_uri'] ?? DotEnv::getEnv('TINA4_SSO_POST_LOGOUT_REDIRECT_URI');
         $this->claimMap = $options['claim_map'] ?? $this->jsonEnv('TINA4_SSO_CLAIM_MAP', []);
-        $this->clockSkew = self::seconds($options['clock_skew'] ?? DotEnv::getEnv('TINA4_SSO_CLOCK_SKEW', 60), 'TINA4_SSO_CLOCK_SKEW');
-        $this->jwksMaxAge = self::seconds($options['jwks_max_age'] ?? DotEnv::getEnv('TINA4_SSO_JWKS_MAX_AGE', 3600), 'TINA4_SSO_JWKS_MAX_AGE');
+        $this->clockSkew = self::seconds($options['clock_skew'] ?? DotEnv::getEnv('TINA4_SSO_CLOCK_SKEW', 60), 'TINA4_SSO_CLOCK_SKEW', self::MAX_CLOCK_SKEW);
+        $this->jwksMaxAge = self::seconds($options['jwks_max_age'] ?? DotEnv::getEnv('TINA4_SSO_JWKS_MAX_AGE', 3600), 'TINA4_SSO_JWKS_MAX_AGE', self::MAX_JWKS_MAX_AGE);
         $this->validateConfig();
     }
 
-    /** TINA4_SSO_CLOCK_SKEW / TINA4_SSO_JWKS_MAX_AGE: a non-negative integer number of seconds. */
-    private static function seconds(mixed $raw, string $name): int
+    /**
+     * TINA4_SSO_CLOCK_SKEW (default 60, at most 300) / TINA4_SSO_JWKS_MAX_AGE
+     * (default 3600, at most 86400): a whole number of seconds from 0 to the
+     * ceiling. Text must be plain ASCII digits; a longer digit string saturates
+     * when cast, so it still compares above the ceiling.
+     */
+    private static function seconds(mixed $raw, string $name, int $ceiling): int
     {
-        if (is_string($raw) && preg_match('/^\s*\d+\s*$/', $raw)) {
-            $raw = (int)trim($raw);
+        if (is_string($raw)) {
+            $raw = preg_match('/^\s*[0-9]+\s*$/D', $raw) ? (int)trim($raw) : null;
         }
-        if (!is_int($raw) || $raw < 0) {
-            throw new SsoError("{$name} must be a non-negative integer");
+        if (!is_int($raw) || $raw < 0 || $raw > $ceiling) {
+            throw new SsoError("{$name} must be a whole number of seconds from 0 to {$ceiling}");
         }
         return $raw;
     }
@@ -159,12 +176,35 @@ class Sso
         return $result;
     }
 
+    /**
+     * The provider's validated discovery document, fetched on first use and cached.
+     *
+     * A fetch that fails throws SsoProviderUnavailable; a document that is wrong
+     * (another issuer, a missing or insecure endpoint) throws SsoError. Either way
+     * the next fetch waits DISCOVERY_RETRY_SECONDS ($force skips the wait). Under
+     * a web server the document is kept in a file for DISCOVERY_CACHE_SECONDS and
+     * served past that when the provider cannot be reached (SsoDiscoveryCache).
+     */
     public function discover(bool $force = false): array
     {
         if ($this->metadata !== [] && !$force) {
             return $this->metadata;
         }
-        $result = $this->requestJson($this->issuer . '/.well-known/openid-configuration');
+        return $this->metadata = $this->discoveryCache()->resolve(fn (): array => $this->discoverDocument(), $force);
+    }
+
+    private function discoveryCache(): SsoDiscoveryCache
+    {
+        return $this->discoveryCache ??= SsoDiscoveryCache::forIssuer($this->issuer, $this->verify);
+    }
+
+    private function discoverDocument(): array
+    {
+        try {
+            $result = $this->requestJson($this->issuer . '/.well-known/openid-configuration');
+        } catch (SsoError $e) {
+            throw new SsoProviderUnavailable('OIDC provider is unavailable', 0, $e);
+        }
         if (($result['issuer'] ?? null) !== $this->issuer) {
             throw new SsoError('OIDC discovery issuer does not exactly match configuration');
         }
@@ -176,7 +216,7 @@ class Sso
             }
             self::secureUrl($result[$key], $key);
         }
-        return $this->metadata = $result;
+        return $result;
     }
 
     public static function safeReturn(?string $value): string
@@ -512,13 +552,36 @@ class Sso
         if ($collisions !== []) {
             throw new SsoError('SSO route collision: ' . implode(', ', $collisions));
         }
-        $sso = self::fromIssuer();
-        Router::get('/auth/login', static function ($request, $response) use ($sso) {
-            return $response->redirect($sso->login($request, $request->query['return_to'] ?? '/'));
+        // Configuration errors fail here. Under the CLI (the built-in server,
+        // Swoole, PSR-7 workers) discovery is tried once: a wrong document stops
+        // the start-up, but a provider that cannot be reached only logs a warning
+        // and the application serves. Under a web server this runs on every
+        // request, so nothing is fetched here: ordinary routes never contact the
+        // provider, and the SSO routes fetch discovery when they are used.
+        $sso = new self();
+        if (PHP_SAPI === 'cli') {
+            try {
+                $sso->discover();
+            } catch (SsoProviderUnavailable) {
+                $sso->discoveryCache()->forget();
+                Log::warning('SSO: the identity provider could not be reached at start-up; serving anyway, '
+                    . 'and the SSO routes will fetch its discovery document when first used');
+            }
+        }
+        $unavailable = static fn ($response) => $response->error(
+            'SSO_PROVIDER_UNAVAILABLE', 'The identity provider could not be reached', 503);
+        Router::get('/auth/login', static function ($request, $response) use ($sso, $unavailable) {
+            try {
+                return $response->redirect($sso->login($request, $request->query['return_to'] ?? '/'));
+            } catch (SsoProviderUnavailable) {
+                return $unavailable($response);
+            }
         });
-        Router::get('/auth/callback', static function ($request, $response) use ($sso) {
+        Router::get('/auth/callback', static function ($request, $response) use ($sso, $unavailable) {
             try {
                 return $response->redirect($sso->callback($request)['return_to']);
+            } catch (SsoProviderUnavailable) {
+                return $unavailable($response);
             } catch (SsoError $e) {
                 return $response->json(['error' => 'SSO_CALLBACK_FAILED', 'message' => $e->getMessage()], 400);
             }

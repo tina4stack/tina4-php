@@ -14,7 +14,9 @@ TINA4_SSO_VERIFY=introspection
 ```
 
 When configured, Tina4 mounts `GET /auth/login`, `GET /auth/callback`, and
-`POST /auth/logout`. A route collision stops startup. Existing secured routes receive the
+`POST /auth/logout`. A route collision stops startup. A provider that cannot be reached at start-up only logs a warning: the
+application serves, ordinary routes never contact the provider, and the SSO routes answer 503
+`SSO_PROVIDER_UNAVAILABLE` until discovery succeeds (retried at most once a minute). Existing secured routes receive the
 normalized identity through `$request->user`; provider tokens stay inside reserved Session data.
 
 ```php
@@ -27,8 +29,8 @@ $identity = $sso->identity($request->session);
 Use a provider recipe only to find its standards-based issuer and client settings. The runtime API
 stays provider-neutral. `TINA4_SSO_VERIFY=introspection` (default) asks the provider's introspection endpoint and needs a
 client secret. `TINA4_SSO_VERIFY=jwks` verifies the ID token against the provider's published keys
-(RS256/ES256, strict sub/iss/aud/exp/nonce, `TINA4_SSO_CLOCK_SKEW` default 60, keys cached for
-`TINA4_SSO_JWKS_MAX_AGE` seconds, default 3600) and needs no secret;
+(RS256/ES256, strict sub/iss/aud/exp/nonce, `TINA4_SSO_CLOCK_SKEW` default 60, at most 300, keys cached for
+`TINA4_SSO_JWKS_MAX_AGE` seconds, default 3600, at most 86400; a larger or non-digit value fails configuration) and needs no secret;
 use it for providers without introspection, such as Microsoft Entra ID (claim map `{"roles":"roles"}`).
 It uses ext-openssl.
 

@@ -476,7 +476,7 @@ Auth::isIdentityPayload($payload): bool  // gate a login on this, not on validTo
 Auth::getPayload($token): ?array
 Auth::refreshToken($token, $expiresIn=null): ?string
 Auth::hashPassword($password, $salt=null, $iterations=260000): string  // PBKDF2-SHA256, $ delimiter
-Auth::checkPassword($password, $hash): bool
+Auth::checkPassword($password, $hash): bool  // a stored count must be plain digits from 1 to 5000000 (the MAX_PASSWORD_ITERATIONS constant), else false; hashPassword throws \ValueError outside that range
 Auth::validateApiKey($provided, $expected=null): bool  // reads TINA4_API_KEY from env
 Auth::authenticateRequest($headers, $secret=null, $algorithm=null): ?array  // Bearer JWT (scheme in any case), falls back to API key; refuses form tokens
 Auth::ensureDevSecret($cwd=null): ?string  // dev-secret bootstrap (run once at boot)
