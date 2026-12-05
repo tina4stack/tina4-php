@@ -188,7 +188,7 @@ class ResponseCache
             return [$request, $response];
         }
 
-        $cacheKey = $this->cacheKey($method, (string)($request->url ?? $request->path ?? '/'));
+        $cacheKey = $this->storedKey($method, (string)($request->url ?? $request->path ?? '/'), $request);
 
         $statusCode = $this->extractStatus($response);
         if (!in_array($statusCode, $this->statusCodes, true)) {
@@ -304,7 +304,7 @@ class ResponseCache
         $statusCode = $this->extractStatus($finalResponse);
         $ttl = $this->storeTtl($finalResponse);
         if (in_array($statusCode, $this->statusCodes, true) && $ttl > 0 && $this->mayStore($request, $finalResponse)) {
-            $this->backendImpl->set($this->cacheKey($method, $url), [
+            $this->backendImpl->set($this->storedKey($method, $url, $request), [
                 'body' => $this->extractBody($finalResponse),
                 'contentType' => $this->extractContentType($finalResponse),
                 'statusCode' => $statusCode,
@@ -404,23 +404,21 @@ class ResponseCache
             return null;
         }
 
-        $key = $this->cacheKey($method, $url);
-        $entry = $this->backendImpl->get($key);
-
-        if (!is_array($entry)) {
-            self::$misses++;
-            return null;
+        // A caller with credentials reads its own entry first. An entry stored
+        // for an anonymous request is public by construction and is still
+        // served to it (ADR-0020 rule 1); an entry stored for one credential is
+        // never served to anyone else, because no other caller can build its key.
+        $keys = [$this->cacheKey($method, $url)];
+        if ($request !== null && $this->credentialHash($request) !== null) {
+            array_unshift($keys, $this->storedKey($method, $url, $request));
         }
-
-        if (isset($entry['expiresAt']) && microtime(true) > $entry['expiresAt']) {
-            $this->backendImpl->delete($key);
-            self::$misses++;
-            return null;
+        $entry = null;
+        foreach ($keys as $key) {
+            if (($entry = $this->usableEntry($key, $request)) !== null) {
+                break;
+            }
         }
-
-        // RFC 9111 s4.1 — a stored response with Vary is only reusable when
-        // every nominated request header matches the request that stored it.
-        if ($request !== null && !$this->varyMatches($entry, $request)) {
+        if ($entry === null) {
             self::$misses++;
             return null;
         }
@@ -627,6 +625,69 @@ class ResponseCache
     private function cacheKey(string $method, string $url): string
     {
         return strtoupper($method) . ':' . $url;
+    }
+
+    /**
+     * The key a response to this request is stored under.
+     *
+     * The URL key for an anonymous request; for one with credentials, the URL
+     * key plus a hash of those credentials (see {@see credentialHash()}), so the
+     * entry can only be found again by a request carrying the same ones.
+     */
+    private function storedKey(string $method, string $url, ?object $request): string
+    {
+        $credential = $request === null ? null : $this->credentialHash($request);
+        return $this->cacheKey($method, $url) . ($credential === null ? '' : '#credential=' . $credential);
+    }
+
+    /**
+     * A hash of the credentials a request carries, or null for an anonymous one.
+     *
+     * ADR-0020 rule 1 (amended 2026-12-05): a stored response to a request that
+     * carried credentials is only ever served to that same credential. The
+     * credentials are the Authorization header (a Bearer token or the API key)
+     * and a session that holds an authenticated identity: a live SSO identity or
+     * a login token, the same two session slots the auth gate reads. Only this
+     * SHA-256 digest enters the cache key, never the raw value. A cookie whose
+     * session holds neither is anonymous, and its responses keep the old rules.
+     */
+    private function credentialHash(object $request): ?string
+    {
+        $parts = [];
+        $authorization = $this->headerValue($request, 'Authorization');
+        if ($authorization !== null) {
+            $parts[] = "authorization\0" . $authorization;
+        }
+        $session = $request->session ?? null;
+        if ($session instanceof \Tina4\Session && ($session->get('_tina4_sso') || $session->get('token'))) {
+            $sessionId = $session->getSessionId();
+            if ($sessionId !== '') {
+                $parts[] = "session\0" . $sessionId;
+            }
+        }
+        if ($parts === []) {
+            return null;
+        }
+        return hash('sha256', "tina4-response-cache\0" . implode("\0", $parts));
+    }
+
+    /**
+     * The entry under $key when it is fresh and its Vary matches, else null.
+     * An expired entry is deleted on the way.
+     */
+    private function usableEntry(string $key, ?object $request): ?array
+    {
+        $entry = $this->backendImpl->get($key);
+        if (!is_array($entry)) {
+            return null;
+        }
+        if (isset($entry['expiresAt']) && microtime(true) > $entry['expiresAt']) {
+            $this->backendImpl->delete($key);
+            return null;
+        }
+        // RFC 9111 s4.1 — a stored response with Vary is only reusable when
+        // every nominated request header matches the request that stored it.
+        return ($request === null || $this->varyMatches($entry, $request)) ? $entry : null;
     }
 
     // ── RFC 9111 conformance (shared-cache rules) ────────────────
