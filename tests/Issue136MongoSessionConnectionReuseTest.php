@@ -118,7 +118,7 @@ PHP);
     {
         preg_match('#^mongodb://[^:/?@]+(?::(\d+))?#', $this->mongoUri, $m);
         $server = \TestServer::startScript($this->projectDir . '/index.php', [], [
-            'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
+            ...\ChildEnv::platform(), 'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
             'TMPDIR' => sys_get_temp_dir(),
             'TINA4_DEBUG' => 'false',
             'TINA4_SECRET' => 'tina4-php-test-suite-secret-0123456789abcdef',

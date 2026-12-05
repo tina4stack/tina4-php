@@ -145,7 +145,7 @@ LISTENER;
             $descriptors,
             $this->pipes,
             null,
-            ['TINA4_ACCEPT_LOG' => $this->countFile, 'TINA4_PARENT_PID' => (string)getmypid()]
+            [...\ChildEnv::platform(), 'TINA4_ACCEPT_LOG' => $this->countFile, 'TINA4_PARENT_PID' => (string)getmypid()]
         );
 
         if (!is_resource($process)) {

@@ -88,9 +88,12 @@ class SqlitePathContractTest extends TestCase
             umask($old);
         }
         $parent = getcwd() . '/sub/dir';
-        $this->assertSame($parent . '/app.db', $resolved);
+        // Compare paths, not slash style (the resolver joins natively on Windows).
+        $this->assertSame(str_replace(chr(92), '/', $parent . '/app.db'), str_replace(chr(92), '/', $resolved));
         $this->assertDirectoryExists($parent, 'parent dir auto-created under cwd');
-        $this->assertSame(0775, fileperms($parent) & 0777, 'parent created with mode 0775');
+        if (PHP_OS_FAMILY !== 'Windows') { // mode bits are POSIX-only; Windows directories carry ACLs
+            $this->assertSame(0775, fileperms($parent) & 0777, 'parent created with mode 0775');
+        }
     }
 
     public function testRelativeEscapingCwdIsRefusedNoMkdir(): void

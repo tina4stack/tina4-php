@@ -57,7 +57,7 @@ class MongoQueueDeadLetterLiveTest extends TestCase
             $this->markTestSkipped('mongo client (ext-mongodb / mongodb library) not installed — skipping live Mongo queue dead-letter test');
         }
 
-        $this->mongoUri = getenv('TINA4_MONGO_URI') ?: 'mongodb://localhost:27017';
+        $this->mongoUri = \ServiceEnv::mongoUri();
         if (!$this->mongoReachable($this->mongoUri)) {
             $this->markTestSkipped('mongo not reachable at ' . $this->mongoUri . ' — skipping live Mongo queue dead-letter test');
         }

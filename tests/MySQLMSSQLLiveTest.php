@@ -80,28 +80,27 @@ class MySQLMSSQLLiveTest extends TestCase
 
     private static function mssqlHost(): string
     {
-        return getenv('TINA4_TEST_MSSQL_HOST') ?: 'localhost';
+        return \MssqlTestEnv::host();
     }
 
     private static function mssqlPort(): int
     {
-        return (int) (getenv('TINA4_TEST_MSSQL_PORT') ?: 1433);
+        return \MssqlTestEnv::port();
     }
 
     private static function mssqlUser(): string
     {
-        return getenv('TINA4_TEST_MSSQL_USERNAME') ?: 'sa';
+        return \MssqlTestEnv::username();
     }
 
     private static function mssqlPass(): string
     {
-        $p = getenv('TINA4_TEST_MSSQL_PASSWORD');
-        return $p !== false ? $p : 'TinaSQL123!Secure';
+        return \MssqlTestEnv::password();
     }
 
     private static function mssqlDb(): string
     {
-        return getenv('TINA4_TEST_MSSQL_DB') ?: 'tina4_test';
+        return \MssqlTestEnv::database();
     }
 
     /** TCP-reachability probe — identical intent to PgTestEnv::reachable(). */
@@ -252,7 +251,7 @@ class MySQLMSSQLLiveTest extends TestCase
         }
 
         $db = new Database(
-            sprintf('mssql://%s:%d/%s', $host, $port, self::mssqlDb()),
+            \MssqlTestEnv::url(),
             null,
             self::mssqlUser(),
             self::mssqlPass()

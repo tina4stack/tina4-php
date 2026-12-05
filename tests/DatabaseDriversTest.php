@@ -95,21 +95,12 @@ class DatabaseDriversTest extends TestCase
     /** A reachable MSSQL connection URL, or null when nothing is listening. */
     private static function resolveMssqlUrl(): ?string
     {
-        $url = getenv('TINA4_TEST_MSSQL_URL');
-        if ($url !== false && $url !== '') {
-            return $url;
-        }
-
-        $host = self::testHost('TINA4_TEST_MSSQL_HOST');
-        $port = self::testPort('TINA4_TEST_MSSQL_PORT', 1433);
-        if (!self::tcpReachable($host, $port)) {
+        // The one shared coordinate (canonical URL first, then the parts),
+        // so a URL option such as trustServerCertificate always rides along.
+        if (getenv('TINA4_TEST_MSSQL_URL') === false && !\MssqlTestEnv::reachable()) {
             return null;
         }
-        $user = self::testHost('TINA4_TEST_MSSQL_USERNAME', 'sa');
-        $pass = self::testHost('TINA4_TEST_MSSQL_PASSWORD', 'TinaSQL123!Secure');
-        $db = self::testHost('TINA4_TEST_MSSQL_DB', 'tina4_test');
-
-        return sprintf('mssql://%s:%s@%s:%d/%s', rawurlencode($user), rawurlencode($pass), $host, $port, $db);
+        return \MssqlTestEnv::urlWithCredentials();
     }
 
     // ── Extension Detection ──────────────────────────────────────────
@@ -536,8 +527,8 @@ class DatabaseDriversTest extends TestCase
         if ($url === null) {
             $this->markTestSkipped('[needs:mssql] ' . sprintf(
                 'MSSQL not reachable at %s:%d — skip live MSSQL test',
-                self::testHost('TINA4_TEST_MSSQL_HOST'),
-                self::testPort('TINA4_TEST_MSSQL_PORT', 1433)
+                \MssqlTestEnv::host(),
+                \MssqlTestEnv::port()
             ));
         }
 
@@ -638,8 +629,8 @@ class DatabaseDriversTest extends TestCase
         if ($url === null) {
             $this->markTestSkipped('[needs:mssql] ' . sprintf(
                 'MSSQL not reachable at %s:%d — skip live factory test',
-                self::testHost('TINA4_TEST_MSSQL_HOST'),
-                self::testPort('TINA4_TEST_MSSQL_PORT', 1433)
+                \MssqlTestEnv::host(),
+                \MssqlTestEnv::port()
             ));
         }
 

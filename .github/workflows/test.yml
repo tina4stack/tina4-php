@@ -188,6 +188,7 @@ jobs:
       TINA4_TEST_PG_PASSWORD: tina4
       TINA4_TEST_PG_DB: tina4_php
       TINA4_TEST_RABBITMQ_URL: amqp://guest:guest@localhost:5672
+      TINA4_TEST_S3_URL: http://localhost:9100
       TINA4_TEST_REDIS_AUTH_URL: redis://:s3cret@127.0.0.1:6381/0
       TINA4_MONGO_URI: mongodb://localhost:27017
       TINA4_TEST_MONGO_URI: mongodb://localhost:27017
@@ -649,7 +650,7 @@ jobs:
             tests/DatabaseDriversTest.php tests/BooleanParamBindingTest.php \
             tests/SchemaQualifiedTest.php tests/PdoFirebirdAdapterTest.php \
             tests/PdoFallbackFactoryTest.php tests/PdoFallbackParityTest.php \
-            tests/SessionDatabaseFirebirdTest.php"
+            tests/SessionDatabaseFirebirdTest.php tests/FirebirdLinkReleaseTest.php"
           failed=""
           for f in $files; do
             echo "::group::$f"

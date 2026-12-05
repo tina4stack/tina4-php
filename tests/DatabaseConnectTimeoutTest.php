@@ -221,7 +221,7 @@ final class DatabaseConnectTimeoutTest extends TestCase
         if (is_resource($child['proc'])) {
             $status = proc_get_status($child['proc']);
             if ($status['running'] === true) {
-                proc_terminate($child['proc'], SIGKILL);
+                proc_terminate($child['proc'], \PosixSignal::KILL);
             }
             proc_close($child['proc']);
         }

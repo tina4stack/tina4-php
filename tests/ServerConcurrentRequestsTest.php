@@ -44,7 +44,7 @@ class ServerConcurrentRequestsTest extends TestCase
     protected function setUp(): void
     {
         if (!function_exists('pcntl_fork')) {
-            $this->markTestSkipped('ext-pcntl is not installed, so per-request forking cannot be exercised here');
+            $this->markTestSkipped('[needs:os=posix] per-request forking is a POSIX-only server mode (pcntl_fork), absent on Windows');
         }
         $this->appDir = \TempPath::dir('tina4_concurrency_');
     }
@@ -127,9 +127,9 @@ PHP);
             if ($status['running'] ?? false) {
                 // Kill the group: the server may have request children of its own.
                 if (function_exists('posix_kill')) {
-                    @posix_kill($status['pid'], SIGTERM);
+                    @posix_kill($status['pid'], \PosixSignal::TERM);
                 }
-                proc_terminate($this->proc, SIGTERM);
+                proc_terminate($this->proc, \PosixSignal::TERM);
             }
             @proc_close($this->proc);
             $this->proc = null;
@@ -159,7 +159,7 @@ PHP);
     private function startBlockingRequest()
     {
         $cmd = sprintf('curl -s -o /dev/null --max-time 30 http://127.0.0.1:%d/blocking', $this->port);
-        $proc = proc_open($cmd, [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $p);
+        $proc = proc_open($cmd, [1 => ['file', \Tina4\Shell::nullDevice(), 'w'], 2 => ['file', \Tina4\Shell::nullDevice(), 'w']], $p);
         usleep(700000);   // let it reach the handler and start sleeping
         return $proc;
     }

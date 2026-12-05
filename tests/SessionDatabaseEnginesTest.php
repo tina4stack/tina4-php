@@ -963,15 +963,15 @@ class SessionDatabaseEnginesTest extends TestCase
         ];
 
         if ($this->opportunisticEnginesWithoutDrivers() === []) {
-            $mssqlHost = getenv('TINA4_TEST_MSSQL_HOST') ?: '127.0.0.1';
-            $mssqlPort = (int)(getenv('TINA4_TEST_MSSQL_PORT') ?: 1433);
-            $mssqlDatabase = getenv('TINA4_TEST_MSSQL_DB') ?: 'tina4_test';
+            $mssqlHost = \MssqlTestEnv::host();
+            $mssqlPort = \MssqlTestEnv::port();
+            $mssqlDatabase = \MssqlTestEnv::database();
 
             $engines[] = [
                 'name' => 'mssql',
-                'url' => sprintf('mssql://%s:%d/%s', $mssqlHost, $mssqlPort, $mssqlDatabase),
-                'username' => getenv('TINA4_TEST_MSSQL_USERNAME') ?: 'sa',
-                'password' => getenv('TINA4_TEST_MSSQL_PASSWORD') ?: '',
+                'url' => \MssqlTestEnv::url(),
+                'username' => \MssqlTestEnv::username(),
+                'password' => \MssqlTestEnv::password(),
                 'host' => $mssqlHost,
                 'port' => $mssqlPort,
                 'dsn' => sprintf('dblib:host=%s:%d;dbname=%s', $mssqlHost, $mssqlPort, $mssqlDatabase),

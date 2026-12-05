@@ -2561,7 +2561,9 @@ DOCKERFILE;
 
         if ($isProduction) {
             // Check for FrankenPHP only when --production is explicitly requested
-            $frankenphp = trim(shell_exec('which frankenphp 2>/dev/null') ?? '');
+            $frankenphp = trim(shell_exec(
+                (PHP_OS_FAMILY === 'Windows' ? 'where frankenphp ' : 'which frankenphp ') . \Tina4\Shell::discardStderr()
+            ) ?? '');
             if (!empty($frankenphp)) {
                 $serverName = 'frankenphp';
                 $useFrankenPHP = true;
@@ -5719,10 +5721,15 @@ function tina4Which(string $name): ?string
     if ($path === false || $path === '') {
         return null;
     }
+    $isWindows = PHP_OS_FAMILY === 'Windows';
     $exts = [''];
-    if (PHP_OS_FAMILY === 'Windows') {
+    if ($isWindows) {
+        // On Windows the PATHEXT extension IS what makes a file runnable, and
+        // PHP's is_executable() answers true for .exe only - so composer.bat,
+        // npm.cmd and friends were never found. A bare name with no extension
+        // (e.g. composer's POSIX shell script) is not runnable by cmd.exe.
         $pathext = getenv('PATHEXT') ?: '.EXE;.CMD;.BAT;.COM';
-        $exts = array_merge([''], explode(';', $pathext));
+        $exts = array_values(array_filter(explode(';', $pathext), static fn ($ext) => $ext !== ''));
     }
     foreach (explode(PATH_SEPARATOR, $path) as $dir) {
         if ($dir === '') {
@@ -5730,7 +5737,7 @@ function tina4Which(string $name): ?string
         }
         foreach ($exts as $ext) {
             $candidate = rtrim($dir, '/\\') . DIRECTORY_SEPARATOR . $name . $ext;
-            if (is_file($candidate) && is_executable($candidate)) {
+            if (is_file($candidate) && ($isWindows || is_executable($candidate))) {
                 return $candidate;
             }
         }
@@ -6239,7 +6246,9 @@ function tina4LintRunPhpcs(string $phpcs, array $files, bool $fix): void
 function tina4LintRelativePath(string $path, string $root): string
 {
     $prefix = rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
-    return str_starts_with($path, $prefix) ? substr($path, strlen($prefix)) : $path;
+    $relative = str_starts_with($path, $prefix) ? substr($path, strlen($prefix)) : $path;
+    // Report project paths one way on every OS (src/Bad.php, never src\Bad.php).
+    return str_replace('\\', '/', $relative);
 }
 
 /**

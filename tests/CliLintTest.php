@@ -135,14 +135,14 @@ class CliLintTest extends TestCase
     private function phpLint(string $file): int
     {
         $cmd = escapeshellarg(PHP_BINARY) . ' -n -l ' . escapeshellarg($file);
-        @exec($cmd . ' 2>/dev/null', $_, $code);
+        @exec($cmd . ' ' . \Tina4\Shell::discardStderr(), $_, $code);
         return $code;
     }
 
     /** Skip loudly (with a machine-readable reason) if composer is genuinely absent. */
     private function requireComposer(): void
     {
-        $which = trim((string)@shell_exec('command -v composer 2>/dev/null'));
+        $which = trim((string)@shell_exec((PHP_OS_FAMILY === 'Windows' ? 'where composer' : 'command -v composer') . ' ' . \Tina4\Shell::discardStderr()));
         if ($which === '') {
             $this->markTestSkipped('[needs:composer] composer not on PATH — required for the on-demand phpcs install');
         }

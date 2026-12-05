@@ -65,6 +65,7 @@
     "RABBITMQ": ["URL", "HOST", "PORT"],
     "MQTT": ["URL", "AUTH_URL", "TLS_URL", "EMQX_URL", "USERNAME", "PASSWORD", "CA_FILE"],
     "NATS": ["URL"],
+    "S3": ["URL"],
     "SMTP": ["HOST", "PORT"],
     "IMAP": ["HOST", "PORT"],
     "MAIL_TLS": ["HOST", "CA_FILE"],

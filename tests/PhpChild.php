@@ -105,7 +105,7 @@ final class PhpChild
         $kept = [];
         foreach (explode("\n", (string)file_get_contents($source)) as $line) {
             if (preg_match('/^\s*(?:zend_)?extension\s*=\s*"?([^"\s;]+)/i', $line, $match) === 1) {
-                $name = strtolower((string)preg_replace('/\.so$/i', '', basename($match[1])));
+                $name = self::extensionName($match[1]);
                 if (in_array($name, $extensions, true)) {
                     continue;   // this line loads a target - drop it
                 }
@@ -139,10 +139,7 @@ final class PhpChild
         }
 
         $extension = strtolower($extension);
-        $scanDir = trim(PHP_CONFIG_FILE_SCAN_DIR);
-        $files = $scanDir !== '' && is_dir($scanDir)
-            ? (array)glob(rtrim($scanDir, '/') . '/*.ini')
-            : [];
+        $files = self::scannedIniFiles();
         $loadedIni = php_ini_loaded_file();
         if ($loadedIni !== false) {
             $files[] = $loadedIni;
@@ -154,7 +151,7 @@ final class PhpChild
                 continue;
             }
             foreach ($matches[1] as $name) {
-                if (strtolower((string)preg_replace('/\.so$/i', '', basename($name))) === $extension) {
+                if (self::extensionName($name) === $extension) {
                     return true;
                 }
             }
@@ -193,19 +190,14 @@ final class PhpChild
     {
         $extensions = array_map('strtolower', $extensions);
         $target = self::temporaryDirectory('conf.d');
-        $source = trim(PHP_CONFIG_FILE_SCAN_DIR);
-        if ($source === '' || !is_dir($source)) {
-            return $target;   // this build has no scan dir; an empty one is faithful
-        }
 
-        foreach ((array)glob(rtrim($source, '/') . '/*.ini') as $file) {
-            $file = (string)$file;
+        foreach (self::scannedIniFiles() as $file) {
             $body = (string)@file_get_contents($file);
 
             $loaded = [];
             if (preg_match_all('/^\s*(?:zend_)?extension\s*=\s*"?([^"\s;]+)/mi', $body, $matches)) {
                 foreach ($matches[1] as $name) {
-                    $loaded[] = strtolower((string)preg_replace('/\.so$/i', '', basename($name)));
+                    $loaded[] = self::extensionName($name);
                 }
             }
 
@@ -216,6 +208,42 @@ final class PhpChild
         }
 
         return $target;
+    }
+
+    /**
+     * The extension an `extension=` value names: `pgsql`, `pgsql.so`,
+     * `/usr/lib/php/pgsql.so` and Windows' `php_pgsql.dll` are all `pgsql`.
+     */
+    private static function extensionName(string $value): string
+    {
+        $name = strtolower(basename(str_replace('\\', '/', $value)));
+        $name = (string)preg_replace('/\.(so|dll)$/', '', $name);
+
+        return (string)preg_replace('/^php_/', '', $name);
+    }
+
+    /**
+     * The additional .ini files THIS process actually parsed.
+     *
+     * php_ini_scanned_files() is the truth; PHP_CONFIG_FILE_SCAN_DIR is only the
+     * compile-time default. A PHP_INI_SCAN_DIR in the environment replaces that
+     * default (a Windows box loading ext-mongodb from a private conf.d does
+     * exactly this), and reading the constant there saw an empty conf.d, so the
+     * child lost every extension the parent's real conf.d loads.
+     *
+     * @return string[]
+     */
+    private static function scannedIniFiles(): array
+    {
+        $list = php_ini_scanned_files();
+        if ($list === false || trim($list) === '') {
+            return [];   // this build parsed no conf.d; an empty one is faithful
+        }
+
+        return array_values(array_filter(
+            array_map('trim', explode(',', $list)),
+            static fn (string $file): bool => $file !== '' && is_file($file)
+        ));
     }
 
     /**

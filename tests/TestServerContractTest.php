@@ -84,15 +84,21 @@ final class TestServerContractTest extends TestCase
 
     public function testTheTrackedProcessIsPhpItselfNotAShellWrapper(): void
     {
-        if (!is_dir('/proc') && stripos(PHP_OS_FAMILY, 'darwin') === false) {
-            self::markTestSkipped('needs a POSIX process table to inspect');
-        }
 
         $server = TestServer::start(self::router());
         try {
             self::assertGreaterThan(0, $server->pid, 'no pid was captured for the server');
 
-            $cmdline = trim((string)@shell_exec('ps -o command= -p ' . (int)$server->pid . ' 2>/dev/null'));
+            // The process table, asked the way each OS answers: ps, or on
+            // Windows the CIM Win32_Process record for that pid.
+            $cmdline = PHP_OS_FAMILY === 'Windows'
+                ? trim((string)@shell_exec(
+                    'powershell -NoProfile -Command "(Get-CimInstance Win32_Process -Filter \'ProcessId='
+                    . (int)$server->pid . '\').CommandLine"'
+                ))
+                : trim((string)@shell_exec('ps -o command= -p ' . (int)$server->pid . ' 2>/dev/null'));
+            // Windows quotes each argv element in the recorded command line.
+            $cmdline = str_replace('"', '', $cmdline);
             self::assertNotSame('', $cmdline, "pid {$server->pid} was not in the process table");
 
             // This is the whole point of the `exec ` prefix: without it proc_open's

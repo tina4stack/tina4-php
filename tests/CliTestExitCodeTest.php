@@ -55,6 +55,9 @@ class CliTestExitCodeTest extends TestCase
         if (!is_dir($dir)) {
             return;
         }
+        // The vendor link goes first, by name: a Windows junction answers
+        // false to both is_link() and is_dir(), so the loop below cannot tell.
+        \TestLink::remove($dir . '/vendor');
         foreach (scandir($dir) as $item) {
             if ($item === '.' || $item === '..') {
                 continue;
@@ -176,7 +179,7 @@ class CliTestExitCodeTest extends TestCase
      */
     private function makePhpunitProject(bool $passing): void
     {
-        symlink(dirname(__DIR__) . '/vendor', $this->tmpDir . '/vendor');
+        \TestLink::directory(dirname(__DIR__) . '/vendor', $this->tmpDir . '/vendor');
 
         file_put_contents(
             $this->tmpDir . '/phpunit.xml',

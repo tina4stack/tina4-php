@@ -66,9 +66,9 @@ class ServerRequestLimitsTest extends TestCase
         if (is_resource($this->proc)) {
             $status = proc_get_status($this->proc);
             if (($status['running'] ?? false) && function_exists('posix_kill')) {
-                @posix_kill($status['pid'], SIGTERM);
+                @posix_kill($status['pid'], \PosixSignal::TERM);
             }
-            proc_terminate($this->proc, SIGTERM);
+            proc_terminate($this->proc, \PosixSignal::TERM);
             @proc_close($this->proc);
             $this->proc = null;
         }

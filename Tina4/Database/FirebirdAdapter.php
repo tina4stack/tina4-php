@@ -95,6 +95,23 @@ class FirebirdAdapter implements DatabaseAdapter
      * per physical link is the contract — which is what this count is for.
      */
     private static array $linkRefs = [];
+    /**
+     * @var resource|null The native link this process opened MOST RECENTLY.
+     *
+     * ext-interbase also keeps that link as its "default link" (the one an
+     * argument-less ibase_query()/ibase_close() would use), and that hold is an
+     * extra reference: ibase_close($link) then only drops a reference instead
+     * of closing (php-firebird 5.x: `GC_REFCOUNT < 4 ? close : delete`), so the
+     * attachment outlived every Tina4 holder. Its compiled statements kept their
+     * tables in use, and the next DDL on those tables from any other connection
+     * waited forever (both drivers use a WAIT lock policy). MEASURED on Windows
+     * 11 / PHP 8.4.8 ZTS / ext-interbase 5.0.2 against Firebird 5.0.2: after the
+     * last close() the attachment stayed in MON$ATTACHMENTS until the process
+     * opened another link, which is what hung the PHP suite at
+     * FirebirdWriteVisibilityTest. Tracked so the final release can drop that
+     * default-link hold too, and only when the default link is ours.
+     */
+    private static mixed $lastOpenedLink = null;
     /** @var string|null This instance's key into self::$linkRefs (null once released). */
     private ?string $linkSig = null;
     /** @var int Rows affected by the most recent write (ibase_affected_rows, best-effort). */
@@ -213,6 +230,7 @@ class FirebirdAdapter implements DatabaseAdapter
         }
 
         $this->db = $conn;
+        self::$lastOpenedLink = $conn;
 
         // Register this instance as a holder of the (possibly shared) link.
         $sig = implode("\x00", [
@@ -252,6 +270,16 @@ class FirebirdAdapter implements DatabaseAdapter
         if ($this->db !== null) {
             $closeFn = $this->fn . 'close';
             @$closeFn($this->db);
+            if (self::$lastOpenedLink === $this->db) {
+                // Still open after the explicit close: the driver's default-link
+                // hold is the last reference (see $lastOpenedLink). The
+                // argument-less close releases exactly that hold, and the link
+                // is ours, so no other holder's connection is touched.
+                if (is_resource($this->db)) {
+                    @$closeFn();
+                }
+                self::$lastOpenedLink = null;
+            }
         }
     }
 

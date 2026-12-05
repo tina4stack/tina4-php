@@ -171,8 +171,34 @@ class SessionTtlUnitsTest extends TestCase
      * the operator asked for into a 30-day one. Asking the server for the
      * remaining ttl makes that visible.
      */
+    /**
+     * Past 30 days a TTL goes to memcached as an absolute unix time, read
+     * against the SERVER's clock. memcached keeps its own "now" (start time +
+     * a monotonic timer), so when the host clock is stepped after it started
+     * (a container VM resuming) the two disagree: measured 219-292s on the
+     * Windows lab. The remaining-TTL check then measures the drift, not the
+     * handler, so the case says so instead of failing.
+     */
+    private function requireServerClockInSync(): void
+    {
+        $sock = fsockopen($this->host, $this->port, $errNo, $errStr, 3);
+        fwrite($sock, "stats\r\n");
+        $stats = '';
+        while (($line = fgets($sock)) !== false && trim($line) !== 'END') {
+            $stats .= $line;
+        }
+        fclose($sock);
+        if (preg_match('/STAT time (\d+)/', $stats, $matches) === 1 && abs((int) $matches[1] - time()) > 2) {
+            $this->markTestSkipped(
+                '[needs:memcached-clock-in-sync] the memcached server clock is ' . ((int) $matches[1] - time())
+                . 's off this host, so an absolute exptime cannot be checked against it'
+            );
+        }
+    }
+
     public function testSessionTtlAboveTheMemcachedThirtyDayBoundarySurvives(): void
     {
+        $this->requireServerClockInSync();
         foreach ([self::MAX_RELATIVE_EXPTIME + 1, 5184000] as $overTheBoundary) {
             $sessionId = $this->newSessionId('over');
             $this->handler->write($sessionId, ['seeded' => true], $overTheBoundary);

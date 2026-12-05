@@ -48,7 +48,7 @@ class CliDelegatedCommandsTest extends TestCase
 
     protected function tearDown(): void
     {
-        foreach (['clientbin/tina4', 'argv.txt', 'guard.txt'] as $file) {
+        foreach (['clientbin/tina4', 'clientbin/tina4.cmd', 'recorder.php', 'argv.txt', 'guard.txt'] as $file) {
             @unlink($this->tmpDir . '/' . $file);
         }
         @rmdir($this->tmpDir . '/clientbin');
@@ -111,6 +111,24 @@ class CliDelegatedCommandsTest extends TestCase
         $client = $dir . '/tina4';
         $argvFile = $this->tmpDir . '/argv.txt';
         $guardFile = $this->tmpDir . '/guard.txt';
+        if (PHP_OS_FAMILY === 'Windows') {
+            // Windows runs no #!/bin/sh script: the same real program is a
+            // tina4.cmd (a PATHEXT executable) that hands its argv to php,
+            // which records it exactly as the shell script does.
+            $recorder = $this->tmpDir . '/recorder.php';
+            $argvExport = var_export($argvFile, true);
+            $guardExport = var_export($guardFile, true);
+            file_put_contents($recorder, <<<PHP
+            <?php
+            foreach (array_slice(\$argv, 1) as \$arg) { file_put_contents({$argvExport}, \$arg . "\\n", FILE_APPEND); }
+            file_put_contents({$guardExport}, getenv('TINA4_CLI_DELEGATED') . "\\n");
+            echo 'REAL-CLIENT-RAN ' . implode(' ', array_slice(\$argv, 1)) . "\\n";
+            exit({$exitCode});
+            PHP);
+            $php = PHP_BINARY;
+            file_put_contents($client . '.cmd', "@echo off\r\n\"{$php}\" \"{$recorder}\" %*\r\nexit /b %ERRORLEVEL%\r\n");
+            return $dir;
+        }
         file_put_contents($client, <<<SH
         #!/bin/sh
         for arg in "\$@"; do printf "%s\\n" "\$arg" >> "{$argvFile}"; done

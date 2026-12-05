@@ -99,9 +99,13 @@ final class TestServer
 
         // `exec` replaces the /bin/sh wrapper with php itself — see the class docblock.
         // Windows has no /bin/sh: an argv array runs php directly (no shell at all).
+        // `-d error_log=`: the child logs to its own stderr (captured in log()),
+        // whatever error_log file this host's php.ini names (this Windows box's
+        // php.ini sends it to a php_errors.log file, so a test reading
+        // the server's log saw nothing).
         $cmd = PHP_OS_FAMILY === 'Windows'
-            ? [PHP_BINARY, '-S', '127.0.0.1:' . $port, $router]
-            : 'exec ' . escapeshellarg(PHP_BINARY) . ' -S 127.0.0.1:' . $port . ' ' . escapeshellarg($router);
+            ? [PHP_BINARY, '-d', 'error_log=', '-S', '127.0.0.1:' . $port, $router]
+            : 'exec ' . escapeshellarg(PHP_BINARY) . ' -d error_log= -S 127.0.0.1:' . $port . ' ' . escapeshellarg($router);
 
         return self::launch($cmd, $port, $env, $cwd ?? dirname($router));
     }
@@ -127,10 +131,15 @@ final class TestServer
     {
         $port = self::freePort();
 
-        $cmd = 'exec ' . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($script) . ' ' . $port;
+        // Same split as start(): `exec` is a POSIX shell builtin, and cmd.exe has
+        // none, so on Windows the argv array runs php directly with no shell.
+        $argv = [PHP_BINARY, '-d', 'error_log=', $script, (string)$port];
         foreach ($args as $arg) {
-            $cmd .= ' ' . escapeshellarg((string)$arg);
+            $argv[] = (string)$arg;
         }
+        $cmd = PHP_OS_FAMILY === 'Windows'
+            ? $argv
+            : 'exec ' . implode(' ', array_map('escapeshellarg', $argv));
 
         return self::launch($cmd, $port, $env, $cwd ?? dirname($script));
     }

@@ -73,7 +73,7 @@ final class BootRefusalDoesNotLeakTest extends TestCase
     private function env(string $secret): array
     {
         return [
-            'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
+            ...\ChildEnv::platform(), 'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
             'TMPDIR' => sys_get_temp_dir(),
             'TINA4_DEBUG' => 'false',
             'TINA4_AUTO_MIGRATE' => 'false',

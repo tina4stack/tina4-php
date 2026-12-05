@@ -116,7 +116,7 @@ class BackgroundOverlapTest extends TestCase
         ];
 
         $environment = [
-            'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
+            ...\ChildEnv::platform(), 'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
             'HOME' => getenv('HOME') ?: sys_get_temp_dir(),
             'TINA4_NO_BROWSER' => 'true', // a hand-built env inherits nothing: never open a browser
             // Boot the server directly (no tina4 CLI in a test), keep it quiet,
@@ -130,7 +130,7 @@ class BackgroundOverlapTest extends TestCase
 
         $process = proc_open(
             $command,
-            [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
+            [1 => ['file', \Tina4\Shell::nullDevice(), 'w'], 2 => ['file', \Tina4\Shell::nullDevice(), 'w']],
             $pipes,
             dirname(__DIR__),
             $environment
@@ -158,7 +158,7 @@ class BackgroundOverlapTest extends TestCase
             // array form above puts no shell in between, so the group is the
             // TEST RUNNER's own group — a negative-pid kill would take phpunit
             // (and the shell that started it) down with it.
-            proc_terminate($process, SIGKILL);
+            proc_terminate($process, \PosixSignal::KILL);
             proc_close($process);
         }
     }

@@ -137,7 +137,7 @@ class DevReloadWsTest extends TestCase
         // starts the server, so register the route the same way here.
         Router::websocket($path, function ($connection, $data, $event) {
         });
-        [$near, $far] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, 0);
+        [$near, $far] = \SocketPair::create();
         // Production records the raw peer at accept(); a socket pair has none,
         // so record the loopback peer a local browser would have.
         $peers = new \ReflectionProperty(Server::class, 'peerNames');
@@ -215,7 +215,7 @@ class DevReloadWsTest extends TestCase
     {
         Router::websocket('/__dev_reload', function ($connection, $data, $event) {
         });
-        [$near, $far] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, 0);
+        [$near, $far] = \SocketPair::create();
         $peers = new \ReflectionProperty(Server::class, 'peerNames');
         $peers->setValue($server, [(int) $near => $peer] + $peers->getValue($server));
 

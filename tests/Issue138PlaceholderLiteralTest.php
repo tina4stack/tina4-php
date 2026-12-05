@@ -116,6 +116,9 @@ class Issue138PlaceholderLiteralTest extends TestCase
             $need = str_starts_with($engine, 'firebird') ? 'firebird' : ($engine === 'odbc' ? 'runtime=odbc' : $engine);
             $this->markTestSkipped("[needs:{$need}] {$engine} not reachable here — set its TINA4_TEST_* variable");
         }
+        if ($engine === 'odbc') {
+            \OdbcHost::requireDriverFor(substr($url, strlen('odbc:///')));
+        }
         return $this->db = Database::create($url);
     }
 

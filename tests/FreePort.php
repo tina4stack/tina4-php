@@ -53,6 +53,31 @@ final class FreePort
      *                          a silent fallback to a guessed port is how the
      *                          flakiness above got in.
      */
+    /**
+     * A free port P whose companion P + $offset is free too (and <= 65535).
+     *
+     * A debug Tina4 server also opens its AI test port at port + 1000 and
+     * SKIPS it when that port is busy, so a test that needs the AI port must
+     * not take a P whose P + 1000 is held (or off the end of the range, which
+     * high ephemeral ports often are).
+     */
+    public static function getWithCompanion(int $offset): int
+    {
+        for ($attempt = 0; $attempt < 50; $attempt++) {
+            $port = self::get();
+            $companion = $port + $offset;
+            if ($companion > 65535) {
+                continue;
+            }
+            $probe = @stream_socket_server("tcp://0.0.0.0:{$companion}", $errno, $errstr);
+            if ($probe !== false) {
+                fclose($probe);
+                return $port;
+            }
+        }
+        throw new RuntimeException("no free port with a free companion at +{$offset}");
+    }
+
     public static function get(): int
     {
         $socket = @stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);

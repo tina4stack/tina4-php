@@ -204,17 +204,12 @@ class AdapterConformanceTest extends TestCase
 
     private static function mssqlReachable(): bool
     {
-        return self::tcpReachable(getenv('TINA4_TEST_MSSQL_HOST') ?: '127.0.0.1', (int) (getenv('TINA4_TEST_MSSQL_PORT') ?: 1433));
+        return self::tcpReachable(\MssqlTestEnv::host(), \MssqlTestEnv::port());
     }
 
     private static function mssqlDb(): Database
     {
-        $host = getenv('TINA4_TEST_MSSQL_HOST') ?: '127.0.0.1';
-        $port = (int) (getenv('TINA4_TEST_MSSQL_PORT') ?: 1433);
-        $dbName = getenv('TINA4_TEST_MSSQL_DB') ?: 'tina4_test';
-        $user = getenv('TINA4_TEST_MSSQL_USERNAME') ?: 'sa';
-        $pass = getenv('TINA4_TEST_MSSQL_PASSWORD') ?: 'TinaSQL123!Secure';
-        return new Database("mssql://{$host}:{$port}/{$dbName}", null, $user, $pass);
+        return new Database(\MssqlTestEnv::url(), null, \MssqlTestEnv::username(), \MssqlTestEnv::password());
     }
 
     private static function firebirdUrl(): string

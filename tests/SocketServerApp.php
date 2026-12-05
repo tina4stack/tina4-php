@@ -62,7 +62,9 @@ final class SocketServerApp
             register_shutdown_function(static fn () => self::stopAll());
         }
         $dir = \TempPath::dir('tina4_socket_app_');
-        $port = \FreePort::get();
+        // A debug server also opens its AI test port at port + 1000: reserve a
+        // port whose companion is free too, or that port is (rightly) skipped.
+        $port = ($env['TINA4_DEBUG'] ?? '') === 'true' ? \FreePort::getWithCompanion(1000) : \FreePort::get();
         mkdir($dir . '/src/routes', 0755, true);
         file_put_contents($dir . '/src/routes/app.php', $routes);
         $autoload = var_export(dirname(__DIR__) . '/vendor/autoload.php', true);
