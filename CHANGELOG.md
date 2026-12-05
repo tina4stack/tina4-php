@@ -11,6 +11,9 @@ https://tina4.com/php/36-releases
 ### Changed
 
 - A database connect timeout is decided on the monotonic clock as well as reported on it (as in Python, Ruby and Node); it was decided on the wall clock, so a wall-clock step turned a fast connect failure into a "timeout". `ConnectTimeoutTrait::connectTimeoutError()` no longer takes a wall-clock elapsed argument.
+- A route parameter never carries a `..` segment: `/files/..`, `/files/%2e%2e` and `/files/a%2F..` now get 404 instead of reaching a `/files/{name}` route with `..` in the parameter (same in all four frameworks).
+- New `Auth::needsRehash($hash)`: after the password check passes, it says whether the stored hash should be replaced with a fresh `Auth::hashPassword($password)` (it is not in the `pbkdf2_sha256$iterations$salt$hash` form, or uses fewer iterations than new hashes). The generated `/api/auth/login` route now does this.
+- `Tina4\Api` treats a path as an absolute URL only when it starts with `http://` or `https://`; `httpbin/x` is now joined to the base URL (it was sent as the URL itself).
 - **The gallery has moved to [tina4stack/tina4-demos](https://github.com/tina4stack/tina4-demos)** (ADR-0120) (the `php/` folder). If you deployed a gallery demo into `src/`, delete it; [`demos/README.md`](demos/README.md) lists the files. A deployed demo calls `Router::galleryRoutes()`, which is gone, so a demo left in `src/routes` stops the app at boot.
 - The package no longer ships `Tina4/gallery/`. The dashboard no longer serves `/__dev/api/gallery` or `/__dev/api/gallery/deploy`.
 - `Router::galleryRoutes()` is removed, with the debug exemption it gave: no route skips the auth gate because of how or where it was registered, in debug or not. `Router::getRoutes()` entries no longer carry a `gallery` key, and the Swagger document follows the same rule.
