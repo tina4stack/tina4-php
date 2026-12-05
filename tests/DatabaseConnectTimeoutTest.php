@@ -278,7 +278,8 @@ final class DatabaseConnectTimeoutTest extends TestCase
 
     public function testDriverTimeoutWordingWinsAtTheClockBoundary(): void
     {
-        // The driver's own clock expired a fraction before ours reached the
+        // ConnectTimeoutTrait::connectTimeoutError, reached through an adapter
+        // that uses the trait. The driver's own clock expired a fraction before ours reached the
         // bound: its timeout diagnosis still makes this the contract timeout.
         // The elapsed times are plain numbers handed to the pure decision; no
         // clock is read or set.
