@@ -28,7 +28,7 @@ class LandingPageDemosTest extends TestCase
     private const DEMOS_REPO = 'https://github.com/tina4stack/tina4-demos';
     private const PHP_DEMOS = self::DEMOS_REPO . '/tree/main/php';
 
-    /** Anything in a page script that would send a request. */
+    /** Anything on the page that would send a request (a script call, or an inline handler that makes one). */
     private const NETWORK_CALLS = '/\bfetch\s*\(|XMLHttpRequest|sendBeacon|EventSource|new\s+WebSocket|import\s*\(/';
 
     private string $projectDir = '';
@@ -82,11 +82,9 @@ class LandingPageDemosTest extends TestCase
     public function testTheLandingPageMakesNoNetworkCall(): void
     {
         $body = $this->landing();
-        preg_match_all('#<script\b[^>]*>(.*?)</script>#is', $body, $m);
-        $this->assertNotEmpty($m[1], 'the landing page still carries its star script');
-        foreach ($m[1] as $script) {
-            $this->assertDoesNotMatchRegularExpression(self::NETWORK_CALLS, $script);
-        }
+        // The whole page, not just its <script> elements: the Getting Started
+        // sample is the only other code on it, and it makes no such call either.
+        $this->assertDoesNotMatchRegularExpression(self::NETWORK_CALLS, $body);
         $this->assertStringNotContainsString('/__dev/api/', $body);
         $this->assertStringNotContainsStringIgnoringCase('<form', $body);
     }
