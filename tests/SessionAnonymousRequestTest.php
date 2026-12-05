@@ -119,7 +119,11 @@ class SessionAnonymousRequestTest extends TestCase
 
         $read = $this->rawRequest($server->port, '/read', ['Cookie: ' . $cookie]);
         $this->assertSame('user=alice', $read['body']);
-        $this->assertSame([], $read['setCookies'], 'a resumed session needs no new cookie');
+        $this->assertSame(
+            [$cookie],
+            array_map(static fn ($c) => explode(';', $c, 2)[0], $read['setCookies']),
+            'a resumed session is sent its cookie again, for the same id, so its expiry moves forward'
+        );
         $this->assertSame(1, $this->files($this->tina4Store));
     }
 
