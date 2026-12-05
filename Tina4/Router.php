@@ -680,7 +680,7 @@ class Router
     private static function matchInTable(string $method, string $path): ?array
     {
         foreach (self::$routes[$method] as $route) {
-            if (preg_match($route['regex'], $path, $matches) && !self::capturesParentSegment($matches)) {
+            if (self::routeMatches($route, $path, $matches)) {
                 $params = [];
 
                 // Extract named parameters with type casting
@@ -729,13 +729,20 @@ class Router
      * @return string[] e.g. ['GET', 'POST', 'HEAD', 'OPTIONS']
      */
     /**
-     * Whether a captured parameter, once decoded, has a ".." segment. Such a
-     * match is refused (404), as in Python, Ruby and Node: a parameter never
-     * carries a step up the directory tree ("/files/..", "/files/%2e%2e",
-     * "/files/a%2F..").
+     * Whether a route matches the path. A match whose captured parameter, once
+     * decoded, has a ".." segment is refused (404), as in Python, Ruby and Node:
+     * a parameter never carries a step up the directory tree ("/files/..",
+     * "/files/%2e%2e", "/files/a%2F..").
      *
-     * @param array<int|string, string> $matches The preg_match captures
+     * @param array<string, mixed>            $route   A compiled route
+     * @param array<int|string, string>|null $matches Filled with the captures
      */
+    private static function routeMatches(array $route, string $path, ?array &$matches): bool
+    {
+        return preg_match($route['regex'], $path, $matches) === 1 && !self::capturesParentSegment($matches);
+    }
+
+    /** @param array<int|string, string> $matches The preg_match captures */
     private static function capturesParentSegment(array $matches): bool
     {
         foreach (array_slice($matches, 1) as $group) {
@@ -767,7 +774,7 @@ class Router
                 continue;
             }
             foreach (self::$routes[$m] as $route) {
-                if (preg_match($route['regex'], $path, $matches) && !self::capturesParentSegment($matches)) {
+                if (self::routeMatches($route, $path, $matches)) {
                     $methods[] = $m;
                     break;
                 }
