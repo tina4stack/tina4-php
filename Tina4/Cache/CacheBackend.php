@@ -92,6 +92,20 @@ abstract class CacheBackend
     }
 
     /**
+     * Atomically add one to a counter and return the new value, creating it
+     * at 1 with the given TTL (seconds). Two processes incrementing the same
+     * key at once both count.
+     *
+     * Null when this backend has no atomic increment (the database and MongoDB
+     * backends, and the in-process ones); a caller that needs a count then has
+     * to read and write, which is not atomic across processes.
+     */
+    public function increment(string $key, int $ttl): ?int
+    {
+        return null;
+    }
+
+    /**
      * Remove expired entries and return the count removed.
      *
      * Network/driver backends (redis/valkey/memcached/mongo/database) expire

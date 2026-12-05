@@ -325,6 +325,31 @@ class RedisBackend extends CacheBackend
         }
     }
 
+    /**
+     * Atomic INCR. The key is first created at 0 with its TTL (SET NX EX), so
+     * the expiry is set in the same step that creates it and INCR keeps it.
+     */
+    public function increment(string $key, int $ttl): ?int
+    {
+        $fullKey = $this->prefix . $key;
+        $ttl = max(1, $ttl);
+        try {
+            if ($this->client !== null) {
+                $this->client->set($fullKey, '0', ['nx', 'ex' => $ttl]);
+                $value = $this->client->incr($fullKey);
+                return is_int($value) ? $value : null;
+            }
+            if ($this->useRaw) {
+                $this->respCommand('SET', $fullKey, '0', 'EX', (string)$ttl, 'NX');
+                $value = $this->respCommand('INCR', $fullKey);
+                return is_string($value) && ctype_digit($value) ? (int)$value : null;
+            }
+        } catch (\Throwable) {
+            // unreachable service: no count
+        }
+        return null;
+    }
+
     public function delete(string $key): bool
     {
         $fullKey = $this->prefix . $key;
