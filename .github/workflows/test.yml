@@ -650,7 +650,7 @@ jobs:
             tests/DatabaseDriversTest.php tests/BooleanParamBindingTest.php \
             tests/SchemaQualifiedTest.php tests/PdoFirebirdAdapterTest.php \
             tests/PdoFallbackFactoryTest.php tests/PdoFallbackParityTest.php \
-            tests/SessionDatabaseFirebirdTest.php"
+            tests/SessionDatabaseFirebirdTest.php tests/FirebirdLinkReleaseTest.php"
           failed=""
           for f in $files; do
             echo "::group::$f"
