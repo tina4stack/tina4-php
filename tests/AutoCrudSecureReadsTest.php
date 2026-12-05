@@ -138,7 +138,7 @@ class AutoCrudSecureReadsTest extends TestCase
         $this->assertSame('first row', json_decode($one->body, true)['name']);
     }
 
-    public function testAutocrudSecureReadsIsReportedInRouteListsAndSwagger(): void
+    public function testAutocrudSecureReadsShowsInRouteListsAndSwagger(): void
     {
         $this->registered(true);
         foreach (['/api/secure_read_item', '/api/secure_read_item/{id}'] as $path) {
