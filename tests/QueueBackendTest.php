@@ -1214,13 +1214,24 @@ class QueueBackendTest extends TestCase
     private const RABBIT_HOST = 'localhost';
     private const RABBIT_PORT = 5672;
 
+    /** A part of the canonical TINA4_TEST_RABBITMQ_URL (ADR-0038), or $default. */
+    private static function rabbitTest(string $part, string $default): string
+    {
+        $url = getenv('TINA4_TEST_RABBITMQ_URL');
+        $value = $url ? parse_url($url, match ($part) {
+            'host' => PHP_URL_HOST, 'port' => PHP_URL_PORT, 'user' => PHP_URL_USER, default => PHP_URL_PASS,
+        }) : null;
+
+        return ($value === null || $value === false || $value === '') ? $default : rawurldecode((string) $value);
+    }
+
     private function rabbitReachableOrSkip(): void
     {
-        $host = getenv('TINA4_RABBITMQ_HOST') ?: self::RABBIT_HOST;
-        $port = (int)(getenv('TINA4_RABBITMQ_PORT') ?: self::RABBIT_PORT);
+        $host = getenv('TINA4_RABBITMQ_HOST') ?: self::rabbitTest('host', self::RABBIT_HOST);
+        $port = (int)(getenv('TINA4_RABBITMQ_PORT') ?: self::rabbitTest('port', (string) self::RABBIT_PORT));
         $sock = @fsockopen($host, $port, $errno, $errstr, 1.5);
         if ($sock === false) {
-            $this->markTestSkipped("rabbitmq not reachable at {$host}:{$port} — skipping live RabbitMQ queue behaviour test");
+            $this->markTestSkipped("[needs:rabbitmq] rabbitmq not reachable at {$host}:{$port} — skipping live RabbitMQ queue behaviour test");
         }
         fclose($sock);
     }
@@ -1228,10 +1239,10 @@ class QueueBackendTest extends TestCase
     private function liveRabbitBackend(): RabbitMQBackend
     {
         $backend = new RabbitMQBackend([
-            'host' => getenv('TINA4_RABBITMQ_HOST') ?: self::RABBIT_HOST,
-            'port' => (int)(getenv('TINA4_RABBITMQ_PORT') ?: self::RABBIT_PORT),
-            'username' => getenv('TINA4_RABBITMQ_USERNAME') ?: 'guest',
-            'password' => getenv('TINA4_RABBITMQ_PASSWORD') ?: 'guest',
+            'host' => getenv('TINA4_RABBITMQ_HOST') ?: self::rabbitTest('host', self::RABBIT_HOST),
+            'port' => (int)(getenv('TINA4_RABBITMQ_PORT') ?: self::rabbitTest('port', (string) self::RABBIT_PORT)),
+            'username' => getenv('TINA4_RABBITMQ_USERNAME') ?: self::rabbitTest('user', 'guest'),
+            'password' => getenv('TINA4_RABBITMQ_PASSWORD') ?: self::rabbitTest('pass', 'guest'),
             'vhost' => getenv('TINA4_RABBITMQ_VHOST') ?: '/',
         ]);
         $backend->connect();
