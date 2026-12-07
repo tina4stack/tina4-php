@@ -441,6 +441,91 @@ class Router
     }
 
     /**
+     * Cap the request body of the last registered route at $bytes, in place
+     * of TINA4_MAX_UPLOAD_SIZE.
+     *
+     * Raise it on an upload route and keep the global cap small; lower it on a
+     * JSON endpoint. Zero means the route takes no body. The server applies it
+     * from the request head, before a body byte is read and before the auth
+     * gate (ADR-0121): a declared Content-Length over it is answered 413
+     * unread, a chunked body is counted against it as it arrives. Under
+     * php -S, PHP-FPM or Apache the host reads the body first, and its own
+     * limit (post_max_size, client_max_body_size, LimitRequestBody) still
+     * applies. Chained on any(), it reaches every method any() registered.
+     *
+     * @param mixed $bytes A whole number of bytes, zero or more
+     * @return $this
+     * @throws \InvalidArgumentException When $bytes is not an int of zero or more
+     *         (a negative number, a float, a numeric string, a bool or null)
+     */
+    public function maxBodySize(mixed $bytes): self
+    {
+        $limit = self::validBodyLimit($bytes);
+        foreach (self::$lastRouteTargets as [$m, $i]) {
+            self::$routes[$m][$i]['maxBodySize'] = $limit;
+        }
+        return $this;
+    }
+
+    /**
+     * The body cap of the route a request would reach, or null when that
+     * route sets none or no route matches (TINA4_MAX_UPLOAD_SIZE applies).
+     *
+     * The route is found the way dispatch finds it: the same method, the path
+     * as sent with the query string dropped, the same parameter matching, the
+     * HEAD-to-GET fallback, and no route at all for a path the trailing-slash
+     * redirect answers. The server asks this from the request head, before a
+     * body byte is read, so a request is never measured against one route and
+     * served by another.
+     *
+     * @param string $method  The request method
+     * @param string $rawPath The request path as sent, without the query string
+     * @return int|null The route's maxBodySize in bytes, or null
+     */
+    public static function bodyLimitFor(string $method, string $rawPath): ?int
+    {
+        if (self::redirectsTrailingSlash($rawPath)) {
+            return null;
+        }
+        $result = self::match($method, $rawPath);
+        return $result === null ? null : ($result['route']['maxBodySize'] ?? null);
+    }
+
+    /**
+     * The `@maxBodySize <bytes>` docblock annotation, the docblock spelling of
+     * ->maxBodySize() beside `@noauth`. Null when the docblock has none.
+     *
+     * @throws \InvalidArgumentException When the value is not a whole number of
+     *         zero or more that fits an int
+     */
+    private static function docblockBodyLimit(string $doc): ?int
+    {
+        if (preg_match('/@maxBodySize\b[ \t]*([^\s*]*)/i', $doc, $m) !== 1) {
+            return null;
+        }
+        $bytes = preg_match('/^[0-9]+$/D', $m[1]) === 1
+            ? filter_var($m[1], FILTER_VALIDATE_INT)
+            : false;
+        return self::validBodyLimit($bytes === false ? $m[1] : $bytes);
+    }
+
+    /**
+     * A body limit as stored on a route: an int of zero or more, or a refusal.
+     *
+     * @throws \InvalidArgumentException When $bytes is anything else
+     */
+    private static function validBodyLimit(mixed $bytes): int
+    {
+        if (!is_int($bytes) || $bytes < 0) {
+            throw new \InvalidArgumentException(
+                'maxBodySize must be a whole number of bytes >= 0, got ' . get_debug_type($bytes)
+                . (is_scalar($bytes) ? ' ' . var_export($bytes, true) : '')
+            );
+        }
+        return $bytes;
+    }
+
+    /**
      * Opt a route OUT of CSRF form-token validation.
      *
      * For server-to-server endpoints (webhooks, payment callbacks) that carry no
@@ -1135,11 +1220,7 @@ class Router
         // TINA4_TRAILING_SLASH_REDIRECT — when truthy, any path with a trailing
         // slash (other than the bare "/") redirects 301 to the slash-stripped
         // form. Lets operators normalize URLs without per-route boilerplate.
-        if (
-            $request->rawPath !== '/'
-            && str_ends_with($request->rawPath, '/')
-            && DotEnv::isTruthy(DotEnv::getEnv('TINA4_TRAILING_SLASH_REDIRECT', 'false'))
-        ) {
+        if (self::redirectsTrailingSlash($request->rawPath)) {
             // Collapse any leading run of "/" or "\" so the target stays a
             // same-origin absolute path. Without this, "//evil.com/" normalises
             // to "//evil.com", which a browser treats as the protocol-relative
@@ -1154,6 +1235,14 @@ class Router
         }
 
         return null;
+    }
+
+    /** Whether TINA4_TRAILING_SLASH_REDIRECT answers this path with a 301 before any route. */
+    private static function redirectsTrailingSlash(string $rawPath): bool
+    {
+        return $rawPath !== '/'
+            && str_ends_with($rawPath, '/')
+            && DotEnv::isTruthy(DotEnv::getEnv('TINA4_TRAILING_SLASH_REDIRECT', 'false'));
     }
 
     /**
@@ -3262,9 +3351,11 @@ class Router
             self::$routes[$method] = [];
         }
 
-        // Parse docblock annotations on the callback for @noauth / @secured
+        // Parse docblock annotations on the callback for @noauth / @secured /
+        // @maxBodySize <bytes>
         $noAuth = false;
         $secure = false;
+        $doc = false;
         try {
             $ref = new \ReflectionFunction($handler);
             $doc = $ref->getDocComment();
@@ -3279,6 +3370,8 @@ class Router
         } catch (\Throwable) {
             // Not a closure or reflection failed — ignore
         }
+        // Outside the try: a bad value is refused at registration, not ignored.
+        $maxBodySize = $doc === false ? null : self::docblockBodyLimit($doc);
 
         $entry = [
             'pattern' => $fullPath,
@@ -3290,6 +3383,7 @@ class Router
             'cache' => false,
             'secure' => $secure,
             'noAuth' => $noAuth,
+            'maxBodySize' => $maxBodySize,
             'devAdmin' => self::$registeringDevAdmin,
             'catchAll' => $parsed['catchAll'],
             'catchAllName' => $parsed['catchAllName'],

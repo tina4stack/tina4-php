@@ -1361,8 +1361,14 @@ class Server
         // More than 18 digits cannot fit an int; it is over any cap either way.
         $declaredBytes = strlen($declared) > 18 ? PHP_INT_MAX : (int)$declared;
 
-        if ($declaredBytes > $this->maxUploadSize) {
-            return ['reject', 413, self::bodyTooLargeMessage($declared, 'TINA4_MAX_UPLOAD_SIZE', $this->maxUploadSize)];
+        // The cap is the matched route's maxBodySize, else TINA4_MAX_UPLOAD_SIZE
+        // (ADR-0121), found from the head before a body byte is read. A
+        // request with no body needs no lookup.
+        if ($declaredBytes > 0) {
+            [$bodyLimit, $bodyLimitSource] = $this->bodyLimitFor($head);
+            if ($declaredBytes > $bodyLimit) {
+                return ['reject', 413, self::bodyTooLargeMessage($declared, $bodyLimitSource, $bodyLimit)];
+            }
         }
         // PHP's extra ceiling on the declared length (ADR-0068 section 3).
         if ($this->maxRequestBody > 0 && $declaredBytes > $this->maxRequestBody) {
@@ -1392,6 +1398,7 @@ class Server
         $position = $bodyStart;
         $received = 0;
         $pieces = [];
+        [$bodyLimit, $bodyLimitSource] = $this->bodyLimitFor($head);
 
         while (true) {
             $lineEnd = strpos($buffer, "\r\n", $position);
@@ -1424,11 +1431,11 @@ class Server
                 break;
             }
 
-            if ($received + $size > $this->maxUploadSize) {
+            if ($received + $size > $bodyLimit) {
                 return ['reject', 413, self::bodyTooLargeMessage(
                     (string)($received + $size),
-                    'TINA4_MAX_UPLOAD_SIZE',
-                    $this->maxUploadSize
+                    $bodyLimitSource,
+                    $bodyLimit
                 )];
             }
             $dataStart = $lineEnd + 2;
@@ -1458,10 +1465,34 @@ class Server
         return ['request', implode("\r\n", $lines) . "\r\n\r\n" . $body, $end];
     }
 
-    /** The one 413 wording (ADR-0068 section 4): it names the variable that fixes it. */
+    /** The one 413 wording (ADR-0068 section 4): it names the setting that fixes it. */
     private static function bodyTooLargeMessage(string $bytes, string $variable, int $limit): string
     {
-        return "Request body ({$bytes} bytes) exceeds {$variable} ({$limit} bytes)";
+        return BodyLimit::message($bytes, $variable, $limit);
+    }
+
+    /**
+     * The body cap for the request whose head this is, and the name to report
+     * it under: the route's maxBodySize, else TINA4_MAX_UPLOAD_SIZE. The
+     * method and path come out of the head exactly as handleHttp() reads them,
+     * so the request is measured against the route that will serve it.
+     *
+     * @return array{0: int, 1: string}
+     */
+    private function bodyLimitFor(string $head): array
+    {
+        $requestLine = WebSocket::parseHttpHeaders($head);
+        return BodyLimit::forRequest(
+            strtoupper($requestLine['_method'] ?? 'GET'),
+            self::pathWithoutQuery($requestLine['_path'] ?? '/'),
+            $this->maxUploadSize
+        );
+    }
+
+    /** The request target with its query string dropped: the path as sent. */
+    private static function pathWithoutQuery(string $target): string
+    {
+        return explode('?', $target, 2)[0];
     }
 
     /**
@@ -1523,9 +1554,8 @@ class Server
         // own (Router::matchInTable). Decoding the whole path first let %2F
         // split a parameter in two, %0A slip past an anchored route, %3F start
         // a query and "+" turn into a space.
-        $parts = explode('?', $rawPath, 2);
-        $path = $parts[0];
-        $queryString = $parts[1] ?? '';
+        $path = self::pathWithoutQuery($rawPath);
+        $queryString = explode('?', $rawPath, 2)[1] ?? '';
 
         // Parse query parameters
         $queryParams = $queryString !== '' ? Request::parseQueryString($queryString) : [];
@@ -2129,11 +2159,33 @@ class Server
      */
     private function transportRejection(int $code, string $message): string
     {
+        [$headers, $body] = self::transportRejectionParts($message);
+        $head = "HTTP/1.1 {$code} {$this->getStatusText($code)}\r\n";
+        foreach ($headers as $name => $value) {
+            $head .= "{$name}: {$value}\r\n";
+            if ($name === 'Content-Length') {
+                $head .= "Connection: close\r\n";
+            }
+        }
+        return $head . "\r\n" . $body;
+    }
+
+    /**
+     * The headers and body of a transport rejection (ADR-0068 section 4),
+     * without the status line and Connection: close, which only this server
+     * writes. App uses it too for a refusal under a host SAPI (php -S,
+     * PHP-FPM, Apache), so both answer with the same headers and body.
+     *
+     * @param string $message The error text, sent as {"error": $message}
+     * @return array{0: array<string, string>, 1: string} [headers in order, body]
+     */
+    public static function transportRejectionParts(string $message): array
+    {
         $body = (string)json_encode(['error' => $message], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-        $head = "HTTP/1.1 {$code} {$this->getStatusText($code)}\r\n"
-            . "Content-Type: application/json\r\n"
-            . 'Content-Length: ' . strlen($body) . "\r\n"
-            . "Connection: close\r\n";
+        $headers = [
+            'Content-Type' => 'application/json',
+            'Content-Length' => (string)strlen($body),
+        ];
         $canonical = Middleware\SecurityHeadersMiddleware::canonicalHeaders();
         // ADR-0088: name a fresh per-response nonce in style-src/script-src here
         // too, so a transport rejection carries the same CSP shape as every other
@@ -2142,10 +2194,10 @@ class Server
         foreach ($canonical as $name => $value) {
             // A broken environment override must not break the rejection itself.
             if (!Response::hasLineBreakOrNul($value)) {
-                $head .= "{$name}: {$value}\r\n";
+                $headers[$name] = $value;
             }
         }
-        return $head . "\r\n" . $body;
+        return [$headers, $body];
     }
 
     /**

@@ -176,6 +176,9 @@ class Request
      * @param string|null $rawBody Raw request body bytes. When given, it is
      *        used as $rawBody even when $body is already parsed, and
      *        php://input is never read
+     * @throws PayloadTooLarge When the declared Content-Length or the body
+     *         received is over the matched route's maxBodySize, or over
+     *         TINA4_MAX_UPLOAD_SIZE when the route sets none
      */
     public function __construct(
         ?string $method = null,
@@ -216,24 +219,23 @@ class Request
         // so both agree on every name. Values stay exactly as sent.
         $this->cookies = self::parseCookieHeader((string)($this->headers['cookie'] ?? ''));
 
-        // Check upload size limit (default 10 MB). A value that is not a
-        // positive whole number uses the default (ADR-0068): the (int) cast
-        // used to turn "abc" into 0, which refused every request with a body.
-        $rawUploadLimit = trim((string)($_ENV['TINA4_MAX_UPLOAD_SIZE'] ?? getenv('TINA4_MAX_UPLOAD_SIZE') ?: ''));
-        $maxUploadSize = ctype_digit($rawUploadLimit) && (int)$rawUploadLimit > 0 ? (int)$rawUploadLimit : 10485760;
-        $contentLength = (int)($this->headers['content-length'] ?? 0);
-        if ($contentLength > $maxUploadSize) {
-            http_response_code(413);
-            throw new \RuntimeException(
-                "Request body ({$contentLength} bytes) exceeds TINA4_MAX_UPLOAD_SIZE ({$maxUploadSize} bytes)"
-            );
-        }
-
         // Parse path and resolve the raw query string before $this->query is
         // parsed - both the parsed dict and the original string are useful to
         // apps. See resolvePathAndQuery() for why only a request read from the
         // superglobals may take its query string from $_SERVER.
         [$this->rawPath, $this->queryString] = self::resolvePathAndQuery($path, $queryString);
+
+        // The body cap: the matched route's maxBodySize, else
+        // TINA4_MAX_UPLOAD_SIZE (default 10 MB). A value that is not a
+        // positive whole number uses the default (ADR-0068): the (int) cast
+        // used to turn "abc" into 0, which refused every request with a body.
+        // Checked on the declared length here and on the received body below:
+        // under php -S, PHP-FPM and Apache the host has read the body already,
+        // and a chunked body declares no length at all.
+        $rawUploadLimit = trim((string)($_ENV['TINA4_MAX_UPLOAD_SIZE'] ?? getenv('TINA4_MAX_UPLOAD_SIZE') ?: ''));
+        $maxUploadSize = ctype_digit($rawUploadLimit) && (int)$rawUploadLimit > 0 ? (int)$rawUploadLimit : 10485760;
+        [$bodyLimit, $bodyLimitSource] = BodyLimit::forRequest($this->method, $this->rawPath, $maxUploadSize);
+        self::refuseBodyOver((int)($this->headers['content-length'] ?? 0), $bodyLimit, $bodyLimitSource);
         // Decoded once, from the path as sent, by the same function the router
         // matches with - never decoded a second time.
         $this->path = Router::matchablePath($this->rawPath);
@@ -269,6 +271,7 @@ class Request
         // the socket server php://input is always empty.
         $this->rawBody = $rawBody
             ?? (($body !== null && is_string($body)) ? $body : (string)(file_get_contents('php://input') ?: ''));
+        self::refuseBodyOver(strlen($this->rawBody), $bodyLimit, $bodyLimitSource);
 
         if ($body !== null && !is_string($body)) {
             $this->body = $body;
@@ -386,6 +389,19 @@ class Request
      * @param string|null $queryString Explicit raw query string, or null to derive it
      * @return array{0: string, 1: string} The path and the raw query string
      */
+    /**
+     * Refuse a body of $bytes over $limit with the 413 that names $source.
+     *
+     * @throws PayloadTooLarge When $bytes is over $limit
+     */
+    private static function refuseBodyOver(int $bytes, int $limit, string $source): void
+    {
+        if ($bytes > $limit) {
+            http_response_code(413);
+            throw new PayloadTooLarge(BodyLimit::message($bytes, $source, $limit));
+        }
+    }
+
     private static function resolvePathAndQuery(?string $path, ?string $queryString): array
     {
         $uri = $path ?? ($_SERVER['REQUEST_URI'] ?? '/');
