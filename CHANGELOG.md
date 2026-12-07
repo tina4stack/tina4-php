@@ -8,6 +8,14 @@ https://tina4.com/php/36-releases
 
 ## Unreleased (3.13.171)
 
+### Added
+
+- **A route can set its own request body limit** (ADR-0121). `->maxBodySize($bytes)` on the route chain, or `@maxBodySize <bytes>` in the handler's docblock beside `@noauth`, replaces `TINA4_MAX_UPLOAD_SIZE` on that route, up or down; a route without one and an unmatched path keep the global cap. `tina4 serve` finds the route from the request head and answers 413 before reading a declared body over it, and counts a chunked body against it; the 413 reads `exceeds the route's max_body_size (<limit> bytes)`. `TINA4_MAX_REQUEST_BODY` stays the outer ceiling on a declared length. Under `php -S`, PHP-FPM and Apache the host's own limit still applies. A value that is not an int of 0 or more throws `InvalidArgumentException` at registration. The cap is applied before the auth gate.
+
+### Fixed
+
+- Under `php -S` (and PHP-FPM and Apache, which take the same `App::handle()` path), a body over `TINA4_MAX_UPLOAD_SIZE` is answered 413 with the same JSON body and headers `tina4 serve` sends; it was a 500 "Server Error". A chunked body there is now measured too: with no `Content-Length` it used to pass the cap unchecked.
+
 ### Changed
 
 - A database connect timeout is decided on the monotonic clock as well as reported on it (as in Python, Ruby and Node); it was decided on the wall clock, so a wall-clock step turned a fast connect failure into a "timeout". `ConnectTimeoutTrait::connectTimeoutError()` no longer takes a wall-clock elapsed argument.

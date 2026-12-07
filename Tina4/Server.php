@@ -1361,14 +1361,9 @@ class Server
         // More than 18 digits cannot fit an int; it is over any cap either way.
         $declaredBytes = strlen($declared) > 18 ? PHP_INT_MAX : (int)$declared;
 
-        // The cap is the matched route's maxBodySize, else TINA4_MAX_UPLOAD_SIZE
-        // (ADR-0121), found from the head before a body byte is read. A
-        // request with no body needs no lookup.
-        if ($declaredBytes > 0) {
-            [$bodyLimit, $bodyLimitSource] = $this->bodyLimitFor($head);
-            if ($declaredBytes > $bodyLimit) {
-                return ['reject', 413, self::bodyTooLargeMessage($declared, $bodyLimitSource, $bodyLimit)];
-            }
+        $refusal = $this->declaredBodyRefusal($head, $declared, $declaredBytes);
+        if ($refusal !== null) {
+            return $refusal;
         }
         // PHP's extra ceiling on the declared length (ADR-0068 section 3).
         if ($this->maxRequestBody > 0 && $declaredBytes > $this->maxRequestBody) {
@@ -1487,6 +1482,26 @@ class Server
             self::pathWithoutQuery($requestLine['_path'] ?? '/'),
             $this->maxUploadSize
         );
+    }
+
+    /**
+     * The 413 for a declared Content-Length over the request's cap, or null.
+     *
+     * The cap is the matched route's maxBodySize, else TINA4_MAX_UPLOAD_SIZE
+     * (ADR-0121), found from the head before a body byte is read. A request
+     * with no body needs no lookup.
+     *
+     * @return array{0: string, 1: int, 2: string}|null
+     */
+    private function declaredBodyRefusal(string $head, string $declared, int $declaredBytes): ?array
+    {
+        if ($declaredBytes === 0) {
+            return null;
+        }
+        [$bodyLimit, $bodyLimitSource] = $this->bodyLimitFor($head);
+        return $declaredBytes > $bodyLimit
+            ? ['reject', 413, self::bodyTooLargeMessage($declared, $bodyLimitSource, $bodyLimit)]
+            : null;
     }
 
     /** The request target with its query string dropped: the path as sent. */

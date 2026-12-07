@@ -500,6 +500,40 @@ PHP;
         $this->assertSame(PHP_INT_MAX, Router::bodyLimitFor('POST', '/big'));
     }
 
+    public function testARefusedBodyIsAPayloadTooLargeThatOldCallersStillCatch(): void
+    {
+        // A host SAPI hands Request the body it already read. Request refuses it
+        // with Tina4\PayloadTooLarge, which App::__invoke turns into the 413;
+        // it extends \RuntimeException, which Request threw before, so a caller
+        // catching that still catches it.
+        $handler = static fn ($request, $response) => $response->json([]);
+        Router::post('/small', $handler)->noAuth()->maxBodySize(8);
+
+        try {
+            new \Tina4\Request(method: 'POST', path: '/small?x=1', headers: ['content-length' => '9'], rawBody: '');
+            $this->fail('a declared length over the route cap was accepted');
+        } catch (\RuntimeException $refused) {
+            $this->assertInstanceOf(\Tina4\PayloadTooLarge::class, $refused);
+            $this->assertSame(\Tina4\BodyLimit::message(9, \Tina4\BodyLimit::ROUTE_SOURCE, 8), $refused->getMessage());
+            $this->assertSame("Request body (9 bytes) exceeds the route's max_body_size (8 bytes)", $refused->getMessage());
+        } finally {
+            http_response_code(200);
+        }
+
+        // No Content-Length (chunked under a host SAPI): the received body is measured.
+        try {
+            new \Tina4\Request(method: 'POST', path: '/small', headers: [], rawBody: str_repeat('a', 12));
+            $this->fail('a received body over the route cap was accepted');
+        } catch (\Tina4\PayloadTooLarge $refused) {
+            $this->assertSame("Request body (12 bytes) exceeds the route's max_body_size (8 bytes)", $refused->getMessage());
+        } finally {
+            http_response_code(200);
+        }
+
+        $accepted = new \Tina4\Request(method: 'POST', path: '/small', headers: ['content-length' => '8'], rawBody: '12345678');
+        $this->assertSame('12345678', $accepted->rawBody);
+    }
+
     // ── what the server asks the router ─────────────────────────────────────
 
     public function testTheRouteIsFoundTheWayTheDispatcherFindsIt(): void
