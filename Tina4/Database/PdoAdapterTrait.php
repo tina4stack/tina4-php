@@ -722,8 +722,12 @@ trait PdoAdapterTrait
     /**
      * Bind positional values (1-based) with a PDO type derived from the PHP
      * type. Booleans are already normalised to 1/0 or 't'/'f' by
-     * normalizeParams(); binary strings bind as PARAM_STR (PDO preserves raw
-     * bytes, including NULs).
+     * normalizeParams(). A string binds as PARAM_STR unless bindsAsLob()
+     * claims it, then as PARAM_LOB.
+     *
+     * @param \PDOStatement $stmt The prepared statement.
+     * @param array<mixed> $params The positional parameter values.
+     * @return void
      */
     protected function bindValues(\PDOStatement $stmt, array $params): void
     {
@@ -733,10 +737,23 @@ trait PdoAdapterTrait
                 is_int($value) => \PDO::PARAM_INT,
                 is_null($value) => \PDO::PARAM_NULL,
                 is_bool($value) => \PDO::PARAM_BOOL,
+                is_string($value) && $this->bindsAsLob($value) => \PDO::PARAM_LOB,
                 default => \PDO::PARAM_STR,
             };
             $stmt->bindValue($index++, $value, $type);
         }
+    }
+
+    /**
+     * Report whether a string parameter binds as PARAM_LOB. Default: never;
+     * an adapter whose engine has a binary type it must reach overrides it.
+     *
+     * @param string $value The bound parameter value.
+     * @return bool True to bind the value as PARAM_LOB.
+     */
+    protected function bindsAsLob(string $value): bool
+    {
+        return false;
     }
 
     protected function isWriteQuery(string $sql): bool

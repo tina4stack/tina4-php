@@ -90,6 +90,18 @@ class PdoSqliteAdapter implements DatabaseAdapter
         }
     }
 
+    /**
+     * Bind a binary string (NUL byte or not UTF-8) as a BLOB, as the native
+     * SQLite3Adapter does, so SQL sees storage-class BLOB and not TEXT.
+     *
+     * @param string $value The bound parameter value.
+     * @return bool True when the value is binary.
+     */
+    protected function bindsAsLob(string $value): bool
+    {
+        return self::isBinaryString($value);
+    }
+
     /** \SQLite3::lastInsertRowID() returns an int — match it. */
     protected function normalizeReturnedId(mixed $value): int|string
     {
