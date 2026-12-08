@@ -591,6 +591,27 @@ class McpServer
     }
 
     /**
+     * Put a dispatchHttp() outcome on the response: its headers, its status,
+     * and the JSON-RPC text exactly as the server encoded it, as
+     * application/json. Never decoded and re-sent (ADR-0050): a client's
+     * "id" beyond 2^53-1 comes back byte for byte instead of failing strict JSON.
+     *
+     * @param Response $response The request's response
+     * @param array{status:int, headers:array<string,string>, body:string} $outcome From dispatchHttp()
+     * @return Response The response carrying the reply
+     */
+    public static function applyHttpOutcome(Response $response, array $outcome): Response
+    {
+        foreach ($outcome['headers'] as $name => $value) {
+            $response->header($name, $value);
+        }
+        if ($outcome['body'] === '') {
+            return $response('', $outcome['status']);
+        }
+        return $response->binary($outcome['body'], $outcome['status'], 'application/json');
+    }
+
+    /**
      * Handle initialize request - negotiate the protocol version and return
      * server capabilities. Echoes the client's requested version when supported,
      * else offers our newest, so a current Streamable HTTP client and a legacy
@@ -746,15 +767,7 @@ class McpServer
 
         $normalize = static fn ($body) => (is_string($body) || is_array($body)) ? $body : (string)$body;
         $session = static fn (Request $request): string => (string)(($request->headers['mcp-session-id'] ?? ''));
-        $apply = static function (Response $response, array $outcome) {
-            foreach ($outcome['headers'] as $name => $value) {
-                $response->header($name, $value);
-            }
-            if ($outcome['body'] === '') {
-                return $response('', $outcome['status']);
-            }
-            return $response(json_decode($outcome['body'], true), $outcome['status']);
-        };
+        $apply = [self::class, 'applyHttpOutcome'];
 
         // Streamable HTTP endpoint (current transport) — plain synchronous
         // request/response, no long-lived connection or stream_select needed.
@@ -772,12 +785,10 @@ class McpServer
         // (no held-open stream), so it works under any SAPI.
         Router::get($this->path . '/sse', function (Request $request, Response $response) use ($server) {
             $basePath = preg_replace('#/sse$#', '', rtrim($request->url ?? ($server->getPath() . '/sse'), '/'));
-            $sseData = "event: endpoint\ndata: {$basePath}/message\n\n";
-            header('Content-Type: text/event-stream');
-            header('Cache-Control: no-cache');
-            echo $sseData;
-            flush();
-            return null;
+            // Through the response, never echo (ADR-0050): an echo bypassed
+            // the socket under `tina4 serve`, and the null return is a 204.
+            return $response->binary("event: endpoint\ndata: {$basePath}/message\n\n", 200, 'text/event-stream')
+                ->header('Cache-Control', 'no-cache');
         })->noAuth();
     }
 

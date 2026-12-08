@@ -24,6 +24,7 @@ Every response helper now only changes the request's response; the server commit
 - **HEAD, 204, 205 and 304** carry no body; 204, 205 and 304 carry no Content-Type or Content-Length. A helper given no status keeps the current one.
 - PHP has no set, naive datetime, date or UUID type: a UUID or a bcmath decimal is a string and stays one, `BcMath\Number` is its exact string, and `SplObjectStorage` is refused.
 - **The relays forward what upstream sent.** `/__feedback/api/turn`, `/ai/api/chat` and `/image/v1/images/generations` send the upstream reply's bytes, status and Content-Type through `DevAdmin::relay()`. The feedback relay used to decode the agent's reply and re-send it with `json()`, which changed big integers, spacing and key order, and now under strict JSON a value such as 2^53+1 became a 500. The AI chat proxy always answered 200 `application/json` whatever the backend said.
+- **The MCP HTTP routes send the JSON-RPC reply as the MCP server encoded it.** `POST {path}` and `{path}/message` on an application `McpServer`, and `/__dev/mcp` and `/__dev/mcp/message`, decoded the encoded reply and re-sent it, so a client-chosen `"id": 9007199254740993` answered 500 under strict JSON. They send the bytes as `application/json` through `McpServer::applyHttpOutcome()`. The legacy `GET {path}/sse` handshake answers through the response instead of `echo` (under `tina4 serve` the echo never reached the socket, and its `null` return is now a 204).
 
 ### Added
 
