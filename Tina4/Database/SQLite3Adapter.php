@@ -508,6 +508,7 @@ class SQLite3Adapter implements DatabaseAdapter
                 is_int($value) => SQLITE3_INTEGER,
                 is_float($value) => SQLITE3_FLOAT,
                 is_null($value) => SQLITE3_NULL,
+                is_string($value) && self::isBinaryString($value) => SQLITE3_BLOB,
                 default => SQLITE3_TEXT,
             };
             $stmt->bindValue($paramKey, $value, $type);

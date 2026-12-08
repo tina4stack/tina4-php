@@ -89,13 +89,10 @@ class PdoFallbackParityTest extends TestCase
         $native->execute(
             'CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, qty INTEGER, price REAL, active INTEGER, name TEXT, data BLOB)'
         );
-        // Store as a genuine BLOB (blob storage-class) via an x'..' literal. A
-        // string param bound the normal way lands as TEXT storage-class, and
-        // ext-sqlite3's fetchArray() truncates a NUL-containing TEXT value at
-        // the first NUL (a pre-existing native quirk) while pdo_sqlite returns
-        // the full bytes — so binding a raw blob as a plain string param is not
-        // a faithful BLOB on the NATIVE driver either. A real BLOB round-trips
-        // identically on both, which is what the requirement asks.
+        // Store as a genuine BLOB (blob storage-class) via an x'..' literal so
+        // this test proves READ parity on its own. The bound-parameter write
+        // path (a binary string binds as a BLOB on both drivers) is pinned by
+        // SqliteBlobNulTest.
         $hex = bin2hex(self::BLOB);
         $native->execute(
             "INSERT INTO items (qty, price, active, name, data) VALUES (?, ?, ?, ?, x'{$hex}')",
