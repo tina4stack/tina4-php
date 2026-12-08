@@ -42,14 +42,22 @@ class SqliteBlobNulTest extends TestCase
 
     private string $dir;
 
+    private \ReflectionProperty $globalDbProp;
+
+    private ?\Tina4\Database\DatabaseAdapter $savedGlobalDb;
+
     protected function setUp(): void
     {
+        // The ORM test binds its own adapter; keep the suite's binding to put back.
+        $this->globalDbProp = new \ReflectionProperty(ORM::class, '_globalDb');
+        $this->savedGlobalDb = $this->globalDbProp->getValue();
         $this->dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'tina4_blobnul_' . bin2hex(random_bytes(6));
         mkdir($this->dir);
     }
 
     protected function tearDown(): void
     {
+        $this->globalDbProp->setValue(null, $this->savedGlobalDb);
         foreach (glob($this->dir . DIRECTORY_SEPARATOR . '*') ?: [] as $file) {
             @unlink($file);
         }
