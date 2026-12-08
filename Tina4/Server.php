@@ -2427,9 +2427,10 @@ class Server
     private function renderHeaderBlock(array $headers, Response $response): ?string
     {
         $lines = [];
+        // A list value (Set-Cookie given several times) is one line per entry.
         foreach ($headers as $name => $value) {
-            if (!Response::isSetCookie((string)$name)) {
-                $lines[] = [(string)$name, is_scalar($value) ? (string)$value : "\0"];
+            foreach (is_array($value) ? $value : [$value] as $one) {
+                $lines[] = [(string)$name, is_scalar($one) ? (string)$one : "\0"];
             }
         }
         foreach ($response->cookieHeaderLines() as $cookie) {

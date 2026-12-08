@@ -1086,9 +1086,9 @@ class Response
 
     /**
      * Get all response headers. A Set-Cookie given to header()/add_header()
-     * is under 'Set-Cookie': a string for one cookie, a list for several
-     * (each its own line on the wire). Cookies from cookie() are in
-     * getCookies().
+     * is under 'Set-Cookie': a string for one cookie, a list for several,
+     * each its own line on the wire. Cookies from cookie() are not here:
+     * cookieHeaderLines() renders them, so the two together are every cookie.
      *
      * @return array<string, string|list<string>>
      */
@@ -1101,14 +1101,8 @@ class Response
         return $this->headers + ['Set-Cookie' => count($cookies) === 1 ? $cookies[0] : $cookies];
     }
 
-    /**
-     * Whether a header name is Set-Cookie, which a transport writes from
-     * getRawSetCookies()/cookieHeaderLines() rather than from getHeaders().
-     *
-     * @param string $name The header name, in any case
-     * @return bool True for Set-Cookie
-     */
-    public static function isSetCookie(string $name): bool
+    /** Whether a header name is Set-Cookie, the one field that is never folded. */
+    private static function isSetCookie(string $name): bool
     {
         return strcasecmp($name, 'Set-Cookie') === 0;
     }
@@ -1129,15 +1123,6 @@ class Response
         return $key === null ? null : $this->headers[$key];
     }
 
-    /**
-     * Raw Set-Cookie values given to header()/add_header(), one field each.
-     *
-     * @return list<string>
-     */
-    public function getRawSetCookies(): array
-    {
-        return $this->rawSetCookies;
-    }
 
     /**
      * Get the response body.
@@ -1199,8 +1184,7 @@ class Response
             }
             $lines[] = $cookie;
         }
-        // Raw values given to header()/add_header('Set-Cookie', ...) follow, one field each.
-        return [...$lines, ...$this->rawSetCookies];
+        return $lines;
     }
 
     /**

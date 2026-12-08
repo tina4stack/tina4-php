@@ -140,14 +140,17 @@ final class ResponseFinaliser
             ini_set('default_mimetype', '');
         }
         foreach ($response->getHeaders() as $name => $value) {
-            if (!Response::isSetCookie((string)$name)) {
-                header("{$name}: {$value}");
+            // Set-Cookie (a list when given several times) appends, one field
+            // each, and never replaces a cookie PHP already queued.
+            $replace = strcasecmp((string)$name, 'Set-Cookie') !== 0;
+            foreach ((array)$value as $one) {
+                header("{$name}: {$one}", $replace);
             }
         }
         self::writeCookies($response);
     }
 
-    /** cookie() cookies through setcookie(), then raw Set-Cookie values, one field each. */
+    /** cookie() cookies through setcookie(). */
     private static function writeCookies(Response $response): void
     {
         foreach ($response->getCookies() as $name => $opts) {
@@ -159,9 +162,6 @@ final class ResponseFinaliser
                 'httponly' => $opts['httponly'] ?? true,
                 'samesite' => $opts['samesite'] ?? 'Lax',
             ]);
-        }
-        foreach ($response->getRawSetCookies() as $cookie) {
-            header("Set-Cookie: {$cookie}", false);
         }
     }
 

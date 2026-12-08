@@ -222,8 +222,8 @@ class TestResponse
         // a real socket or through TestClient (feature 131, TC-DEC-02).
         $list = [];
         foreach ($response->getHeaders() as $name => $value) {
-            if (!Response::isSetCookie((string)$name)) {
-                $list[strtolower($name)][] = $value;
+            foreach ((array)$value as $one) {
+                $list[strtolower($name)][] = $one;
             }
         }
         foreach ($response->cookieHeaderLines() as $cookie) {
