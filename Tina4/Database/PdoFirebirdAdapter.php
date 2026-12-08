@@ -272,45 +272,7 @@ class PdoFirebirdAdapter implements DatabaseAdapter
 
     public function getColumns(string $table): array
     {
-        $sql = "SELECT RF.RDB\$FIELD_NAME AS field_name,
-                       F.RDB\$FIELD_TYPE AS field_type,
-                       RF.RDB\$NULL_FLAG AS null_flag,
-                       RF.RDB\$DEFAULT_SOURCE AS default_source
-                FROM RDB\$RELATION_FIELDS RF
-                JOIN RDB\$FIELDS F ON RF.RDB\$FIELD_SOURCE = F.RDB\$FIELD_NAME
-                WHERE RF.RDB\$RELATION_NAME = ?
-                ORDER BY RF.RDB\$FIELD_POSITION";
-
-        $rows = $this->query($sql, [strtoupper($table)]);
-
-        $typeMap = [
-            7 => 'SMALLINT', 8 => 'INTEGER', 10 => 'FLOAT', 12 => 'DATE',
-            13 => 'TIME', 14 => 'CHAR', 16 => 'BIGINT', 27 => 'DOUBLE PRECISION',
-            35 => 'TIMESTAMP', 37 => 'VARCHAR', 261 => 'BLOB',
-        ];
-
-        $pkRows = $this->query(
-            "SELECT TRIM(ISG.RDB\$FIELD_NAME) AS pk_field
-             FROM RDB\$RELATION_CONSTRAINTS RC
-             JOIN RDB\$INDEX_SEGMENTS ISG ON RC.RDB\$INDEX_NAME = ISG.RDB\$INDEX_NAME
-             WHERE RC.RDB\$CONSTRAINT_TYPE = 'PRIMARY KEY' AND RC.RDB\$RELATION_NAME = ?",
-            [strtoupper($table)]
-        );
-        $pkFields = array_map('trim', array_column($pkRows, 'PK_FIELD'));
-
-        $columns = [];
-        foreach ($rows as $row) {
-            $fieldName = trim($row['FIELD_NAME'] ?? $row['field_name'] ?? '');
-            $fieldType = (int) ($row['FIELD_TYPE'] ?? $row['field_type'] ?? 0);
-            $columns[] = [
-                'name' => $fieldName,
-                'type' => $typeMap[$fieldType] ?? "TYPE_{$fieldType}",
-                'nullable' => ($row['NULL_FLAG'] ?? $row['null_flag'] ?? null) === null,
-                'default' => $row['DEFAULT_SOURCE'] ?? $row['default_source'] ?? null,
-                'primaryKey' => in_array($fieldName, $pkFields, true),
-            ];
-        }
-        return $columns;
+        return FirebirdAdapter::catalogueColumns(fn(string $sql, array $params): array => $this->query($sql, $params), $table);
     }
 
     public function getTables(): array
