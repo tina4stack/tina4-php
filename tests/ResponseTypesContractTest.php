@@ -589,7 +589,7 @@ PHP;
     public function testRtJ05ASetIsRefusedSoTheAppTurnsItIntoAList(): void
     {
         $set = new \SplObjectStorage();
-        $set->attach(new \stdClass());
+        $set->offsetSet(new \stdClass());
         $this->assertSerializationError(static fn () => (new Response())->json(['tags' => $set]), '$.tags');
     }
 
