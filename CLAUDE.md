@@ -185,7 +185,27 @@ Router::any(string $routePath, $function): Router
 ->cache(): Router
 ->noCache(): Router
 ->secure(): Router
+->noAuth(): Router
+->maxBodySize(int $bytes): Router   // this route's body cap, in place of TINA4_MAX_UPLOAD_SIZE
 ```
+
+**Per-route body limit (ADR-0121).** `->maxBodySize($bytes)`, or `@maxBodySize <bytes>`
+in the handler's docblock beside `@noauth` (file-based `post.php` closures too), replaces
+`TINA4_MAX_UPLOAD_SIZE` on that route, up or down; `0` means the route takes no body. A
+route without one, and a path that matches no route, keep the global cap. On `any()` it
+reaches every method registered. The value must be an int of 0 or more: a negative number,
+float, string, bool or null throws `\InvalidArgumentException` at registration. The route is
+found from the request head the way the dispatcher finds it, so under `tina4 serve` a
+declared `Content-Length` over it is answered 413 before a body byte is read and a chunked
+body is counted against it; the 413 reads
+`{"error":"Request body (<bytes> bytes) exceeds the route's max_body_size (<limit> bytes)"}`.
+Under `php -S`, PHP-FPM or Apache the host reads the body first, so Tina4 refuses what it
+received and the host's own limit (`post_max_size`, nginx `client_max_body_size`, Apache
+`LimitRequestBody`) still applies: a route cannot raise the cap above it. Under `tina4 serve`
+`TINA4_MAX_REQUEST_BODY` (default 10MB) stays the outer ceiling on a declared length, so a
+route raised past it needs that raised too. **The limit applies before the auth gate:** a
+secured route that raises its cap reads that many bytes from an unauthenticated client
+before it answers 401, so keep raised caps off secured routes when that matters.
 
 ### Database — Database connection (v3)
 
@@ -460,7 +480,8 @@ Router::post("/api/upload", function (Request $request, Response $response) {
 });
 ```
 
-Max upload size: `TINA4_MAX_UPLOAD_SIZE` env var (default 10MB).
+Max upload size: `TINA4_MAX_UPLOAD_SIZE` env var (default 10MB). Keep it small and raise it
+only on the upload route with `->maxBodySize($bytes)` (see Route modifiers above).
 
 ### Auth
 

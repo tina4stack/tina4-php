@@ -108,6 +108,16 @@ Router::post("/api/webhook", function (Request $request, Response $response) {
 
 Path parameters: `{id}`, `{name}`, `{slug}`. Middleware chaining with `->middleware([...])`. Chain `->secure()` to protect GET routes, `->noAuth()` to make routes public.
 
+Chain `->maxBodySize($bytes)` (or put `@maxBodySize <bytes>` in the handler's docblock beside `@noauth`) to give one route its own body cap in place of `TINA4_MAX_UPLOAD_SIZE`. Keep the global cap small and raise it only where uploads land:
+
+```php
+Router::post("/api/files", function (Request $request, Response $response) {
+    return $response(["bytes" => strlen($request->rawBody)], HTTP_OK);
+})->noAuth()->maxBodySize(150 * 1024 * 1024);
+```
+
+The server finds the route from the request head and refuses a body over the cap with a 413 before it reads it. Under `php -S`, PHP-FPM or Apache the host has read the body by then, so Tina4 refuses what it got, and the host's own limit (`post_max_size`, `client_max_body_size`, `LimitRequestBody`) still wins. Under `tina4 serve` the same goes for `TINA4_MAX_REQUEST_BODY` (default 10MB), the outer ceiling on a declared length, so the route above needs `TINA4_MAX_REQUEST_BODY=157286400` as well. The cap is checked before the auth gate, so a secured route that raises it will take that many bytes from a caller with no token before it answers 401. Keep raised caps off secured routes if that matters to you.
+
 ### ORM
 
 ```php

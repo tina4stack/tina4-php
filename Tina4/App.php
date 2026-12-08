@@ -1586,6 +1586,33 @@ HTML;
     {
         $this->start();
 
+        // A body over its cap was already read by the host (php -S, PHP-FPM,
+        // Apache, Swoole, a PSR-7 runtime): refuse it here with the bytes the
+        // socket server sends, not as an unhandled exception (ADR-0121 s4).
+        try {
+            $tina4Request = $this->toRequest($request);
+        } catch (PayloadTooLarge $tooLarge) {
+            [$headers, $body] = Server::transportRejectionParts($tooLarge->getMessage());
+            $refusal = (new Response())->status(413)->setBody($body);
+            foreach ($headers as $name => $value) {
+                $refusal->header($name, $value);
+            }
+            return $refusal;
+        }
+
+        $response = new Response();
+        return Router::dispatch($tina4Request, $response);
+    }
+
+    /**
+     * Build a Tina4 Request from whatever a host handed __invoke().
+     *
+     * @param mixed $request Request object, array, Swoole or PSR-7 request, or null for globals
+     * @return Request The request
+     * @throws PayloadTooLarge When its body is over the cap that applies to it
+     */
+    private function toRequest(mixed $request): Request
+    {
         // Build Tina4 Request from whatever we received
         if ($request instanceof Request) {
             $tina4Request = $request;
@@ -1661,8 +1688,7 @@ HTML;
             $tina4Request = Request::fromGlobals();
         }
 
-        $response = new Response();
-        return Router::dispatch($tina4Request, $response);
+        return $tina4Request;
     }
 
     /**
