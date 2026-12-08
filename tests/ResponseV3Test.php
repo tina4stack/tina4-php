@@ -45,7 +45,7 @@ class ResponseV3Test extends TestCase
         $response->html('<h1>Hello</h1>');
 
         $this->assertSame(200, $response->getStatusCode());
-        $this->assertSame('text/html; charset=UTF-8', $response->getHeader('Content-Type'));
+        $this->assertSame('text/html; charset=utf-8', $response->getHeader('Content-Type'));
         $this->assertSame('<h1>Hello</h1>', $response->getBody());
     }
 
@@ -63,7 +63,7 @@ class ResponseV3Test extends TestCase
         $response->text('Hello, World!');
 
         $this->assertSame(200, $response->getStatusCode());
-        $this->assertSame('text/plain; charset=UTF-8', $response->getHeader('Content-Type'));
+        $this->assertSame('text/plain; charset=utf-8', $response->getHeader('Content-Type'));
         $this->assertSame('Hello, World!', $response->getBody());
     }
 
@@ -103,10 +103,10 @@ class ResponseV3Test extends TestCase
         $this->assertSame($response, $result);
     }
 
-    public function testWithHeaders(): void
+    public function testHeaderMap(): void
     {
         $response = new Response(testing: true);
-        $response->withHeaders([
+        $response->header([
             'X-One' => 'alpha',
             'X-Two' => 'bravo',
         ]);
@@ -144,22 +144,27 @@ class ResponseV3Test extends TestCase
         $this->assertSame('Lax', $cookies['pref']['samesite']);
     }
 
-    public function testSend(): void
+    public function testSendNeverCommits(): void
     {
         $response = new Response(testing: true);
         $response->json(['ok' => true]);
         $response->send();
 
-        $this->assertTrue($response->isSent());
+        // A helper only changes the builder: the transport commits it, once.
+        $this->assertFalse($response->isSent());
+        $this->assertSame('{"ok":true}', $response->getBody());
     }
 
-    public function testSendOnlyOnce(): void
+    public function testFinaliserCommitsOnlyOnce(): void
     {
-        $response = new Response(testing: true);
+        $response = new Response();
         $response->json(['ok' => true]);
-        $response->send();
-        $response->send(); // Should be a no-op
+        ob_start();
+        \Tina4\ResponseFinaliser::commitToSapi($response);
+        \Tina4\ResponseFinaliser::commitToSapi($response); // Should be a no-op
+        $written = ob_get_clean();
 
+        $this->assertSame('{"ok":true}', $written);
         $this->assertTrue($response->isSent());
     }
 
@@ -312,7 +317,7 @@ class ResponseV3Test extends TestCase
         $response = new Response(testing: true);
         $response->html('');
         $this->assertSame('', $response->getBody());
-        $this->assertSame('text/html; charset=UTF-8', $response->getHeader('Content-Type'));
+        $this->assertSame('text/html; charset=utf-8', $response->getHeader('Content-Type'));
     }
 
     public function testHtmlLargeContent(): void
@@ -330,7 +335,7 @@ class ResponseV3Test extends TestCase
         $response = new Response(testing: true);
         $response->text('');
         $this->assertSame('', $response->getBody());
-        $this->assertSame('text/plain; charset=UTF-8', $response->getHeader('Content-Type'));
+        $this->assertSame('text/plain; charset=utf-8', $response->getHeader('Content-Type'));
     }
 
     public function testTextWithStatus(): void
@@ -381,11 +386,11 @@ class ResponseV3Test extends TestCase
         $this->assertSame('second', $response->getHeader('X-Custom'));
     }
 
-    public function testWithHeadersMerges(): void
+    public function testHeaderMapMerges(): void
     {
         $response = new Response(testing: true);
         $response->header('X-Existing', 'keep');
-        $response->withHeaders(['X-New' => 'added']);
+        $response->header(['X-New' => 'added']);
         $this->assertSame('keep', $response->getHeader('X-Existing'));
         $this->assertSame('added', $response->getHeader('X-New'));
     }
@@ -400,18 +405,18 @@ class ResponseV3Test extends TestCase
         $this->assertSame('value', $response->getJsonBody()['key']);
     }
 
-    public function testInvokeWithHtmlString(): void
+    public function testInvokeWithMarkupStringIsText(): void
     {
         $response = new Response(testing: true);
         $response('<div>hello</div>');
-        $this->assertSame('text/html; charset=UTF-8', $response->getHeader('Content-Type'));
+        $this->assertSame('text/plain; charset=utf-8', $response->getHeader('Content-Type'));
     }
 
     public function testInvokeWithPlainString(): void
     {
         $response = new Response(testing: true);
         $response('just text');
-        $this->assertSame('text/plain; charset=UTF-8', $response->getHeader('Content-Type'));
+        $this->assertSame('text/plain; charset=utf-8', $response->getHeader('Content-Type'));
     }
 
     public function testInvokeWithNull(): void

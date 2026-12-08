@@ -63,7 +63,7 @@ namespace Tina4;
  * @implements \ArrayAccess<int, mixed>
  * @implements \IteratorAggregate<int, mixed>
  */
-class ModelCollection implements \ArrayAccess, \Countable, \IteratorAggregate, \JsonSerializable
+class ModelCollection implements \ArrayAccess, \Countable, \IteratorAggregate, \JsonSerializable, ResponseData
 {
     /**
      * The page of hydrated model instances.
@@ -230,7 +230,7 @@ class ModelCollection implements \ArrayAccess, \Countable, \IteratorAggregate, \
      * Serialise to the array of model dicts, so `json_encode($collection)`
      * matches the array a route returning `db->fetch(...)` would emit. ORM does
      * not implement `JsonSerializable`, so each model is routed through
-     * `toDict()` here (the same rule `Response::jsonable()` applies).
+     * `toDict()` here.
      *
      * @return array<int, mixed>
      */
@@ -240,5 +240,16 @@ class ModelCollection implements \ArrayAccess, \Countable, \IteratorAggregate, \
             static fn ($m) => (is_object($m) && method_exists($m, 'toDict')) ? $m->toDict() : $m,
             $this->models
         );
+    }
+
+    /**
+     * The page of models as response data (ADR-0050): a list, each model
+     * normalised through its own toResponseData().
+     *
+     * @return array<int, mixed> The models
+     */
+    public function toResponseData(): mixed
+    {
+        return array_values($this->models);
     }
 }

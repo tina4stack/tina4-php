@@ -33,7 +33,7 @@ namespace Tina4\Database;
  *   echo $result->toJson();       // same
  *   echo $result->toCsv();        // CSV with header row
  */
-class DatabaseResult implements \Iterator, \Countable, \ArrayAccess, \JsonSerializable
+class DatabaseResult implements \Iterator, \Countable, \ArrayAccess, \JsonSerializable, \Tina4\ResponseData
 {
     /** @var array<int, array<string, mixed>> The result rows */
     public array $records;
@@ -427,5 +427,23 @@ class DatabaseResult implements \Iterator, \Countable, \ArrayAccess, \JsonSerial
     public function jsonSerialize(): mixed
     {
         return $this->records;
+    }
+
+    /**
+     * The records as response data (ADR-0050): a list of row maps, with a
+     * column value that is not UTF-8 text (a BLOB) as Tina4\Bytes, so it
+     * goes out as base64 instead of failing the response.
+     *
+     * @return array<int, mixed> The records
+     */
+    public function toResponseData(): mixed
+    {
+        return array_map(
+            static fn ($row) => is_array($row) ? array_map(
+                static fn ($value) => is_string($value) && preg_match('//u', $value) !== 1 ? new \Tina4\Bytes($value) : $value,
+                $row
+            ) : $row,
+            array_values($this->records)
+        );
     }
 }

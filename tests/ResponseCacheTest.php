@@ -64,8 +64,9 @@ class ResponseCacheTest extends TestCase
         $this->assertSame('HIT', $hit->getHeader('X-Cache'));
         $this->assertSame('60', $hit->getHeader('X-Cache-TTL'));
         $this->assertFalse($ran, 'handler must not run on a cache HIT');
-        // HIT replays the originally cached body, not the new handler body.
-        $this->assertStringContainsString('"n": 1', $hit->getBody());
+        // HIT replays the originally cached body, not the new handler body
+        // (compact JSON, ADR-0050).
+        $this->assertSame('{"n":1}', $hit->getBody());
     }
 
     public function testHandleNoCacheControlHeader(): void

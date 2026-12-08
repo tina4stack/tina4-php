@@ -1090,13 +1090,15 @@ class Router
      * @param Response $response            Rebound when middleware returns a new pair
      * @param array    $route               The matched route
      * @param array    $functionMiddlewares Continuation-style middleware, outermost first
+     * @param Response $snapshot            The response as it was before the handler ran
      * @return mixed The handler's result, or a Response when it short-circuited or threw
      */
     private static function invokeRouteHandler(
         Request &$request,
         Response &$response,
         array $route,
-        array $functionMiddlewares
+        array $functionMiddlewares,
+        Response $snapshot
     ): mixed {
         // Build the route handler invocation as a closure so function-style
         // middleware can wrap it Express-style. Each middleware in
@@ -1121,86 +1123,102 @@ class Router
         }
 
         try {
-            $handlerResult = $handlerChain($request, $response);
+            return $handlerChain($request, $response);
+        } catch (ResponseSerializationError $e) {
+            // A value JSON cannot represent commits nothing the handler set:
+            // the 500 is built from the response as it was before the handler.
+            return self::handlerFailure($e, $request, clone $snapshot);
         } catch (\Throwable $e) {
-            // v3.13.7: Surface route failures to observability (CloudWatch,
-            // Sentry, etc.) BEFORE rendering the 500. Listeners get the
-            // canonical {exception, request} pair — same shape as Python /
-            // Ruby / Node. Listener throws are swallowed + warning-logged
-            // so a broken listener can't break the 500 page.
-            Log::error(sprintf(
-                'Route error: %s: %s',
-                $e::class,
-                $e->getMessage()
-            ), [
-                'method' => $request->method ?? null,
-                'path'   => $request->path ?? null,
+            return self::handlerFailure($e, $request, $response);
+        }
+    }
+
+    /**
+     * Log a handler failure, tell the listeners, and build the 500: the dev
+     * overlay in debug mode, else the production page with no detail
+     * (CWE-209). The trace stays in the log.
+     *
+     * @param \Throwable $e        What the handler (or its return value) raised
+     * @param Request    $request  The request
+     * @param Response   $response The response the 500 is built on
+     * @return Response The 500
+     */
+    private static function handlerFailure(\Throwable $e, Request $request, Response $response): Response
+    {
+        // v3.13.7: Surface route failures to observability (CloudWatch,
+        // Sentry, etc.) BEFORE rendering the 500. Listeners get the
+        // canonical {exception, request} pair — same shape as Python /
+        // Ruby / Node. Listener throws are swallowed + warning-logged
+        // so a broken listener can't break the 500 page.
+        Log::error(sprintf(
+            'Route error: %s: %s',
+            $e::class,
+            $e->getMessage()
+        ), [
+            'method' => $request->method ?? null,
+            'path'   => $request->path ?? null,
+        ]);
+        try {
+            Events::emit('tina4.request.error', [
+                'exception' => $e,
+                'request'   => $request,
             ]);
+        } catch (\Throwable $listenerErr) {
             try {
-                Events::emit('tina4.request.error', [
-                    'exception' => $e,
-                    'request'   => $request,
+                Log::warning(sprintf(
+                    'Listener for tina4.request.error raised: %s: %s',
+                    $listenerErr::class,
+                    $listenerErr->getMessage()
+                ));
+            } catch (\Throwable) {
+                // Log failures must never block the 500 render.
+            }
+        }
+
+        if (ErrorOverlay::isDebugMode()) {
+            // OVERLAY-DEC-03: guard the dev-overlay render. This call site sits
+            // INSIDE the catch, so if the overlay itself throws (a malformed
+            // frame, an unrenderable request value) it would double-fault out of
+            // dispatch. Wrap it and fall back to the same safe production page, so
+            // a broken overlay still yields a bounded 500 — never a crash.
+            try {
+                $overlayHtml = ErrorOverlay::renderErrorOverlay($e, [
+                    'REQUEST_METHOD' => $request->method,
+                    'REQUEST_URI' => $request->path,
+                    'CONTENT_TYPE' => $request->contentType ?? '',
+                    'REMOTE_ADDR' => $request->ip ?? '',
+                    'QUERY_STRING' => $request->query ?? '',
+                    'headers' => $request->headers ?? [],
+                    'params' => $request->params ?? [],
+                    'body' => is_array($request->body) ? $request->body : [],
+                    // The overlay renders its own copy of the dev toolbar, so
+                    // tell it what injectDevToolbar() decides for this peer (#279) —
+                    // keyed on the raw socket peer, not the overlay's REMOTE_ADDR.
+                    'dev_toolbar_allowed' => DevAdmin::toolbarAllowed($request),
                 ]);
-            } catch (\Throwable $listenerErr) {
+                return $response->html($overlayHtml, 500);
+            } catch (\Throwable $overlayErr) {
                 try {
                     Log::warning(sprintf(
-                        'Listener for tina4.request.error raised: %s: %s',
-                        $listenerErr::class,
-                        $listenerErr->getMessage()
+                        'Error overlay render failed, serving the safe page: %s: %s',
+                        $overlayErr::class,
+                        $overlayErr->getMessage()
                     ));
                 } catch (\Throwable) {
                     // Log failures must never block the 500 render.
                 }
+                // fall through to the safe production page below
             }
-
-            if (ErrorOverlay::isDebugMode()) {
-                // OVERLAY-DEC-03: guard the dev-overlay render. This call site sits
-                // INSIDE the catch, so if the overlay itself throws (a malformed
-                // frame, an unrenderable request value) it would double-fault out of
-                // dispatch. Wrap it and fall back to the same safe production page, so
-                // a broken overlay still yields a bounded 500 — never a crash.
-                try {
-                    $overlayHtml = ErrorOverlay::renderErrorOverlay($e, [
-                        'REQUEST_METHOD' => $request->method,
-                        'REQUEST_URI' => $request->path,
-                        'CONTENT_TYPE' => $request->contentType ?? '',
-                        'REMOTE_ADDR' => $request->ip ?? '',
-                        'QUERY_STRING' => $request->query ?? '',
-                        'headers' => $request->headers ?? [],
-                        'params' => $request->params ?? [],
-                        'body' => is_array($request->body) ? $request->body : [],
-                        // The overlay renders its own copy of the dev toolbar, so
-                        // tell it what injectDevToolbar() decides for this peer (#279) —
-                        // keyed on the raw socket peer, not the overlay's REMOTE_ADDR.
-                        'dev_toolbar_allowed' => DevAdmin::toolbarAllowed($request),
-                    ]);
-                    return $response->html($overlayHtml, 500);
-                } catch (\Throwable $overlayErr) {
-                    try {
-                        Log::warning(sprintf(
-                            'Error overlay render failed, serving the safe page: %s: %s',
-                            $overlayErr::class,
-                            $overlayErr->getMessage()
-                        ));
-                    } catch (\Throwable) {
-                        // Log failures must never block the 500 render.
-                    }
-                    // fall through to the safe production page below
-                }
-            }
-            // v3.13.7 SECURITY (CWE-209): production response body must
-            // NOT contain the stack trace. The trace stays in Log::error
-            // above and in any listener consumers. Clients only see the
-            // generic page + request_id (request_id itself is resolved
-            // centrally by renderError() from Log::getRequestId()).
-            $errorResp = self::renderError($response, 500, 'Server Error', $request, [
-                'error_message' => '',
-            ]);
-            return self::injectDevToolbar($request, $errorResp, 'error');
         }
-
-
-        return $handlerResult;
+        // v3.13.7 SECURITY (CWE-209): production response body must
+        // NOT contain the stack trace. The trace stays in Log::error
+        // above and in any listener consumers. Clients only see the
+        // generic page + request_id (request_id itself is resolved
+        // centrally by renderError() from Log::getRequestId()).
+        $errorResp = self::renderError($response, 500, 'Server Error', $request, [
+            'error_message' => '',
+        ]);
+        return self::injectDevToolbar($request, $errorResp, 'error');
     }
 
 
@@ -1430,28 +1448,28 @@ class Router
     }
 
     /**
-     * Turn a handler's return value into a Response.
+     * Turn a handler's return value into a Response by automatic selection (ADR-0050).
      *
-     * A handler may return a Response (used as is), an array (JSON), a string
-     * (HTML), or nothing at all - in which case whatever it wrote onto the
-     * response object stands.
+     * A Response is used unchanged. Nothing returned sends the response as
+     * the handler left it, or 204 when the handler never touched it. Any
+     * other value is represented by its type (Response::__invoke()): a string
+     * is text, never sniffed as HTML.
      *
      * @param mixed    $handlerResult Whatever the handler returned
-     * @param Response $response      The response being built, and the fallback
+     * @param Response $response      The response being built
+     * @param bool     $untouched     Whether the handler left the response exactly as it got it
      * @return Response The response to send
+     * @throws ResponseSerializationError When the value cannot be represented
      */
-    private static function handlerResultToResponse(mixed $handlerResult, Response $response): Response
+    private static function handlerResultToResponse(mixed $handlerResult, Response $response, bool $untouched): Response
     {
         if ($handlerResult instanceof Response) {
             return $handlerResult;
         }
-        if (is_array($handlerResult)) {
-            return $response->json($handlerResult);
+        if ($handlerResult === null) {
+            return $untouched ? $response->status(204) : $response;
         }
-        if (is_string($handlerResult)) {
-            return $response->html($handlerResult);
-        }
-        return $response;
+        return $response($handlerResult);
     }
 
     /**
@@ -1969,7 +1987,7 @@ class Router
                 // worker and send the Response it RETURNS. headers_sent() never
                 // flips there, so native setcookie() went into the void and no
                 // first visit ever got its session cookie.
-                $result->header('Set-Cookie', self::sessionCookieLine($sessionCookieName, $sid, $expiresAt, $sameSite, $secure));
+                $result->add_header('Set-Cookie', self::sessionCookieLine($sessionCookieName, $sid, $expiresAt, $sameSite, $secure));
             } else {
                 // Apache/nginx/FPM mode: use PHP's native setcookie()
                 setcookie($sessionCookieName, $sid, [
@@ -2094,27 +2112,14 @@ class Router
         return $notModifiedResponse;
     }
 
+    /**
+     * HEAD and the bodyless statuses (RFC 9110 s9.3.2, s15.3.5, s15.3.6,
+     * s15.4.5): see ResponseFinaliser::applyBodyless(). Applied after the
+     * compression step so a HEAD's Content-Length is the one the GET sends.
+     */
     private static function stripHeadBody(Request $request, Response $result): Response
     {
-        // RFC 9110 §9.3.2: the server MUST NOT send content in a HEAD
-        // response. Apply unconditionally — even an explicit Router::head()
-        // handler that accidentally returned a body gets the body stripped
-        // here, so the framework can't ship a non-conformant HEAD response
-        // no matter what the handler did.
-        //
-        // Content-Length is preserved (as the byte count the GET-equivalent
-        // body WOULD have been) so cache validators, link checkers, and
-        // monitoring probes get useful size information from the HEAD probe.
-        // RFC 9110 §9.3.2 SHOULD — same headers as the equivalent GET.
-        if (strtoupper($request->method) === 'HEAD') {
-            $body = $result->getBody();
-            if ($body !== '') {
-                $result->header('Content-Length', (string) strlen($body));
-                $result->setBody('');
-            }
-        }
-
-        return $result;
+        return ResponseFinaliser::applyBodyless((string)$request->method, $result);
     }
 
     /**
@@ -2934,8 +2939,16 @@ class Router
         // Invoke the handler, wrapped in any function-style middleware.
         // Returns either the handler's raw result, or a Response when the
         // invocation short-circuited or threw.
-        $handlerResult = self::invokeRouteHandler($request, $response, $route, $functionMiddlewares);
-        $finalResponse = self::handlerResultToResponse($handlerResult, $response);
+        $given = $response;
+        $snapshot = clone $response;
+        $revision = $response->getRevision();
+        $handlerResult = self::invokeRouteHandler($request, $response, $route, $functionMiddlewares, $snapshot);
+        try {
+            $untouched = $response === $given && $response->getRevision() === $revision;
+            $finalResponse = self::handlerResultToResponse($handlerResult, $response, $untouched);
+        } catch (ResponseSerializationError $e) {
+            $finalResponse = self::handlerFailure($e, $request, clone $snapshot);
+        }
 
         return self::finaliseResponse($request, $finalResponse, [...$globalMiddleware, ...$classMiddlewares], $result);
     }
@@ -2949,7 +2962,7 @@ class Router
     private static function injectFeedbackWidget(Request $request, Response $finalResponse): Response
     {
         $contentType = $finalResponse->getContentType() ?? '';
-        if (!str_contains($contentType, 'text/html')) {
+        if (!str_contains($contentType, 'text/html') || $finalResponse->isFile()) {
             return $finalResponse;
         }
         $body = $finalResponse->getBody();
@@ -2980,7 +2993,7 @@ class Router
             return $finalResponse;
         }
         $contentType = $finalResponse->getContentType() ?? '';
-        if (!str_contains($contentType, 'text/html')) {
+        if (!str_contains($contentType, 'text/html') || $finalResponse->isFile()) {
             return $finalResponse;
         }
         // Do not inject the toolbar for a viewer the /__dev gate would refuse

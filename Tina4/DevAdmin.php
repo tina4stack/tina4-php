@@ -229,6 +229,24 @@ class DevAdmin
     }
 
     /**
+     * Send an upstream reply as it came: its bytes, its status and its
+     * Content-Type. A relay never decodes and re-serialises (ADR-0050), so
+     * big integers, spacing and key order survive. An upstream reply with
+     * no usable Content-Type goes out as application/octet-stream.
+     *
+     * @param Response $response    The request's response
+     * @param string   $body        The upstream body, byte for byte
+     * @param int      $status      The upstream status (200-599)
+     * @param string   $contentType The upstream Content-Type, or ''
+     * @return Response The response, carrying the upstream reply
+     * @throws \InvalidArgumentException when the upstream status is outside 200-599
+     */
+    public static function relay(Response $response, string $body, int $status, string $contentType): Response
+    {
+        return $response->binary($body, $status, Response::isMediaType($contentType) ? $contentType : null);
+    }
+
+    /**
      * Register all /__dev routes. Call from App::start() when in development mode.
      *
      * They are registered as the dashboard's own, so they skip the auth gate; a
@@ -284,7 +302,7 @@ class DevAdmin
             if (!is_file($jsPath)) {
                 return $response->text('tina4-dev-admin.min.js not found', 404);
             }
-            return $response->file($jsPath, 'application/javascript; charset=utf-8');
+            return $response->file($jsPath, contentType: 'application/javascript; charset=utf-8');
         });
 
         // Detached split view — dashboard/editor LEFT, live app preview RIGHT.
@@ -546,6 +564,12 @@ class DevAdmin
                 }
                 return true;
             }));
+            // The callable is described by handler/module; the callable itself
+            // is not data a response can carry (ADR-0050 strict JSON).
+            $filtered = array_map(static function (array $route): array {
+                unset($route['callback']);
+                return $route;
+            }, $filtered);
             return $response->json([
                 'routes' => $filtered,
                 'count' => count($filtered),
@@ -1370,19 +1394,9 @@ class DevAdmin
             if ($body === false || $code === 0) {
                 return $response->json(['error' => "AI backend unreachable: {$err}"], 502);
             }
-            // Forward the qwen response verbatim. The SPA's chat()
-            // function reads the body via `body.getReader()` and splits
-            // on newlines, parsing each line as JSON (NDJSON shape). If
-            // we pretty-print here (Response::json() does that by
-            // default), every "line" is a fragment that fails
-            // JSON.parse, accumulated stays empty, and the chat bubble
-            // shows nothing. Python's equivalent endpoint returns
-            // compact JSON, which is why the same SPA works there.
-            // qwen emits compact JSON for stream:false — pass it
-            // through as-is with text() + a Content-Type override so
-            // Tina4's wrapper doesn't re-serialize.
-            return $response->text((string) $body, 200)
-                ->header('Content-Type', 'application/json');
+            // Forward the qwen response verbatim: the SPA's chat() reads it
+            // line by line (NDJSON), so re-serialising would break it.
+            return self::relay($response, (string) $body, $code, (string) (curl_getinfo($ch, CURLINFO_CONTENT_TYPE) ?: ''));
         }))->noAuth();
 
         // /image/v1/images/generations — transparent passthrough to
@@ -1431,8 +1445,7 @@ class DevAdmin
             if ($body === false || $code === 0) {
                 return $response->json(['error' => "Image backend unreachable: {$err}"], 502);
             }
-            return $response->text((string) $body, $code)
-                ->header('Content-Type', 'application/json');
+            return self::relay($response, (string) $body, $code, (string) (curl_getinfo($ch, CURLINFO_CONTENT_TYPE) ?: ''));
         }))->noAuth();
 
         // API: System info (detailed) — shape mirrors Python _api_system
@@ -2084,15 +2097,7 @@ class DevAdmin
             }
             return is_array($body) ? $body : (string) $body;
         };
-        $mcpApply = static function (Response $response, array $outcome) {
-            foreach ($outcome['headers'] as $name => $value) {
-                $response->header($name, $value);
-            }
-            if ($outcome['body'] === '') {
-                return $response('', $outcome['status']);
-            }
-            return $response->json(json_decode($outcome['body'], true), $outcome['status']);
-        };
+        $mcpApply = [McpServer::class, 'applyHttpOutcome'];
 
         (Router::post('/__dev/mcp', function (Request $request, Response $response) use ($mcpNormalize, $mcpApply) {
             if (!self::mcpRequestAllowed($request)) {

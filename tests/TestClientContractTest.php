@@ -126,7 +126,7 @@ class TestClientContractTest extends TestCase
             return \$response(['pipeline' => 'ok']);
         });
         \$result = \\Tina4\\Router::dispatch(new \\Tina4\\Request(), new \\Tina4\\Response());
-        \$result->send();
+        \\Tina4\\ResponseFinaliser::commitToSapi(\$result);
         PHP;
         file_put_contents($root . '/index.php', $index);
 

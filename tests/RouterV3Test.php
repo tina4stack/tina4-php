@@ -246,7 +246,7 @@ class RouterV3Test extends TestCase
         $this->assertSame('HIT', $hit->getHeader('X-Cache'));
         $this->assertSame('300', $hit->getHeader('X-Cache-TTL'));
         $this->assertSame(1, $calls, 'handler must not run on a cache HIT');
-        $this->assertStringContainsString('"call": 1', $hit->getBody());
+        $this->assertStringContainsString('"call":1', $hit->getBody()); // compact JSON (ADR-0050)
     }
 
     public function testResponseCacheStringMiddlewareWithoutTtlUsesDefault(): void

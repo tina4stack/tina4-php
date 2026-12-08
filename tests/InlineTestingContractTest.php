@@ -56,8 +56,10 @@ class InlineTestingContractTest extends TestCase
     /** Spawn the REAL `php bin/tina4php test` in $dir; return [exitCode, output]. */
     private function runCli(string $dir): array
     {
+        // cmd.exe's cd changes the drive only with /d: without it a temp dir on
+        // C: run from a checkout on D: stays in the checkout.
         $cmd = sprintf(
-            'cd %s && php %s test 2>&1',
+            (PHP_OS_FAMILY === 'Windows' ? 'cd /d' : 'cd') . ' %s && php %s test 2>&1',
             escapeshellarg($dir),
             escapeshellarg($this->bin)
         );

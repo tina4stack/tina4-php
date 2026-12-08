@@ -385,7 +385,8 @@ $user->toDict($include): array         // Primary dict method (aliases: toAssoc,
 $user->toAssoc($include): array        // Alias for toDict
 $user->toArray(): array                // Flat indexed list of values
 $user->toList(): array                 // Alias for toArray
-$user->toJson($include): string        // JSON string with optional relationship include
+$user->toJson($include): string        // compact strict JSON, exactly what a response sends (ADR-0050)
+$user->toResponseData($include): array  // the response-data map: ISO datetimes, BLOBs as Tina4\Bytes
 $user->hasOne($relatedClass, $foreignKey): ?ORM
 $user->hasMany($relatedClass, $foreignKey, $limit, $offset): array
 $user->belongsTo($relatedClass, $foreignKey): ?ORM
@@ -678,8 +679,54 @@ Router::get("/api/raw", function (Request $request, Response $response) use ($db
 ```
 
 A single model becomes a JSON object; an array of models or a `DatabaseResult` becomes a
-JSON array. Plain arrays and strings behave exactly as before — this is purely additive.
-`Response::json()` still pretty-prints.
+JSON array, at any depth.
+
+### Response — One buffered response, explicit types (ADR-0050)
+
+Every helper only changes the request's response; the transport commits it once, after
+the after-hooks (`Tina4\ResponseFinaliser` under a web SAPI, the socket writer under
+`tina4 serve`). A handler's return value picks the representation by its type, never
+by its content:
+
+| Returned | Sent as |
+|---|---|
+| a `Response` | used unchanged |
+| nothing (`null`) | the response as the handler left it, or 204 when it never touched it |
+| array, ORM model, `ModelCollection`, `DatabaseResult`, `stdClass` | strict compact JSON |
+| bool, int, float | a JSON scalar (`return 404;` is the body `404`) |
+| string | `text/plain; charset=utf-8`, even `'<h1>x</h1>'`: use `html()` for markup |
+| `Tina4\Bytes` | `application/octet-stream` |
+| anything else | `Tina4\ResponseSerializationError`, then the production 500 |
+
+```php
+$response->json(mixed $data, ?int $status = null): self       // compact, strict; null status keeps the current one
+$response->html(string $content, ?int $status = null): self   // text/html; charset=utf-8
+$response->text(string $content, ?int $status = null): self   // text/plain; charset=utf-8
+$response->xml(string $content, ?int $status = null): self    // application/xml; charset=utf-8
+$response->binary(string|Bytes $bytes, ?int $status = null, ?string $contentType = null): self
+$response->file(string $path, ?int $status = null, ?string $contentType = null, bool $download = false, ?string $filename = null, ?string $root = null): self
+$response->redirect(string $url, int $status = 302): self      // 301, 302, 303, 307 or 308 only
+$response->header(string|array $name, ?string $value = null): self  // a name => value map sets several
+$response->add_header(string $name, string $value): self       // appends ", value"; Set-Cookie gets its own line
+$response->removeHeader(string $name): self
+$response->send(mixed $data = null, ?int $status = null, ?string $contentType = null): self  // = $response(...), never writes
+```
+
+Strict JSON: NaN/INF, an integer beyond +/-(2^53-1), a cycle, a string that is not UTF-8
+and an object with no `toResponseData()` (`Tina4\ResponseData`), `jsonSerialize()` or
+`toDict()` raise `ResponseSerializationError` naming a path such as `$.users[2].balance`
+(never the value), before the response changes. A `DateTimeInterface` is ISO 8601 (`T`,
+`Z` for UTC, the fraction only when non-zero); `Tina4\Bytes` is base64; `BcMath\Number`
+and a bcmath string stay exact strings; a backed enum is its value. The ORM sends a
+datetime column stored as text with the `T`, a BLOB (any value that is not UTF-8) as
+base64, and `toJson()` is byte-for-byte what a response sends. PHP has no set type
+(`SplObjectStorage` is refused) and no naive datetime, date or UUID type.
+
+`file()` streams in 64 KiB chunks: a `..` segment is 403, with `root` the resolved file
+(symlinks followed) must stay inside it or it is 403, and a directory, FIFO or missing
+file is 404. HEAD keeps the GET's headers with no body; 204, 205 and 304 send no body,
+Content-Type or Content-Length. Header names are case-insensitive. `withHeaders()` is
+gone: pass `header()` a map.
 
 ### Response — Template rendering
 
