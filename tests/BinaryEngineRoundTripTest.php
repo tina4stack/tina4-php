@@ -19,6 +19,10 @@
  *  - PostgreSQL, both adapters: a byte string was sent as a text parameter,
  *    which the server cuts at the first NUL - a payload led by 0x00 was stored
  *    as zero bytes.
+ *  - MSSQL over pdo_dblib (FreeTDS): the DB-Library login runs with
+ *    ANSI_PADDING OFF, so a VARCHAR(n) / VARBINARY(n) column created on it
+ *    trims trailing spaces / 0x00 on every write. ext-sqlsrv (ODBC) and
+ *    pymssql log in with it ON.
  *
  * The contract (Python master, measured on the lab): bytes round-trip whole;
  * CHAR(10) 'ab ' comes back as the engine pads it ('ab' + 8 spaces on
@@ -50,14 +54,18 @@ class BinaryEngineRoundTripTest extends TestCase
 
     private const ITEM_TABLE = 't4_bin_rt_item';
 
-    /** Per engine: the binary type, the text-blob type, and what CHAR(10) 'ab ' reads back as. */
+    /**
+     * Per engine: the large binary type, the text-blob type, what CHAR(10)
+     * 'ab ' reads back as, and a bounded binary type (VARBINARY(n) and kin,
+     * where MSSQL's ANSI_PADDING OFF trims trailing 0x00).
+     */
     private const TYPES = [
-        'firebird' => ['BLOB SUB_TYPE 0', 'BLOB SUB_TYPE TEXT', 'ab        '],
-        'firebird-pdo' => ['BLOB SUB_TYPE 0', 'BLOB SUB_TYPE TEXT', 'ab        '],
-        'postgres' => ['BYTEA', 'TEXT', 'ab        '],
-        'postgres-pdo' => ['BYTEA', 'TEXT', 'ab        '],
-        'mysql' => ['LONGBLOB', 'LONGTEXT', 'ab'],
-        'mssql' => ['VARBINARY(MAX)', 'NVARCHAR(MAX)', 'ab        '],
+        'firebird' => ['BLOB SUB_TYPE 0', 'BLOB SUB_TYPE TEXT', 'ab        ', 'VARCHAR(16) CHARACTER SET OCTETS'],
+        'firebird-pdo' => ['BLOB SUB_TYPE 0', 'BLOB SUB_TYPE TEXT', 'ab        ', 'VARCHAR(16) CHARACTER SET OCTETS'],
+        'postgres' => ['BYTEA', 'TEXT', 'ab        ', 'BYTEA'],
+        'postgres-pdo' => ['BYTEA', 'TEXT', 'ab        ', 'BYTEA'],
+        'mysql' => ['LONGBLOB', 'LONGTEXT', 'ab', 'VARBINARY(16)'],
+        'mssql' => ['VARBINARY(MAX)', 'NVARCHAR(MAX)', 'ab        ', 'VARBINARY(16)'],
     ];
 
     private ?DatabaseAdapter $db = null;
@@ -119,6 +127,20 @@ class BinaryEngineRoundTripTest extends TestCase
         foreach (array_keys(self::TYPES) as $engine) {
             foreach (self::payloads() as $label => [$payload]) {
                 $cases["{$engine}: {$label}"] = [$engine, $payload];
+            }
+        }
+        return $cases;
+    }
+
+    /** @return array<string, array{string, string}> The payloads that fit a 16-byte column. */
+    public static function engineShortPayloads(): array
+    {
+        $cases = [];
+        foreach (array_keys(self::TYPES) as $engine) {
+            foreach (self::payloads() as $label => [$payload]) {
+                if (strlen($payload) <= 16) {
+                    $cases["{$engine}: {$label}"] = [$engine, $payload];
+                }
             }
         }
         return $cases;
@@ -264,6 +286,21 @@ class BinaryEngineRoundTripTest extends TestCase
 
         $rows = $db->fetch('SELECT data FROM ' . self::TABLE . ' WHERE id = ?', [1])->records;
         $this->assertSame($payload, self::row($rows[0])['data'], "{$engine}: bytes after fetch");
+    }
+
+    #[DataProvider('engineShortPayloads')]
+    public function testBoundedBinaryColumnKeepsTrailingBytes(string $engine, string $payload): void
+    {
+        $db = $this->connect($engine);
+        $short = self::TYPES[$engine][3];
+        $db->execute('CREATE TABLE ' . self::TABLE . " (id INTEGER NOT NULL PRIMARY KEY, data {$short})");
+        $db->commit();
+        $db->execute('INSERT INTO ' . self::TABLE . ' (id, data) VALUES (?, ?)', [1, $payload]);
+        $db->commit();
+
+        $one = self::row($db->fetchOne('SELECT data FROM ' . self::TABLE . ' WHERE id = ?', [1]));
+        $this->assertSame(strlen($payload), strlen((string) $one['data']), "{$engine}: length in {$short}");
+        $this->assertSame($payload, $one['data'], "{$engine}: bytes in {$short}");
     }
 
     #[DataProvider('enginePayloads')]
