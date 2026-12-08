@@ -199,9 +199,9 @@ class PdoFallbackParityTest extends TestCase
             . 'price DOUBLE PRECISION, amount NUMERIC(10,2), active BOOLEAN, name TEXT, data BYTEA)'
         );
 
-        // bytea write encoding is the caller's job on BOTH native and PDO (a raw
-        // param truncates at the first NUL on either driver) — insert via
-        // decode(hex) so the row is deterministic; this test proves READ parity.
+        // Insert via decode(hex) so this test proves READ parity on its own. The
+        // bound-parameter write path (a byte string reaches bytea whole on both
+        // drivers) is pinned by BinaryEngineRoundTripTest.
         $hex = bin2hex(self::BLOB);
         $native->execute(
             "INSERT INTO t4_pdo_parity (qty, big, price, amount, active, name, data) "

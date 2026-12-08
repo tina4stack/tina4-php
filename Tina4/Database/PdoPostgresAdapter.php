@@ -235,6 +235,19 @@ class PdoPostgresAdapter implements DatabaseAdapter
         return ' RETURNING *';
     }
 
+    /**
+     * Bind a binary string (NUL byte or not UTF-8) as PARAM_LOB, which
+     * pdo_pgsql sends in binary format. As PARAM_STR the server reads it as
+     * NUL-terminated text and cuts it at the first NUL.
+     *
+     * @param string $value The bound parameter value.
+     * @return bool True when the value is binary.
+     */
+    protected function bindsAsLob(string $value): bool
+    {
+        return self::isBinaryString($value);
+    }
+
     /** Native pg_fetch returns the RETURNING id as a string — match it. */
     protected function normalizeReturnedId(mixed $value): int|string
     {

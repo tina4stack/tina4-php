@@ -346,8 +346,10 @@ class FirebirdAdapter implements DatabaseAdapter
             $fetchFn = $this->fn . 'fetch_assoc';
             $blobInfoFn = $this->fn . 'blob_info';
             while ($row = @$fetchFn($result, IBASE_TEXT)) {
-                // Trim string values (Firebird pads CHAR fields)
-                // and auto-decode BLOB columns
+                // Read BLOB handles into bytes. String values come back as the
+                // engine stored them: no trim, so a BLOB or VARCHAR ending in a
+                // NUL, space or newline keeps it and CHAR(n) keeps its padding
+                // (what tina4-python returns from the same column).
                 $cleaned = [];
                 foreach ($row as $rawKey => $value) {
                     $key = self::columnName($rawKey);
@@ -359,8 +361,6 @@ class FirebirdAdapter implements DatabaseAdapter
                         }
                         fclose($value);
                         $cleaned[$key] = $blobData;
-                    } elseif (is_string($value)) {
-                        $cleaned[$key] = rtrim($value);
                     } else {
                         $cleaned[$key] = $value;
                     }

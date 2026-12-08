@@ -824,12 +824,21 @@ class PostgresAdapter implements DatabaseAdapter
 
     /**
      * Flatten associative or indexed params to a simple indexed array.
+     *
+     * ext-pgsql sends every parameter as a NUL-terminated text value, so a byte
+     * string would reach the server cut at its first NUL (a payload led by 0x00
+     * stored as zero bytes). A binary string goes as bytea hex input (`\x..`)
+     * instead, the text form the server decodes back to the same bytes; this
+     * is what psycopg2 sends for a Python bytes value.
+     *
+     * @param array<int|string, mixed> $params The bound parameter values.
+     * @return array<int, mixed> The positional values pg_query_params() takes.
      */
     private function flattenParams(array $params): array
     {
         $values = [];
         foreach ($params as $value) {
-            $values[] = $value;
+            $values[] = is_string($value) && self::isBinaryString($value) ? '\\x' . bin2hex($value) : $value;
         }
         // PostgreSQL has a native BOOLEAN; ext-pgsql sends params as text and
         // stringifies PHP `false` to '' — which PG rejects ("invalid input
