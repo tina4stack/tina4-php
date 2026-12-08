@@ -33,6 +33,7 @@ Every response helper now only changes the request's response; the server commit
 ### Fixed
 
 - **The feedback widget recognises a signed-in user.** `Feedback::identifyUser()` handed `Auth::authenticateRequest()` the request's `CaseInsensitiveArray` headers, and the `TypeError` was swallowed, so a valid Bearer token never identified anyone and only `TINA4_FEEDBACK_DEV_USER` worked.
+- MCP replies send an empty object as `{}`, as the protocol requires: a `ping` result, the `inputSchema` `properties` of a tool with no parameters, an empty property schema and empty notification `params`. PHP encoded each as `[]`, which a strict MCP client refuses. Real lists stay lists (`tools/list` on a server with no tools is still `"tools":[]`). The MCP HTTP routes (`{path}`, `{path}/message`, `/__dev/mcp`, `/__dev/mcp/message`) now send the JSON-RPC text as the server encoded it, as `application/json`: decoding it and sending it again turned every `{}` back into `[]`, and `/__dev/mcp` pretty-printed it. Python, Ruby and Node already sent `{}`.
 - Under `php -S` (and PHP-FPM and Apache, which take the same `App::handle()` path), a body over `TINA4_MAX_UPLOAD_SIZE` is answered 413 with the same JSON body and headers `tina4 serve` sends; it was a 500 "Server Error". A chunked body there is now measured too: with no `Content-Length` it used to pass the cap unchecked.
 
 ### Changed

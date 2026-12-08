@@ -89,15 +89,32 @@ class McpProtocol
     public const INTERNAL_ERROR = -32603;
 
     /**
-     * Encode a successful JSON-RPC 2.0 response.
+     * Encode a successful JSON-RPC 2.0 response. An MCP result is always an
+     * object, so an empty one is `{}`, never the `[]` an empty PHP array encodes as.
+     *
+     * @param mixed $requestId The request's id
+     * @param mixed $result    The method's result
+     * @return string The JSON-RPC response
      */
     public static function encodeResponse(mixed $requestId, mixed $result): string
     {
         return json_encode([
             'jsonrpc' => '2.0',
             'id' => $requestId,
-            'result' => $result,
+            'result' => self::objectWhenEmpty($result),
         ], JSON_UNESCAPED_SLASHES);
+    }
+
+    /**
+     * Turns an empty PHP array into an empty object, for a position the
+     * protocol defines as a JSON object; any other value passes through.
+     *
+     * @param mixed $value The value bound for an object position
+     * @return mixed A `\stdClass` for `[]`, else the value unchanged
+     */
+    public static function objectWhenEmpty(mixed $value): mixed
+    {
+        return $value === [] ? new \stdClass() : $value;
     }
 
     /**
@@ -123,7 +140,7 @@ class McpProtocol
     {
         $msg = ['jsonrpc' => '2.0', 'method' => $method];
         if ($params !== null) {
-            $msg['params'] = $params;
+            $msg['params'] = self::objectWhenEmpty($params);
         }
         return json_encode($msg, JSON_UNESCAPED_SLASHES);
     }
@@ -242,6 +259,31 @@ class McpSchema
         $schema = ['type' => 'object', 'properties' => $properties];
         if (!empty($required)) {
             $schema['required'] = $required;
+        }
+        return $schema;
+    }
+
+    /**
+     * The schema as it goes on the wire. A JSON Schema `properties` is always
+     * an object, so an empty one (a tool with no parameters) is `{}`, and an
+     * empty property schema (any value) is `{}` too; real lists such as
+     * `required`, `enum` or an array default stay lists. The stored schema
+     * keeps plain arrays, which argument validation reads.
+     *
+     * @param array $schema A JSON Schema built from arrays
+     * @return array The schema with every `properties` map an object
+     */
+    public static function forWire(array $schema): array
+    {
+        if (isset($schema['properties']) && is_array($schema['properties'])) {
+            $properties = array_map(
+                static fn ($property) => is_array($property) ? McpProtocol::objectWhenEmpty(self::forWire($property)) : $property,
+                $schema['properties']
+            );
+            $schema['properties'] = McpProtocol::objectWhenEmpty($properties);
+        }
+        if (isset($schema['items']) && is_array($schema['items']) && !array_is_list($schema['items'])) {
+            $schema['items'] = self::forWire($schema['items']);
         }
         return $schema;
     }
@@ -593,8 +635,9 @@ class McpServer
     /**
      * Put a dispatchHttp() outcome on the response: its headers, its status,
      * and the JSON-RPC text exactly as the server encoded it, as
-     * application/json. Never decoded and re-sent (ADR-0050): a client's
-     * "id" beyond 2^53-1 comes back byte for byte instead of failing strict JSON.
+     * application/json. Never decoded and re-sent: decoding turns an empty
+     * object `{}` into a PHP array, which encodes back as `[]`, and a client's
+     * "id" beyond 2^53-1 must come back byte for byte under strict JSON (ADR-0050).
      *
      * @param Response $response The request's response
      * @param array{status:int, headers:array<string,string>, body:string} $outcome From dispatchHttp()
@@ -659,7 +702,7 @@ class McpServer
             $tools[] = [
                 'name' => $t['name'],
                 'description' => $t['description'],
-                'inputSchema' => $t['inputSchema'],
+                'inputSchema' => McpProtocol::objectWhenEmpty(McpSchema::forWire($t['inputSchema'])),
             ];
         }
         return ['tools' => $tools];
