@@ -23,6 +23,7 @@ Every response helper now only changes the request's response; the server commit
 - **`status()` accepts 200-599 and `redirect()` accepts 301, 302, 303, 307 or 308** with one URI reference; anything else is `InvalidArgumentException` and nothing changes. Non-ASCII in a redirect is percent-encoded, and a redirect has no body or Content-Type.
 - **HEAD, 204, 205 and 304** carry no body; 204, 205 and 304 carry no Content-Type or Content-Length. A helper given no status keeps the current one.
 - PHP has no set, naive datetime, date or UUID type: a UUID or a bcmath decimal is a string and stays one, `BcMath\Number` is its exact string, and `SplObjectStorage` is refused.
+- **The relays forward what upstream sent.** `/__feedback/api/turn`, `/ai/api/chat` and `/image/v1/images/generations` send the upstream reply's bytes, status and Content-Type through `DevAdmin::relay()`. The feedback relay used to decode the agent's reply and re-send it with `json()`, which changed big integers, spacing and key order, and now under strict JSON a value such as 2^53+1 became a 500. The AI chat proxy always answered 200 `application/json` whatever the backend said.
 
 ### Added
 
@@ -30,6 +31,7 @@ Every response helper now only changes the request's response; the server commit
 
 ### Fixed
 
+- **The feedback widget recognises a signed-in user.** `Feedback::identifyUser()` handed `Auth::authenticateRequest()` the request's `CaseInsensitiveArray` headers, and the `TypeError` was swallowed, so a valid Bearer token never identified anyone and only `TINA4_FEEDBACK_DEV_USER` worked.
 - Under `php -S` (and PHP-FPM and Apache, which take the same `App::handle()` path), a body over `TINA4_MAX_UPLOAD_SIZE` is answered 413 with the same JSON body and headers `tina4 serve` sends; it was a 500 "Server Error". A chunked body there is now measured too: with no `Content-Length` it used to pass the cap unchecked.
 
 ### Changed

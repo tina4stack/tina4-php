@@ -118,7 +118,13 @@ class Feedback
     public static function identifyUser(Request $request): ?string
     {
         try {
+            // Request headers are a CaseInsensitiveArray; authenticateRequest()
+            // takes a plain array (the TypeError used to be swallowed below, so
+            // a signed-in user was never recognised).
             $headers = $request->headers ?? [];
+            if ($headers instanceof CaseInsensitiveArray) {
+                $headers = $headers->toArray();
+            }
             $payload = Auth::authenticateRequest($headers);
             if (is_array($payload)) {
                 foreach (['email', 'sub', 'user_id'] as $key) {
@@ -281,11 +287,8 @@ class Feedback
                 $raw .= $chunk;
             }
 
-            $decoded = json_decode($raw, true);
-            if (is_array($decoded)) {
-                return $response->json($decoded, $result['status']);
-            }
-            return $response->text($raw, $result['status']);
+            // Forward the agent's reply untouched: its bytes, status and type.
+            return DevAdmin::relay($response, $raw, $result['status'], (string) ($result['content_type'] ?? ''));
         }))->noAuth();
 
         // GET /__feedback/widget.js — serves the bundle if present, else

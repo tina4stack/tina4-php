@@ -13,7 +13,8 @@ Decision: `tina4-documentation/plan/v3/decisions/ADR-0050.md` with the owner ame
 - [x] `file()` canonical arguments, streams in 64 KiB chunks, ADR-0012 confinement, 404 for directory/FIFO/missing, shared MIME table, RFC 6266 disposition.
 - [x] Header registry case-insensitive, `add_header` appends, Set-Cookie accumulates, `withHeaders()` folded into `header(array)`.
 - [x] `status()` 200-599, `redirect()` 301/302/303/307/308 + URI reference + percent-encoding, bodyless HEAD/204/205/304.
-- [x] Internal callers swept (Frond live fragment, DevAdmin JS file, Realtime attachment, ResponseCache replay/normalise).
+- [x] Internal callers swept (Frond live fragment, DevAdmin JS file, Realtime attachment, ResponseCache replay/normalise, DevAdmin route list).
+- [x] Relays forward upstream untouched through `DevAdmin::relay()`: the feedback relay (was decode + `json()`), `/ai/api/chat` (was a forced 200 `application/json`), `/image/v1/images/generations` (forced type). Found by the Python port's sweep.
 - [x] CHANGELOG Breaking section, CLAUDE.md, shipped skill reference.
 
 ## Parity
@@ -36,6 +37,12 @@ Python, Ruby and Node land the same fixture in parallel PRs (one worker each). P
 
 - The SQLite adapter binds a PHP string as TEXT, so a BLOB with a NUL byte is cut at the NUL on insert. Not fixed here (adapter scope, all four ports); the contract inserts its BLOB as a hex literal and the finding is reported.
 
+- `Feedback::identifyUser()` passed the request's `CaseInsensitiveArray` headers to `Auth::authenticateRequest(array)`; the TypeError was swallowed, so a Bearer token never identified a user. Fixed here (the relay test signs in with a real JWT).
+- `tests/FeedbackTest.php` drives the turn route through a canned `DevAdmin::$supervisorTransport` (a test double). `tests/RelayPassThroughTest.php` covers the relay against a real loopback upstream; the doubles are reported, not removed here.
+
 ## Commits
 
-- `response: send one buffered response with explicit representation types (ADR-0050)` on `feature/response-types-adr-0050`.
+- `64622d92` response: send one buffered response with explicit representation types (ADR-0050)
+- `2d931aee` response: keep Set-Cookie visible in getHeaders() and sweep the stale tests
+- `a3df3c57` response: keep getHeaders() and cookieHeaderLines() from overlapping
+- response: forward the feedback relay body untouched
