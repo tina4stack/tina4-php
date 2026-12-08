@@ -32,7 +32,7 @@ Python, Ruby and Node land the same fixture in parallel PRs (one worker each). P
 - [x] `tests/ResponseTypesContractTest.php`: 63 cases by fixture id and name, wire cases on Tina4\Server and php -S over real loopback, real SQLite, real temp filesystem, real 64 MiB file under a slow reader.
 - [x] Watched red first: 54 of 63 red before the implementation.
 - [x] Mutation table (one per witness): 15/15 witnesses red when mutated, green when restored - in the PR body.
-- [ ] Full suite at HEAD vs origin/v3 baseline.
+- [x] Full suite at HEAD (`f4fafe3d`) vs origin/v3 baseline, both run from the same C: copy with HOME isolated: 7783 cases, 9 failing, 827 skipped against the baseline's 7707 / 11 / 828. No new failure. The 9 are all in the baseline too (this box has no ext-mongodb, no S3, and no live session-DB engines); the baseline's two DualPortContractTest failures pass at HEAD.
 
 ## Bugs found on the way
 
