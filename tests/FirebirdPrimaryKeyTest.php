@@ -39,6 +39,8 @@ class FirebirdPrimaryKeyTest extends TestCase
 
     private const NO_KEY = 't4_fbpk_nokey';
 
+    private const TABLE_ORDER = 't4_fbpk_tableorder';
+
     private ?Database $db = null;
 
     /** @return array<string, array{string}> */
@@ -89,13 +91,16 @@ class FirebirdPrimaryKeyTest extends TestCase
             . 'PRIMARY KEY (b, a))'
         );
         $this->db->execute('CREATE TABLE ' . self::NO_KEY . ' (x INTEGER, y VARCHAR(20))');
+        $this->db->execute(
+            'CREATE TABLE ' . self::TABLE_ORDER . ' (x INTEGER NOT NULL, y INTEGER NOT NULL, PRIMARY KEY (x, y))'
+        );
         $this->db->commit();
         return $this->db;
     }
 
     private function dropTables(): void
     {
-        foreach ([self::SINGLE, self::COMPOSITE, self::NO_KEY] as $table) {
+        foreach ([self::SINGLE, self::COMPOSITE, self::NO_KEY, self::TABLE_ORDER] as $table) {
             try {
                 if ($this->db->tableExists($table)) {
                     $this->db->execute("DROP TABLE {$table}");
@@ -161,6 +166,13 @@ class FirebirdPrimaryKeyTest extends TestCase
         $this->assertNull($columns['val']['primaryKeyPosition']);
 
         $this->assertSame(['b', 'a'], self::lower($db->primaryKey(self::COMPOSITE)));
+    }
+
+    #[DataProvider('drivers')]
+    public function testTableOrderCompositeKeyKeepsThatOrder(string $driver): void
+    {
+        $db = $this->connect($driver);
+        $this->assertSame(['x', 'y'], self::lower($db->primaryKey(self::TABLE_ORDER)));
     }
 
     #[DataProvider('drivers')]
