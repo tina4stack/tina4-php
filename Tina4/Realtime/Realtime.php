@@ -15,6 +15,7 @@ use Tina4\Router;
 use Tina4\Auth;
 use Tina4\QueryBuilder;
 use Tina4\Log;
+use Tina4\Response;
 
 /**
  * Real-time collaboration mount for Tina4 (PHP). Parity with the Python
@@ -226,7 +227,7 @@ final class Realtime
                 }
                 $response->header('Content-Disposition',
                     'inline; filename="' . ($att->filename ?: $key) . '"');
-                return $response($data, 200, $att->mime ?: 'application/octet-stream');
+                return $response->binary($data, 200, Response::isMediaType($att->mime) ? $att->mime : 'application/octet-stream');
             })->secure();
         }
 

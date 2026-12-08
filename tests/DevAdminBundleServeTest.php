@@ -108,7 +108,9 @@ class DevAdminBundleServeTest extends TestCase
     public function testBundleRouteServesTheRealBundleBytes(): void
     {
         $response = $this->serveBundle();
-        $body = $response->getBody();
+        // A served file streams (ADR-0050): read the bytes a transport sends.
+        $this->assertTrue($response->isFile(), 'the bundle is served as a file representation');
+        $body = implode('', iterator_to_array($response->fileChunks(), false));
 
         $this->assertGreaterThan(100_000, strlen($body));
         $this->assertStringContainsString('db-table-list', $body);

@@ -636,7 +636,8 @@ class McpServer
      * Put a dispatchHttp() outcome on the response: its headers, its status,
      * and the JSON-RPC text exactly as the server encoded it, as
      * application/json. Never decoded and re-sent: decoding turns an empty
-     * object `{}` into a PHP array, which encodes back as `[]`.
+     * object `{}` into a PHP array, which encodes back as `[]`, and a client's
+     * "id" beyond 2^53-1 must come back byte for byte under strict JSON (ADR-0050).
      *
      * @param Response $response The request's response
      * @param array{status:int, headers:array<string,string>, body:string} $outcome From dispatchHttp()
@@ -650,7 +651,7 @@ class McpServer
         if ($outcome['body'] === '') {
             return $response('', $outcome['status']);
         }
-        return $response($outcome['body'], $outcome['status'], 'application/json');
+        return $response->binary($outcome['body'], $outcome['status'], 'application/json');
     }
 
     /**
@@ -827,12 +828,10 @@ class McpServer
         // (no held-open stream), so it works under any SAPI.
         Router::get($this->path . '/sse', function (Request $request, Response $response) use ($server) {
             $basePath = preg_replace('#/sse$#', '', rtrim($request->url ?? ($server->getPath() . '/sse'), '/'));
-            $sseData = "event: endpoint\ndata: {$basePath}/message\n\n";
-            header('Content-Type: text/event-stream');
-            header('Cache-Control: no-cache');
-            echo $sseData;
-            flush();
-            return null;
+            // Through the response, never echo (ADR-0050): an echo bypassed
+            // the socket under `tina4 serve`, and the null return is a 204.
+            return $response->binary("event: endpoint\ndata: {$basePath}/message\n\n", 200, 'text/event-stream')
+                ->header('Cache-Control', 'no-cache');
         })->noAuth();
     }
 

@@ -61,8 +61,14 @@ class ResponseFileTraversalTest extends TestCase
     private function serve(string $path, ?string $root = null): Response
     {
         $response = new Response();
-        $response->file($path, null, false, $root);
+        $response->file($path, root: $root);
         return $response;
+    }
+
+    /** The bytes a transport sends: a served file is streamed, never held in getBody(). */
+    private static function sent(Response $response): string
+    {
+        return $response->isFile() ? implode('', iterator_to_array($response->fileChunks(), false)) : $response->getBody();
     }
 
     /**
@@ -72,7 +78,7 @@ class ResponseFileTraversalTest extends TestCase
     {
         $response = $this->serve('downloads/report.txt');
         $this->assertSame(200, $response->getStatusCode());
-        $this->assertSame("PUBLIC REPORT\n", $response->getBody());
+        $this->assertSame("PUBLIC REPORT\n", self::sent($response));
     }
 
     /**
@@ -127,7 +133,7 @@ class ResponseFileTraversalTest extends TestCase
         try {
             $response = $this->serve($outside);
             $this->assertSame(200, $response->getStatusCode());
-            $this->assertSame("OUTSIDE\n", $response->getBody());
+            $this->assertSame("OUTSIDE\n", self::sent($response));
         } finally {
             @unlink($outside);
         }
