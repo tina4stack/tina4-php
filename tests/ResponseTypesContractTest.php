@@ -839,6 +839,12 @@ PHP;
             ));
             $this->assertCount(2, $mine, "{$label}: {$reply['raw']}");
         });
+        // The builder still shows them: one is a string, several a list.
+        $one = (new Response())->header('Set-Cookie', 'a=1');
+        $this->assertSame('a=1', $one->getHeaders()['Set-Cookie']);
+        $two = (new Response())->add_header('Set-Cookie', 'a=1')->add_header('set-cookie', 'b=2');
+        $this->assertSame(['a=1', 'b=2'], $two->getHeaders()['Set-Cookie']);
+        $this->assertSame('b=2', $two->getHeader('SET-COOKIE'));
     }
 
     // ── bodyless-finalisation ──────────────────────────────────────────

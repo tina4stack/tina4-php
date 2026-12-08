@@ -1085,23 +1085,46 @@ class Response
     }
 
     /**
-     * Get all response headers.
+     * Get all response headers. A Set-Cookie given to header()/add_header()
+     * is under 'Set-Cookie': a string for one cookie, a list for several
+     * (each its own line on the wire). Cookies from cookie() are in
+     * getCookies().
      *
-     * @return array<string, string>
+     * @return array<string, string|list<string>>
      */
     public function getHeaders(): array
     {
-        return $this->headers;
+        if ($this->rawSetCookies === []) {
+            return $this->headers;
+        }
+        $cookies = $this->rawSetCookies;
+        return $this->headers + ['Set-Cookie' => count($cookies) === 1 ? $cookies[0] : $cookies];
     }
 
     /**
-     * Get a response header value, whatever casing it was set under.
+     * Whether a header name is Set-Cookie, which a transport writes from
+     * getRawSetCookies()/cookieHeaderLines() rather than from getHeaders().
+     *
+     * @param string $name The header name, in any case
+     * @return bool True for Set-Cookie
+     */
+    public static function isSetCookie(string $name): bool
+    {
+        return strcasecmp($name, 'Set-Cookie') === 0;
+    }
+
+    /**
+     * Get a response header value, whatever casing it was set under. For
+     * Set-Cookie it is the last one given to header()/add_header().
      *
      * @param string $name The header name, in any case
      * @return string|null The value, or null when it is not set
      */
     public function getHeader(string $name): ?string
     {
+        if (self::isSetCookie($name)) {
+            return $this->rawSetCookies === [] ? null : $this->rawSetCookies[array_key_last($this->rawSetCookies)];
+        }
         $key = $this->headerKey($name);
         return $key === null ? null : $this->headers[$key];
     }

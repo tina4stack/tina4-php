@@ -168,10 +168,11 @@ class ResponseAutoSerializeTest extends TestCase
         $this->assertSame(['ok' => true], json_decode($r->getBody(), true));
     }
 
+    /** A string is text whatever it looks like: no markup sniff (ADR-0050 RT-A05). */
     public function testStringUnchanged(): void
     {
         $r = (new Response())('<h1>hi</h1>');
-        $this->assertStringStartsWith('text/html', $r->getContentType());
+        $this->assertSame('text/plain; charset=utf-8', $r->getContentType());
         $this->assertSame('<h1>hi</h1>', $r->getBody());
     }
 }

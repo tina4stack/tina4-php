@@ -732,7 +732,7 @@ class ResponseCache
             if (is_array($headers) || $headers instanceof \Traversable) {
                 foreach ($headers as $key => $value) {
                     if (strtolower((string)$key) === $target) {
-                        return (string)$value;
+                        return implode(', ', (array)$value);
                     }
                 }
             }

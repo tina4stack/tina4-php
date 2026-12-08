@@ -2428,7 +2428,9 @@ class Server
     {
         $lines = [];
         foreach ($headers as $name => $value) {
-            $lines[] = [(string)$name, is_scalar($value) ? (string)$value : "\0"];
+            if (!Response::isSetCookie((string)$name)) {
+                $lines[] = [(string)$name, is_scalar($value) ? (string)$value : "\0"];
+            }
         }
         foreach ($response->cookieHeaderLines() as $cookie) {
             $lines[] = ['Set-Cookie', $cookie];

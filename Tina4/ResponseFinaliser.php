@@ -140,8 +140,16 @@ final class ResponseFinaliser
             ini_set('default_mimetype', '');
         }
         foreach ($response->getHeaders() as $name => $value) {
-            header("{$name}: {$value}");
+            if (!Response::isSetCookie((string)$name)) {
+                header("{$name}: {$value}");
+            }
         }
+        self::writeCookies($response);
+    }
+
+    /** cookie() cookies through setcookie(), then raw Set-Cookie values, one field each. */
+    private static function writeCookies(Response $response): void
+    {
         foreach ($response->getCookies() as $name => $opts) {
             setcookie((string)$name, $opts['value'], [
                 'expires' => $opts['expires'] ?? 0,

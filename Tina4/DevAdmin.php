@@ -546,6 +546,12 @@ class DevAdmin
                 }
                 return true;
             }));
+            // The callable is described by handler/module; the callable itself
+            // is not data a response can carry (ADR-0050 strict JSON).
+            $filtered = array_map(static function (array $route): array {
+                unset($route['callback']);
+                return $route;
+            }, $filtered);
             return $response->json([
                 'routes' => $filtered,
                 'count' => count($filtered),
