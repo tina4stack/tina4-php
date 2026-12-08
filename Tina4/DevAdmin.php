@@ -2084,15 +2084,7 @@ class DevAdmin
             }
             return is_array($body) ? $body : (string) $body;
         };
-        $mcpApply = static function (Response $response, array $outcome) {
-            foreach ($outcome['headers'] as $name => $value) {
-                $response->header($name, $value);
-            }
-            if ($outcome['body'] === '') {
-                return $response('', $outcome['status']);
-            }
-            return $response->json(json_decode($outcome['body'], true), $outcome['status']);
-        };
+        $mcpApply = [McpServer::class, 'applyHttpOutcome'];
 
         (Router::post('/__dev/mcp', function (Request $request, Response $response) use ($mcpNormalize, $mcpApply) {
             if (!self::mcpRequestAllowed($request)) {
