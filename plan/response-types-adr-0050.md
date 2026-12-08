@@ -1,0 +1,41 @@
+# Response types (ADR-0050) - PHP
+
+Feature packet: `tina4-documentation/plan/v3/features/030-response-types.md`.
+Contract: `tina4-documentation/plan/v3/fixtures/response_types_contract.json` (10 invariants, 63 cases).
+Decision: `tina4-documentation/plan/v3/decisions/ADR-0050.md` with the owner amendments of 2026-12-08.
+
+## Scope
+
+- [x] One buffered builder: no helper writes to the client; `Tina4\ResponseFinaliser` commits once under a web SAPI, the socket writer under `tina4 serve`.
+- [x] Automatic selection: Response unchanged, nothing -> as left or 204 when untouched, structures -> strict JSON, scalars -> JSON, string -> text/plain, `Tina4\Bytes` -> octet-stream, anything else -> `ResponseSerializationError` -> production 500.
+- [x] Markup sniff removed (`Response::__invoke`, `Router::handlerResultToResponse`, `ResponseCache::normaliseResponse`).
+- [x] Strict normaliser `Tina4\ResponseJson` with a bounded `$.path`; `ResponseData` protocol; ORM, DatabaseResult, ModelCollection implement it; `ORM::toJson()` is the same bytes.
+- [x] `file()` canonical arguments, streams in 64 KiB chunks, ADR-0012 confinement, 404 for directory/FIFO/missing, shared MIME table, RFC 6266 disposition.
+- [x] Header registry case-insensitive, `add_header` appends, Set-Cookie accumulates, `withHeaders()` folded into `header(array)`.
+- [x] `status()` 200-599, `redirect()` 301/302/303/307/308 + URI reference + percent-encoding, bodyless HEAD/204/205/304.
+- [x] Internal callers swept (Frond live fragment, DevAdmin JS file, Realtime attachment, ResponseCache replay/normalise).
+- [x] CHANGELOG Breaking section, CLAUDE.md, shipped skill reference.
+
+## Parity
+
+Python, Ruby and Node land the same fixture in parallel PRs (one worker each). PHP decisions the other ports do not share:
+
+- Binary inside a structure is `Tina4\Bytes`; a plain string is text, so a string that is not UTF-8 raises at its path.
+- The ORM turns a non-UTF-8 column value into Bytes and a datetime column stored as text into the `T` form.
+- No set, naive datetime, date or UUID type exists; `SplObjectStorage` is refused.
+- Numeric-string array keys become ints in PHP, so RT-J06 (a non-string key is refused) cannot be expressed: `[1 => 'a']` is `{"1":"a"}`.
+
+## Tests
+
+- [x] `tests/ResponseTypesContractTest.php`: 63 cases by fixture id and name, wire cases on Tina4\Server and php -S over real loopback, real SQLite, real temp filesystem, real 64 MiB file under a slow reader.
+- [x] Watched red first: 54 of 63 red before the implementation.
+- [x] Mutation table (one per witness): 15/15 witnesses red when mutated, green when restored - in the PR body.
+- [ ] Full suite at HEAD vs origin/v3 baseline.
+
+## Bugs found on the way
+
+- The SQLite adapter binds a PHP string as TEXT, so a BLOB with a NUL byte is cut at the NUL on insert. Not fixed here (adapter scope, all four ports); the contract inserts its BLOB as a hex literal and the finding is reported.
+
+## Commits
+
+- `response: send one buffered response with explicit representation types (ADR-0050)` on `feature/response-types-adr-0050`.

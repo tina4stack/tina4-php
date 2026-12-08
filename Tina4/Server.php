@@ -1538,6 +1538,44 @@ class Server
     }
 
     /**
+     * The fields a buffered or file response is written with: no
+     * Content-Length on 204, 205 or 304 (RFC 9110 s8.6), the file's own
+     * length for a file, and the body's length otherwise.
+     *
+     * @param array<string,mixed> $responseHeaders
+     * @return array<string,mixed>
+     */
+    private static function framedHeaders(Response $response, array $responseHeaders, string $responseBody): array
+    {
+        if (ResponseFinaliser::isBodylessStatus($response->getStatusCode())) {
+            return array_filter(
+                $responseHeaders,
+                static fn ($name): bool => strcasecmp((string)$name, 'Content-Length') !== 0,
+                ARRAY_FILTER_USE_KEY
+            );
+        }
+        if (!$response->isFile()) {
+            $responseHeaders['Content-Length'] = self::contentLengthFor($responseHeaders, $responseBody);
+        }
+        return $responseHeaders;
+    }
+
+    /**
+     * Stream a file representation to the client in bounded chunks. A short
+     * write means the client went away, and ends it.
+     *
+     * @param resource $client Client socket
+     */
+    private function writeFileBody($client, Response $response): void
+    {
+        foreach ($response->fileChunks() as $chunk) {
+            if ($this->writeFully($client, $chunk) < strlen($chunk)) {
+                break;
+            }
+        }
+    }
+
+    /**
      * Handle an HTTP request. Detects WebSocket upgrade requests.
      *
      * @param resource $client     Client socket
@@ -1714,7 +1752,7 @@ class Server
             // Toolbar is already injected by Router::dispatch
         }
 
-        $responseHeaders['Content-Length'] = self::contentLengthFor($responseHeaders, $responseBody);
+        $responseHeaders = self::framedHeaders($response, $responseHeaders, $responseBody);
 
         // Connection handling
         $keepAlive = strtolower($headers['connection'] ?? '') === 'keep-alive';
@@ -1733,8 +1771,11 @@ class Server
         $httpResponse = "HTTP/1.1 {$statusCode} {$statusText}\r\n" . $headerBlock . "\r\n";
         $httpResponse .= $responseBody;
 
-        // Write the full payload, tolerating a non-blocking send buffer.
-        $this->writeFully($client, $httpResponse);
+        // Write the full payload, tolerating a non-blocking send buffer, then
+        // a file representation in bounded chunks (never the whole file).
+        if ($this->writeFully($client, $httpResponse) === strlen($httpResponse)) {
+            $this->writeFileBody($client, $response);
+        }
 
         if (!$keepAlive) {
             $this->removeClient($client);

@@ -202,6 +202,10 @@ class TestResponse
                 $body .= $chunk;
             }
         }
+        // A file representation is read the way a transport streams it.
+        foreach ($response->fileChunks() as $chunk) {
+            $body .= $chunk;
+        }
 
         $this->status = $response->getStatusCode() ?? 200;
         $this->body = $body;

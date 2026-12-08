@@ -33,7 +33,7 @@ class TemplateMethodTest extends TestCase
         $response->render('greeting.twig', ['name' => 'Alice', 'message' => 'Welcome'], templateDir: $this->templateDir);
 
         $this->assertSame(200, $response->getStatusCode());
-        $this->assertSame('text/html; charset=UTF-8', $response->getHeader('Content-Type'));
+        $this->assertSame('text/html; charset=utf-8', $response->getHeader('Content-Type'));
         $this->assertStringContainsString('Hello, Alice!', $response->getBody());
         $this->assertStringContainsString('Welcome', $response->getBody());
     }

@@ -282,6 +282,12 @@ PHP);
         return null;
     }
 
+    /** The server's own process id (the php process: the command is an argv array, no shell). */
+    public function pid(): int
+    {
+        return is_resource($this->proc) ? (int)(proc_get_status($this->proc)['pid'] ?? 0) : 0;
+    }
+
     /** Everything the server process and its log files wrote. */
     public function log(): string
     {

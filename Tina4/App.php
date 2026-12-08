@@ -1739,51 +1739,11 @@ HTML;
             return;
         }
 
-        $response = $this();
-
-        // A streamed body (SSE) owns its own emission: status, headers and then
-        // each chunk flushed as the generator yields it. Falling through would
-        // call http_response_code() a second time after the first chunk had
-        // already gone out, which raises "headers already sent" and kills the
-        // request with an uncaught ErrorException.
-        if ($response->isStreaming()) {
-            $response->sendStream();
-            return;
-        }
-
-        // The handler already sent its status line, headers and part of its
-        // body itself (echo + flush), so the response has started and its
-        // status can no longer change. An error response after that is logged
-        // by the router and ends here with no further body - no error page
-        // appended to what the client already has. Anything else keeps its
-        // body, without a second http_response_code().
-        if (headers_sent()) {
-            if (($response->getStatusCode() ?? 200) < 500) {
-                echo $response->getBody();
-            }
-            return;
-        }
-
-        http_response_code($response->getStatusCode() ?? 200);
-        foreach ($response->getHeaders() as $name => $value) {
-            if (!headers_sent()) {
-                header("$name: $value");
-            }
-        }
-        // Emit cookies set via $response->cookie()
-        foreach ($response->getCookies() as $name => $opts) {
-            if (!headers_sent()) {
-                setcookie($name, $opts['value'], [
-                    'expires' => $opts['expires'] ?? 0,
-                    'path' => $opts['path'] ?? '/',
-                    'domain' => $opts['domain'] ?? '',
-                    'secure' => $opts['secure'] ?? false,
-                    'httponly' => $opts['httponly'] ?? true,
-                    'samesite' => $opts['samesite'] ?? 'Lax',
-                ]);
-            }
-        }
-        echo $response->getBody();
+        // The response is finished (after-hooks, bodyless rules); commit it
+        // once. A stream emits its own head and chunks, a file is written in
+        // bounded chunks, and a handler that already flushed its own head
+        // keeps what it sent (ResponseFinaliser::commitToSapi()).
+        ResponseFinaliser::commitToSapi($this());
     }
 
     /**

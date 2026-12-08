@@ -311,7 +311,7 @@ PHP);
         $response = new Response(testing: true);
         $this->assertRefusedWith($expected, fn () => $response->header('X-Test', $bad));
         $this->assertRefusedWith($expected, fn () => $response->add_header('X-Test', $bad));
-        $this->assertRefusedWith($expected, fn () => $response->withHeaders(['X-Fine' => 'ok', 'X-Test' => $bad]));
+        $this->assertRefusedWith($expected, fn () => $response->header(['X-Fine' => 'ok', 'X-Test' => $bad]));
         $this->assertSame([], $response->getHeaders(), 'a refused header - or a refused set - stores nothing');
     }
 
@@ -356,7 +356,7 @@ PHP);
         $dir = \TempPath::dir('tina4_download_');
         $plain = $dir . '/report.txt';
         file_put_contents($plain, 'report');
-        $this->assertRefusedWith($contentType, fn () => (new Response(testing: true))->file($plain, "text/plain\nX: 1"));
+        $this->assertRefusedWith($contentType, fn () => (new Response(testing: true))->file($plain, contentType: "text/plain\nX: 1"));
     }
 
     public function testADownloadNameContainingCrOrLfIsRefused(): void
@@ -369,7 +369,7 @@ PHP);
         file_put_contents($target, 'report');
         $this->assertRefusedWith(
             'Invalid character in header content ["Content-Disposition"]',
-            fn () => (new Response(testing: true))->file($target, 'text/plain', true)
+            fn () => (new Response(testing: true))->file($target, contentType: 'text/plain', download: true)
         );
     }
 
@@ -379,7 +379,7 @@ PHP);
             ->header('X-Plain', 'a value, with; punctuation = fine')
             ->header('X-Tab', "a\tb")
             ->header('X-Utf8', 'café')
-            ->withHeaders(['Cache-Control' => 'no-store', 'X-Custom_Name.v2' => 'ok']);
+            ->header(['Cache-Control' => 'no-store', 'X-Custom_Name.v2' => 'ok']);
         $this->assertSame('a value, with; punctuation = fine', $response->getHeader('X-Plain'));
         $this->assertSame("a\tb", $response->getHeader('X-Tab'), 'a horizontal tab is legal inside a field value');
         $this->assertSame('café', $response->getHeader('X-Utf8'));
@@ -392,7 +392,7 @@ PHP);
 
         $dir = \TempPath::dir('tina4_download_');
         file_put_contents($dir . '/report.txt', 'report');
-        $downloaded = (new Response(testing: true))->file($dir . '/report.txt', 'text/plain', true);
+        $downloaded = (new Response(testing: true))->file($dir . '/report.txt', contentType: 'text/plain', download: true);
         $this->assertSame('attachment; filename="report.txt"', $downloaded->getHeader('Content-Disposition'));
 
         // And end to end: an ordinary value reaches the wire exactly as set.

@@ -1929,7 +1929,7 @@ class Frond
         if ($html === null) {
             return $response('live fragment not registered yet: ' . $name, 404);
         }
-        return $response($html);
+        return $response->html($html);
     }
 
     /** @return callable|null The provider registered for a live block, or null. */

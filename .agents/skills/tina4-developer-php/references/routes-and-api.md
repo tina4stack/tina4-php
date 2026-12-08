@@ -77,25 +77,31 @@ So both of these work — pick the `($request, $response)` form as the default:
 
 ## Smart Response Types
 
-A route handler's return value is coerced:
-- Return an **array** -> JSON response (`Content-Type: application/json`)
-- Return a **string** -> HTML response
+A route handler's return value picks the representation by its type (ADR-0050); nothing is
+guessed from the content:
 - Return a **`Response`** -> used as-is
+- Return an **array**, an ORM model, a `ModelCollection` or a `DatabaseResult` -> strict, compact JSON
+- Return a **bool, int or float** -> a JSON scalar (`return 404;` is the body `404`, never a status)
+- Return a **string** -> `text/plain; charset=utf-8`, even when it looks like HTML. Use `$response->html()`
+- Return a **`Tina4\Bytes`** -> `application/octet-stream`
+- Return **nothing** -> the response as the handler left it, or 204 when it never touched it
 
-`$response(...)` (invoke) and `$response->json(...)` both normalise ORM models and collections via
-`toDict()`, so you can return them directly:
+`$response(...)` (invoke) and `$response->json(...)` normalise ORM models and collections at any
+depth (a datetime column as ISO 8601 with a `T`, a BLOB as base64):
 ```php
 return $response($user, 201);            // ORM model -> JSON, status 201
-return $response->json(User::find([]));  // array<User> -> array<array>
+return $response->json(User::find([]));  // ModelCollection -> JSON list
 ```
+A value JSON cannot represent (NaN, an integer beyond 2^53-1, a cycle, a string that is not UTF-8,
+an object with no `toDict()`/`JsonSerializable`/`Tina4\ResponseData`) raises
+`Tina4\ResponseSerializationError`, and the client gets the production 500.
+
 Other response helpers:
 - `$response->render("template.twig", $data)` -> Frond template rendering
-- `$response->redirect("/path")` -> HTTP redirect
-- `$response->file("path/to/file")` -> file download
-- `$response->html($string)` / `$response->text($string)` -> explicit content type
-
-> A raw ORM object returned **without** `$response->json(...)` / `$response(...)` is NOT
-> auto-serialised — the handler falls through to an empty response. Always wrap it.
+- `$response->redirect("/path")` -> HTTP redirect (301, 302, 303, 307 or 308)
+- `$response->file($path, contentType: null, download: false, filename: null, root: null)` -> streams a file; `..` is 403, a directory or missing file 404
+- `$response->html($string)` / `$response->text($string)` / `$response->binary($bytes)` -> explicit content type
+- `$response->header(['X-A' => '1'])` sets several headers; `add_header()` appends a value
 
 ## Path Parameters
 

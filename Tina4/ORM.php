@@ -34,7 +34,7 @@ use Tina4\SQLTranslator;
  *   $user->name = 'Alice';
  *   $user->save();
  */
-abstract class ORM
+abstract class ORM implements ResponseData
 {
     /** @var string Table name — must be set by subclass */
     public string $tableName = '';
@@ -1401,37 +1401,98 @@ abstract class ORM
             $result = $modelProps;
         }
 
-        if ($include !== null) {
-            // Group includes: top-level and nested
-            $topLevel = [];
-            foreach ($include as $inc) {
-                $parts = explode('.', $inc, 2);
-                $relName = $parts[0];
-                if (!isset($topLevel[$relName])) {
-                    $topLevel[$relName] = [];
-                }
-                if (count($parts) > 1) {
-                    $topLevel[$relName][] = $parts[1];
-                }
-            }
-
-            foreach ($topLevel as $relName => $nested) {
-                // Access the relationship (triggers lazy load via __get)
-                $related = $this->__get($relName);
-                if ($related === null) {
-                    $result[$relName] = null;
-                } elseif (is_array($related)) {
-                    $result[$relName] = array_map(
-                        fn(ORM $r) => $r->toDict(!empty($nested) ? $nested : null, $case),
-                        $related
-                    );
-                } elseif ($related instanceof ORM) {
-                    $result[$relName] = $related->toDict(!empty($nested) ? $nested : null, $case);
-                }
+        foreach (self::groupIncludes($include) as $relName => $nested) {
+            // Access the relationship (triggers lazy load via __get)
+            $related = $this->__get($relName);
+            if ($related === null) {
+                $result[$relName] = null;
+            } elseif (is_array($related)) {
+                $result[$relName] = array_map(fn(ORM $r) => $r->toDict($nested, $case), $related);
+            } elseif ($related instanceof ORM) {
+                $result[$relName] = $related->toDict($nested, $case);
             }
         }
 
         return $result;
+    }
+
+    /**
+     * Group relationship includes by their first segment: ['posts.comments',
+     * 'posts', 'author'] becomes ['posts' => ['comments'], 'author' => null].
+     *
+     * @param array<string>|null $include Dot-notation relationship names
+     * @return array<string, array<string>|null> Each relationship with its nested includes, or null for none
+     */
+    private static function groupIncludes(?array $include): array
+    {
+        $grouped = [];
+        foreach ($include ?? [] as $inc) {
+            $parts = explode('.', $inc, 2);
+            $grouped[$parts[0]] ??= [];
+            if (count($parts) > 1) {
+                $grouped[$parts[0]][] = $parts[1];
+            }
+        }
+        return array_map(static fn (array $nested): ?array => $nested === [] ? null : $nested, $grouped);
+    }
+
+    /**
+     * The model as response data (ADR-0050): toDict()'s snake_case columns,
+     * with a datetime column stored as text in ISO 8601 form (`T`, the
+     * fraction only when non-zero) and a value that is not UTF-8 text as
+     * Tina4\Bytes (base64 in JSON). Included relationships recurse the same
+     * way. toJson() and a response send exactly this.
+     *
+     * @param array<string>|null $include Relationship names to include (supports dot notation)
+     * @return array<string, mixed> The column => value map
+     */
+    public function toResponseData(?array $include = null): mixed
+    {
+        $result = [];
+        $datetimes = $this->datetimeColumns();
+        foreach ($this->toDict() as $column => $value) {
+            $result[$column] = self::responseValue($value, isset($datetimes[$column]));
+        }
+        foreach (self::groupIncludes($include) as $relName => $nested) {
+            $related = $this->__get($relName);
+            if ($related === null) {
+                $result[$relName] = null;
+            } elseif (is_array($related)) {
+                $result[$relName] = array_map(fn(ORM $r) => $r->toResponseData($nested), $related);
+            } elseif ($related instanceof ORM) {
+                $result[$relName] = $related->toResponseData($nested);
+            }
+        }
+        return $result;
+    }
+
+    /** @return array<string, true> The db column names whose logical type is datetime */
+    private function datetimeColumns(): array
+    {
+        $columns = [];
+        foreach ($this->getColumnDefinitions() as $name => $def) {
+            if ($def['type'] === 'datetime') {
+                $columns[$this->fieldMapping[$name] ?? $name] = true;
+            }
+        }
+        return $columns;
+    }
+
+    /** One column value as response data. */
+    private static function responseValue(mixed $value, bool $isDatetime): mixed
+    {
+        if (!is_string($value)) {
+            return $value;
+        }
+        if (preg_match('//u', $value) !== 1) {
+            return new Bytes($value);
+        }
+        $parts = [];
+        if ($isDatetime && preg_match('/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d+))?$/D', $value, $parts) === 1) {
+            $fraction = rtrim($parts[3] ?? '', '0');
+            return $parts[1] . 'T' . $parts[2] . ($fraction === '' ? '' : '.' . $fraction);
+        }
+        return $value;
     }
 
     /** Render this model as an RFC 7946 GeoJSON Feature. */
@@ -1507,14 +1568,16 @@ abstract class ORM
     }
 
     /**
-     * Convert the model to a JSON string.
+     * The model as strict, compact JSON: exactly what a response sends for it
+     * (see toResponseData()).
      *
      * @param array<string>|null $include Relationship names to include (supports dot notation)
+     * @return string The JSON text
+     * @throws ResponseSerializationError When a value cannot be represented (NaN, an unsafe integer)
      */
     public function toJson(?array $include = null): string
     {
-        $data = $this->toDict($include);
-        return json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
+        return ResponseJson::encode($this->toResponseData($include));
     }
 
     /**

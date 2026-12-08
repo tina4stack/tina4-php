@@ -149,7 +149,7 @@ class ResponseCache
         if ($hit !== null) {
             // Replay the cached response and mark it as a cache HIT.
             if (is_callable($response)) {
-                $response = $response($hit['body'], $hit['statusCode'], $hit['contentType']);
+                $response = $response($hit['body'], $hit['statusCode'], $hit['contentType'] ?: null);
             }
             $this->markCacheHeaders($response, 'HIT');
             return [$request, $response];
@@ -195,7 +195,8 @@ class ResponseCache
             return [$request, $response];
         }
 
-        if (!$this->mayStore($request, $response)) {
+        // A file or a stream is never held in memory, so there is no body to keep.
+        if (!$this->mayStore($request, $response) || !self::buffered($response)) {
             return [$request, $response];
         }
 
@@ -292,7 +293,7 @@ class ResponseCache
         if ($hit !== null) {
             // HIT — replay the cached body and stamp X-Cache: HIT.
             if (is_callable($response)) {
-                $response = $response($hit['body'], $hit['statusCode'], $hit['contentType']);
+                $response = $response($hit['body'], $hit['statusCode'], $hit['contentType'] ?: null);
             }
             $this->markCacheHeaders($response, 'HIT');
             return $response;
@@ -303,7 +304,7 @@ class ResponseCache
 
         $statusCode = $this->extractStatus($finalResponse);
         $ttl = $this->storeTtl($finalResponse);
-        if (in_array($statusCode, $this->statusCodes, true) && $ttl > 0 && $this->mayStore($request, $finalResponse)) {
+        if (self::buffered($finalResponse) && in_array($statusCode, $this->statusCodes, true) && $ttl > 0 && $this->mayStore($request, $finalResponse)) {
             $this->backendImpl->set($this->storedKey($method, $url, $request), [
                 'body' => $this->extractBody($finalResponse),
                 'contentType' => $this->extractContentType($finalResponse),
@@ -316,22 +317,16 @@ class ResponseCache
     }
 
     /**
-     * Normalise a handler return value (Response | array | string | other)
-     * into a Response with a populated body, mirroring the router dispatcher
-     * so the cache always stores real content.
+     * Normalise a handler return value into a Response with a populated body
+     * by the router's automatic selection (ADR-0050: a string is text, an
+     * array JSON), so the cache always stores real content.
      */
     private function normaliseResponse(mixed $result, object $response): object
     {
         if (is_object($result) && method_exists($result, 'getBody')) {
             return $result; // already a Response
         }
-        if (is_array($result) && method_exists($response, 'json')) {
-            return $response->json($result);
-        }
-        if (is_string($result) && method_exists($response, 'html')) {
-            return $response->html($result);
-        }
-        return $response;
+        return $result !== null && is_callable($response) ? $response($result) : $response;
     }
 
     /**
@@ -865,6 +860,12 @@ class ResponseCache
             $this->cacheControlTokens($response),
             self::SHARED_CACHE_DIRECTIVES
         ) !== [];
+    }
+
+    /** Whether the response body is held in memory (a file or a stream is not, so it is never cached). */
+    private static function buffered(object $response): bool
+    {
+        return !method_exists($response, 'isBuffered') || $response->isBuffered();
     }
 
     /**

@@ -284,7 +284,7 @@ class DevAdmin
             if (!is_file($jsPath)) {
                 return $response->text('tina4-dev-admin.min.js not found', 404);
             }
-            return $response->file($jsPath, 'application/javascript; charset=utf-8');
+            return $response->file($jsPath, contentType: 'application/javascript; charset=utf-8');
         });
 
         // Detached split view — dashboard/editor LEFT, live app preview RIGHT.
