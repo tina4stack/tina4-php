@@ -29,8 +29,16 @@ use Tina4\Response;
  *   TINA4_CORS_ORIGINS  — comma-separated allowed origins (default: EMPTY = deny)
  *   TINA4_CORS_METHODS  — comma-separated allowed methods (default: "GET,POST,PUT,PATCH,DELETE,OPTIONS")
  *   TINA4_CORS_HEADERS  — comma-separated allowed headers (default: "Content-Type,Authorization,X-Request-ID")
+ *   TINA4_CORS_EXPOSE_HEADERS — response headers browser code may read (default: "X-Request-ID")
  *   TINA4_CORS_MAX_AGE  — preflight cache duration in seconds (default: "86400")
- *   TINA4_CORS_CREDENTIALS — allow credentials (default: "false"); never sent with a wildcard origin
+ *   TINA4_CORS_CREDENTIALS — allow credentials (default: "false"); never with a wildcard origin
+ *
+ * ONE POLICY, RESOLVED AT STARTUP (ADR-0048). App::start() calls attachFromEnv() (CorsPolicy):
+ * the six settings are validated once, after .env is loaded, and a value that
+ * cannot work throws CorsConfigError naming it - '*' with credentials names
+ * both settings. The middleware is registered then, as Python, Ruby and Node
+ * always have, so a default app needs no Router::use(). Every request uses that
+ * one policy; changing the environment afterwards changes nothing.
  *
  * DENY BY DEFAULT (ADR-0018). With TINA4_CORS_ORIGINS unset, NO
  * Access-Control-Allow-Origin is emitted and the browser's own CORS check
@@ -48,8 +56,9 @@ use Tina4\Response;
  * CORS check treats "*" as a literal (not a wildcard) once the request's
  * credentials mode is "include", so Access-Control-Allow-Origin: * together
  * with Access-Control-Allow-Credentials: true is rejected by every browser.
- * The wildcard wins and credentials are dropped with an actionable warning,
- * rather than shipping a pair no browser accepts.
+ * The resolved policy refuses the pair at startup; an instance built by hand
+ * with it still never emits it - the wildcard wins and credentials are dropped
+ * with an actionable warning.
  *
  * VARY: ORIGIN whenever the ACAO value is COMPUTED from the request's Origin,
  * i.e. whenever an allow-list is configured, on a MISS as well as a match.
@@ -76,11 +85,10 @@ class CorsMiddleware
      * wildcard-credentials), so a scripted probe cannot flood the log or grow
      * the ledger (ADR-0048). The first message still names its origin.
      */
-    private static array $warned = [];
-
     private readonly string $allowedOrigins;
     private readonly string $allowedMethods;
     private readonly string $allowedHeaders;
+    private readonly string $exposeHeaders;
     private readonly int $maxAge;
     private readonly bool $credentials;
 
@@ -90,14 +98,32 @@ class CorsMiddleware
         ?string $headers = null,
         ?int $maxAge = null,
         ?bool $credentials = null,
+        ?string $exposeHeaders = null,
     ) {
+        // Built by hand, or from the environment as it stands, unvalidated:
+        // the server's own policy comes from CorsPolicy::load() instead.
         // Default is EMPTY, not "*" — deny by default (ADR-0018).
         $this->allowedOrigins = $origins ?? DotEnv::getEnv('TINA4_CORS_ORIGINS', '');
         $this->allowedMethods = $methods ?? DotEnv::getEnv('TINA4_CORS_METHODS', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
         $this->allowedHeaders = $headers ?? DotEnv::getEnv('TINA4_CORS_HEADERS', 'Content-Type,Authorization,X-Request-ID');
+        $this->exposeHeaders = $exposeHeaders ?? implode(', ', preg_split(
+            '/\s*,\s*/', trim((string) DotEnv::getEnv('TINA4_CORS_EXPOSE_HEADERS', 'X-Request-ID')), -1, PREG_SPLIT_NO_EMPTY
+        ));
         $this->maxAge = $maxAge ?? (int)DotEnv::getEnv('TINA4_CORS_MAX_AGE', '86400');
         $credentialsEnv = DotEnv::getEnv('TINA4_CORS_CREDENTIALS', 'false');
         $this->credentials = $credentials ?? in_array(strtolower((string)$credentialsEnv), ['true', '1', 'yes'], true);
+    }
+
+    /**
+     * Resolve the policy and register the middleware: called by App::start(), so
+     * a default app applies CORS with no Router::use() (ADR-0048). Idempotent.
+     *
+     * @throws CorsConfigError naming the setting when a value cannot work
+     */
+    public static function attachFromEnv(): void
+    {
+        CorsPolicy::load();
+        \Tina4\Middleware::use(self::class);
     }
 
     /**
@@ -108,7 +134,7 @@ class CorsMiddleware
      */
     public static function resetWarnings(): void
     {
-        self::$warned = [];
+        CorsReasonLedger::reset();
     }
 
     /**
@@ -119,7 +145,7 @@ class CorsMiddleware
      */
     public static function warnedReasons(): array
     {
-        return array_keys(self::$warned);
+        return CorsReasonLedger::reasons();
     }
 
     /**
@@ -134,11 +160,11 @@ class CorsMiddleware
      */
     private static function warnOnce(string $key, string $message): void
     {
-        if (isset(self::$warned[$key])) {
-            return;
+        // Under the forking server the children share the serving process's
+        // ledger, so the first child to see a reason logs it (ADR-0066 s5).
+        if (CorsReasonLedger::record($key)) {
+            Log::warning($message);
         }
-        self::$warned[$key] = true;
-        Log::warning($message);
     }
 
     /**
@@ -171,14 +197,17 @@ class CorsMiddleware
      * @param string|null $requestOrigin The Origin header from the request
      * @param bool $sameOrigin Whether the request is same-origin: its warnings
      *   are suppressed, the headers themselves are unchanged
+     * @param bool $preflight Whether this answers a preflight: Expose-Headers is
+     *   for the actual response only
      * @return array<string, string> Headers to set on the response
      */
-    public function getHeaders(?string $requestOrigin = null, bool $sameOrigin = false): array
+    public function getHeaders(?string $requestOrigin = null, bool $sameOrigin = false, bool $preflight = false): array
     {
         $allowed = $this->getAllowedOriginList();
+        $warn = $requestOrigin !== null && $requestOrigin !== '' && !$sameOrigin;
 
         if ($allowed === []) {
-            if ($requestOrigin !== null && $requestOrigin !== '' && !$sameOrigin) {
+            if ($warn) {
                 self::warnOnce('unconfigured',
                     "CORS: refused cross-origin request from {$requestOrigin} — no policy is configured. "
                     . "If {$requestOrigin} should be allowed, set TINA4_CORS_ORIGINS={$requestOrigin} "
@@ -199,7 +228,7 @@ class CorsMiddleware
 
         $origin = $this->resolveOrigin($requestOrigin);
         if ($origin === null) {
-            if ($requestOrigin !== null && $requestOrigin !== '' && !$sameOrigin) {
+            if ($warn) {
                 // Keyed by the REASON, never the origin (ADR-0048): the Origin
                 // header is attacker-chosen, so a per-origin key grew this
                 // ledger and the log by one entry per invented value.
@@ -215,6 +244,10 @@ class CorsMiddleware
         $headers['Access-Control-Allow-Methods'] = $this->allowedMethods;
         $headers['Access-Control-Allow-Headers'] = $this->allowedHeaders;
         $headers['Access-Control-Max-Age'] = (string)$this->maxAge;
+        // What browser code may read off the ACTUAL response (ADR-0048).
+        if (!$preflight && $this->exposeHeaders !== '') {
+            $headers['Access-Control-Expose-Headers'] = $this->exposeHeaders;
+        }
 
         if ($this->credentials) {
             if ($origin === '*') {
@@ -399,7 +432,11 @@ class CorsMiddleware
 
         $existingHeaders = $response->getHeaders();
         $sameOrigin = self::isSameOrigin($requestOrigin, $request);
-        foreach ((new self())->getHeaders($requestOrigin, $sameOrigin) as $name => $value) {
+        $preflight = strtoupper($request->method) === 'OPTIONS' && $requestOrigin !== null && $requestOrigin !== '';
+        // The one policy App::start() resolved; a registration with no start
+        // (an embedding, a test) reads the environment as it stands.
+        $policy = CorsPolicy::current() ?? new self();
+        foreach ($policy->getHeaders($requestOrigin, $sameOrigin, $preflight) as $name => $value) {
             // Response::header() overwrites by key, so Vary is MERGED rather
             // than clobbering a value another layer already set (gzip sets
             // Vary: Accept-Encoding).
@@ -419,7 +456,7 @@ class CorsMiddleware
         // The status is deliberately the SAME whether the origin was allowed
         // or denied — the browser does the blocking, and inventing a 403 here
         // would be a second behaviour change for no gain.
-        if (strtoupper($request->method) === 'OPTIONS' && $requestOrigin !== null && $requestOrigin !== '') {
+        if ($preflight) {
             // Carry the resource's REAL method set as Allow (RFC 9110 s9.3.7)
             // so a preflight answers the same question a bare OPTIONS does, on
             // top of the CORS policy headers. Allow and
