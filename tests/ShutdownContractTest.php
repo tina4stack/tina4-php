@@ -695,7 +695,7 @@ class ShutdownContractTest extends TestCase
      */
     public function testAHookThatOverrunsTheReserveIsCutAndResourcesStillClose(): void
     {
-        $this->boot('single', ['TINA4_SHUTDOWN_TIMEOUT' => '2', 'TINA4_TEST_HANGING_HOOK' => '1']);
+        $this->boot('single', ['TINA4_SHUTDOWN_TIMEOUT' => '2', 'SHUTDOWN_PROBE_HANGING_HOOK' => '1']);
         $signalled = self::clock();
         $this->sendShutdownSignal();
         $status = $this->awaitExit(15.0);

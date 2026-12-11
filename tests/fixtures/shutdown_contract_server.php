@@ -26,7 +26,7 @@
  *   <dir>/state.txt  "<route>-started pid=<pid>" when a slow route begins
  *   <dir>/after.txt  written after App::run() returns: is the database closed?
  *
- * TINA4_TEST_HANGING_HOOK=1 adds a third hook, registered last so it runs
+ * SHUTDOWN_PROBE_HANGING_HOOK=1 adds a third hook, registered last so it runs
  * first, that never returns: the cleanup reserve has to cut it.
  */
 
@@ -98,7 +98,7 @@ if ($mode === 'single') {
 $app->onShutdown($hook('first'));
 $app->onShutdown($hook('second'));
 
-if (getenv('TINA4_TEST_HANGING_HOOK') === '1') {
+if (getenv('SHUTDOWN_PROBE_HANGING_HOOK') === '1') {
     $app->onShutdown(static function () use ($marker): void {
         shutdownFixtureRecord($marker, 'hanging:started');
         while (true) {
