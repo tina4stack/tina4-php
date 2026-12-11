@@ -18,8 +18,9 @@
  *   TEST_CONFLICT=M:/path  an application route on that exact path
  *   TEST_READY_MODES=a,b   readiness checks to register (see below)
  *
- * It always serves an ANY catch-all /{slug} ("cms page <slug>") and
- * GET /register-more, which registers five more routes at runtime.
+ * It always serves an ANY catch-all /{slug} ("cms page <slug>"),
+ * GET /register-more, which registers five more routes at runtime, and
+ * GET /etag/no-store + GET /etag/stored, one JSON body with and without no-store.
  *
  * usage: php health_contract_app.php <port> <basePath>
  */
@@ -89,6 +90,10 @@ Router::get('/register-more', static function (Request $request, Response $respo
     }
     return $response->text('registered');
 });
+
+// The same JSON with and without no-store: the auto-ETag must skip the first only.
+Router::get('/etag/no-store', static fn(Request $request, Response $response) => $response->json(['same' => 'body'])->header('Cache-Control', 'no-store'))->noAuth();
+Router::get('/etag/stored', static fn(Request $request, Response $response) => $response->json(['same' => 'body']))->noAuth();
 
 // Registered after the literal routes: the router matches in registration order.
 Router::any('/{slug}', static fn(Request $request, Response $response, $slug) => $response->text('cms page ' . $slug))->noAuth();

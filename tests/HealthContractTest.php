@@ -452,6 +452,27 @@ class HealthContractTest extends TestCase
         }
     }
 
+    /**
+     * The guard behind the system routes' missing validator, on an application
+     * route: the response cache must never revalidate what it may not keep.
+     */
+    public function testTheAutoEtagSkipsAnyNoStoreResponse(): void
+    {
+        $port = $this->serve();
+        $stored = $this->request($port, 'GET', '/etag/stored');
+        $this->assertSame(200, $stored['status'], $stored['body']);
+        $this->assertNotEmpty($stored['headers']['etag'] ?? '', 'the control lost its ETag, so this case proves nothing');
+        $this->assertSame(304, $this->request($port, 'GET', '/etag/stored', ['If-None-Match' => $stored['headers']['etag']])['status']);
+
+        foreach ([[], ['If-None-Match' => '*'], ['If-None-Match' => $stored['headers']['etag']]] as $headers) {
+            $noStore = $this->request($port, 'GET', '/etag/no-store', $headers);
+            $this->assertSame(200, $noStore['status'], json_encode($headers));
+            $this->assertSame('no-store', $noStore['headers']['cache-control'] ?? null);
+            $this->assertArrayNotHasKey('etag', $noStore['headers'], json_encode($headers));
+            $this->assertSame($stored['body'], $noStore['body']);
+        }
+    }
+
     public function testHeadHasNoBody(): void
     {
         $port = $this->serve();
@@ -517,11 +538,14 @@ class HealthContractTest extends TestCase
 
     public function testRegisteringRoutesDoesNotResetUptime(): void
     {
-        $port = $this->serve();
+        // Served in-process (no fork per request), so the routes registered by
+        // one request are really in the table the next request is served from.
+        $port = $this->serve(['TINA4_SERVE_FORK' => 'false']);
         sleep(1);
         usleep(200000);
         $before = json_decode($this->request($port, 'GET', '/health')['body'], true)['uptime'];
         $this->assertSame('registered', $this->request($port, 'GET', '/register-more')['body']);
+        $this->assertSame('late', $this->request($port, 'GET', '/late/4')['body'], 'the runtime registration did not reach the serving process');
         $after = json_decode($this->request($port, 'GET', '/health')['body'], true)['uptime'];
         $this->assertGreaterThanOrEqual(1.0, $before);
         $this->assertGreaterThanOrEqual($before, $after);
@@ -875,10 +899,16 @@ class HealthContractTest extends TestCase
 
     public function testAClosedDatabaseIsNotProbed(): void
     {
-        $database = Database::create('sqlite::memory:');
-        $database->close();
+        $this->pgUrl();
+        // A pool connects lazily, so this opens against a port nobody listens on.
+        $dead = Database::create('postgres://tina4:tina4@127.0.0.1:' . self::freePort() . '/gone', pool: 1);
         [$ready, $checks] = Readiness::run(5.0);
-        $this->assertTrue($ready);
+        $this->assertFalse($ready, 'the control: an open dead database must fail the probe');
+        $this->assertSame('error', $checks['database']['status']);
+
+        $dead->close();
+        [$ready, $checks] = Readiness::run(5.0);
+        $this->assertTrue($ready, 'a closed database was probed');
         $this->assertSame('ok', $checks['database']['status']);
     }
 
