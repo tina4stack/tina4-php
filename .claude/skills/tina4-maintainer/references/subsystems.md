@@ -201,6 +201,7 @@ Pluggable backends, configured via `TINA4_SESSION_BACKEND` env var.
 
 ### Usage (Python)
 ```python
+request.session.regenerate()        # at sign-in, before storing the identity
 request.session.set("user_id", 42)
 user_id = request.session.get("user_id")
 request.session.delete("user_id")
