@@ -255,15 +255,17 @@ final class Health
     }
 
     /**
-     * The application routes that claim an exact reserved path, as "METHOD /path".
+     * Refuse to start when an application route claims a reserved path.
      *
-     * Any method: the system tier answers every method on its paths (405 for
-     * the ones it refuses), so an application route there could never run. A
-     * parameterised route is not a conflict; the exact system route wins.
+     * Any method counts: the system tier answers every method on its paths
+     * (405 for the ones it refuses), so an application route there could
+     * never run. A parameterised route is not a conflict; the exact system
+     * route wins.
      *
-     * @return array<int, string>
+     * @return void
+     * @throws SystemRouteError Naming every conflicting route as "METHOD /path"
      */
-    public static function reservedConflicts(): array
+    public static function assertNoReservedConflicts(): void
     {
         $reserved = array_merge(self::healthPaths(), self::readyPaths());
         $conflicts = [];
@@ -272,18 +274,6 @@ final class Health
                 $conflicts[] = $route['method'] . ' ' . $route['path'];
             }
         }
-        return $conflicts;
-    }
-
-    /**
-     * Refuse to start when an application route claims a reserved path.
-     *
-     * @return void
-     * @throws SystemRouteError Naming every conflicting route
-     */
-    public static function assertNoReservedConflicts(): void
-    {
-        $conflicts = self::reservedConflicts();
         if ($conflicts !== []) {
             throw new SystemRouteError(
                 'These routes claim a reserved health/readiness path and can never run: '

@@ -46,6 +46,7 @@ class PostgresAdapter implements DatabaseAdapter
 
     use SupportsAtomicBatchTrait;
     use ConnectTimeoutTrait;
+    use PostgresReadinessTrait;
 
     /**
      * The SQL dialect this adapter speaks.
@@ -139,13 +140,7 @@ class PostgresAdapter implements DatabaseAdapter
         // Clear any unrelated pending warning so error_get_last() below can only
         // report THIS pg_connect's failure.
         error_clear_last();
-        // Inside a readiness probe libpq's own connect_timeout cannot hold the
-        // deadline: it is whole seconds with a 2-second floor. Its non-blocking
-        // connect, polled against the exact remaining budget, can (ADR-0046).
-        $budget = $this->connectBudget();
-        $conn = $budget === null
-            ? @pg_connect($dsn, PGSQL_CONNECT_FORCE_NEW)
-            : $this->connectWithin($dsn, $budget);
+        $conn = $this->connectLink($dsn); // bounded by a readiness probe's deadline (ADR-0046)
         if ($conn === false) {
             $this->throwIfConnectTimedOut(
                 'PostgresAdapter',
@@ -174,162 +169,6 @@ class PostgresAdapter implements DatabaseAdapter
             pg_close($this->db);
             $this->db = null;
         }
-    }
-
-    /**
-     * One `SELECT 1` round trip, bounded by $seconds; throws when the server
-     * cannot answer in time (ADR-0046 readiness).
-     *
-     * libpq has no client-side statement timeout, and a blocking pg_query()
-     * against a server that stopped answering waits for TCP to give up. The
-     * probe therefore sends the query without waiting and polls the
-     * connection's socket against the deadline. On expiry the connection is
-     * abandoned (closed), so the next statement opens a fresh one instead of
-     * reading a stale answer off this one.
-     *
-     * @param float $seconds The time the probe may take, connect included
-     * @return void
-     * @throws \RuntimeException When the server does not answer in time or the probe fails
-     */
-    public function readinessProbe(float $seconds): void
-    {
-        $deadline = hrtime(true) + (int) round($seconds * 1e9);
-        // A connection the probe has to open is closed again afterwards: the
-        // next statement reopens it through ensureOpen(), which also replays the
-        // connect hooks on it.
-        $openedHere = $this->db === null || $this->connectionIsDead();
-        if ($openedHere) {
-            $this->abandonConnection();
-            $this->open();
-        }
-        try {
-            $this->probeOpenConnection($seconds, $deadline);
-        } finally {
-            if ($openedHere) {
-                $this->abandonConnection();
-            }
-        }
-    }
-
-    /** The bounded `SELECT 1` on the open connection (see readinessProbe()). */
-    private function probeOpenConnection(float $seconds, int|float $deadline): void
-    {
-        $db = $this->db;
-        if (@pg_connection_busy($db) || !@pg_send_query($db, 'SELECT 1')) {
-            $this->abandonConnection();
-            throw new \RuntimeException('PostgresAdapter: the readiness probe could not be sent');
-        }
-        $socket = pg_socket($db);
-        while (pg_connection_busy($db)) {
-            if (!self::waitForSocket($socket, $deadline, PGSQL_POLLING_READING)) {
-                $this->abandonConnection();
-                throw new \RuntimeException(sprintf('PostgresAdapter: no answer to the readiness probe within %.2f seconds', $seconds));
-            }
-            if (!@pg_consume_input($db)) {
-                $this->abandonConnection();
-                throw new \RuntimeException('PostgresAdapter: the connection failed during the readiness probe');
-            }
-        }
-        $ok = false;
-        while (($result = pg_get_result($db)) !== false) {
-            $ok = $ok || pg_result_status($result) === PGSQL_TUPLES_OK;
-        }
-        if (!$ok) {
-            throw new \RuntimeException('PostgresAdapter: the readiness probe failed');
-        }
-    }
-
-    /**
-     * Open a connection with libpq's non-blocking connect, polled against
-     * $budget seconds. Returns false (with the reason in error_get_last()
-     * cleared) when it fails or the budget runs out.
-     *
-     * @return \PgSql\Connection|resource|false
-     */
-    private function connectWithin(#[\SensitiveParameter] string $dsn, float $budget)
-    {
-        $deadline = hrtime(true) + (int) round($budget * 1e9);
-        $conn = @pg_connect($dsn, PGSQL_CONNECT_FORCE_NEW | PGSQL_CONNECT_ASYNC);
-        if ($conn === false) {
-            return false;
-        }
-        while (true) {
-            $state = pg_connect_poll($conn);
-            if ($state === PGSQL_POLLING_OK) {
-                return $conn;
-            }
-            if ($state === PGSQL_POLLING_FAILED || !self::waitForSocket(pg_socket($conn), $deadline, $state)) {
-                $timedOut = $state !== PGSQL_POLLING_FAILED;
-                @pg_close($conn);
-                if ($timedOut) {
-                    throw new \RuntimeException(sprintf(
-                        'PostgresAdapter: connect to %s timed out after %.2f seconds (the readiness deadline)',
-                        self::dsnTarget($dsn),
-                        $budget
-                    ));
-                }
-                return false;
-            }
-        }
-    }
-
-    /**
-     * Wait until $socket is readable (or writable, while libpq is writing),
-     * but never past $deadline (hrtime nanoseconds). False when time ran out.
-     *
-     * @param resource $socket
-     */
-    private static function waitForSocket($socket, int|float $deadline, int $state): bool
-    {
-        $left = ($deadline - hrtime(true)) / 1e9;
-        if ($left <= 0) {
-            return false;
-        }
-        $read = $state === PGSQL_POLLING_WRITING ? [] : [$socket];
-        $write = $state === PGSQL_POLLING_WRITING ? [$socket] : [];
-        $except = [];
-        $seconds = (int) floor($left);
-        $ready = @stream_select($read, $write, $except, $seconds, (int) (($left - $seconds) * 1e6));
-        return $ready !== false && ($ready > 0 || hrtime(true) < $deadline);
-    }
-
-    /**
-     * Links the probe gave up on while a query was still in flight, kept
-     * unclosed where closing them would block (see abandonConnection()).
-     *
-     * @var array<int, \PgSql\Connection|resource>
-     */
-    private static array $parkedConnections = [];
-
-    /**
-     * Drop a connection the probe gave up on, so the next statement reconnects.
-     *
-     * PHP drains a link's pending results with a BLOCKING PQgetResult() before
-     * it closes it, so pg_close() on a link whose server stopped answering
-     * waits as long as the server does. Shutting the socket down first makes
-     * libpq read end-of-file and the close return at once (MEASURED on Linux,
-     * PHP 8.2: blocked past 12s without it, 0.00s with it). Windows' select()
-     * does not wake on a local shutdown (MEASURED, PHP 8.4), and without
-     * ext-sockets there is no shutdown to call: there the link is parked,
-     * unclosed, for the rest of the process rather than blocking this request.
-     */
-    private function abandonConnection(): void
-    {
-        if ($this->db === null) {
-            return;
-        }
-        $db = $this->db;
-        $this->db = null;
-        $this->hooksOwed = true;
-        if (@pg_connection_busy($db)) {
-            $socket = function_exists('socket_import_stream') ? @socket_import_stream(pg_socket($db)) : false;
-            if ($socket === false || PHP_OS_FAMILY === 'Windows') {
-                self::$parkedConnections[] = $db;
-                return;
-            }
-            @socket_shutdown($socket, 2);
-        }
-        @pg_close($db);
     }
 
     /** The owning Database's connect hooks, replayed after a reconnect (ADR-0110). */

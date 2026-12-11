@@ -209,18 +209,7 @@ class MySQLAdapter implements DatabaseAdapter
         $db = $this->db;
         try {
             $db->query('SELECT 1', MYSQLI_ASYNC);
-            while (true) {
-                $left = max(0.0, ($deadline - hrtime(true)) / 1e9);
-                $read = $error = $reject = [$db];
-                $whole = (int) floor($left);
-                $ready = \mysqli::poll($read, $error, $reject, $whole, (int) (($left - $whole) * 1e6));
-                if ($ready > 0) {
-                    break;
-                }
-                if (hrtime(true) >= $deadline) {
-                    throw new \RuntimeException(sprintf('MySQLAdapter: no answer to the readiness probe within %.2f seconds', $seconds));
-                }
-            }
+            self::awaitAsyncAnswer($db, $deadline, $seconds);
             $result = $db->reap_async_query();
             if (!$result instanceof \mysqli_result) {
                 throw new \RuntimeException('MySQLAdapter: the readiness probe failed');
@@ -239,6 +228,25 @@ class MySQLAdapter implements DatabaseAdapter
                 $this->db = null;
             }
         }
+    }
+
+    /**
+     * Wait for the answer to $db's in-flight async query, never past $deadline
+     * (hrtime nanoseconds).
+     *
+     * @throws \RuntimeException When the deadline passes first
+     */
+    private static function awaitAsyncAnswer(\mysqli $db, int|float $deadline, float $seconds): void
+    {
+        do {
+            $left = max(0.0, ($deadline - hrtime(true)) / 1e9);
+            $read = $error = $reject = [$db];
+            $whole = (int) floor($left);
+            if (\mysqli::poll($read, $error, $reject, $whole, (int) (($left - $whole) * 1e6)) > 0) {
+                return;
+            }
+        } while (hrtime(true) < $deadline);
+        throw new \RuntimeException(sprintf('MySQLAdapter: no answer to the readiness probe within %.2f seconds', $seconds));
     }
 
     public function query(string $sql, array $params = []): array

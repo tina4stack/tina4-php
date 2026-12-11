@@ -24,6 +24,10 @@
  * and never answers - which is exactly what a blackholed database is. The
  * registry and validator cases call pure functions with the fixture's data.
  *
+ * The PostgreSQL bound under test lives in Tina4\Database\PostgresReadinessTrait
+ * (libpq's non-blocking connect and query), the MySQL one in
+ * MySQLAdapter::readinessProbe() (an async query polled with mysqli::poll()).
+ *
  * PHP has no in-process concurrency, so the fixture's readiness-concurrency
  * invariant does not apply here; readiness.execution's single shared deadline
  * is proven instead (a check that would start after it never runs).
