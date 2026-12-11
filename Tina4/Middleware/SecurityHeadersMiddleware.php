@@ -37,6 +37,8 @@ use Tina4\Response;
  *   TINA4_REFERRER_POLICY     — Referrer-Policy (default: "strict-origin-when-cross-origin")
  *   TINA4_PERMISSIONS_POLICY  — Permissions-Policy (default: "camera=(), microphone=(), geolocation=()")
  *   TINA4_COOP                — Cross-Origin-Opener-Policy (default: "same-origin-allow-popups")
+ *   TINA4_COEP                — Cross-Origin-Embedder-Policy (default: unset = no header;
+ *                                require-corp | credentialless | unsafe-none)
  */
 class SecurityHeadersMiddleware
 {
@@ -99,6 +101,11 @@ class SecurityHeadersMiddleware
         foreach (['Content-Security-Policy', 'Referrer-Policy', 'X-XSS-Protection', 'Permissions-Policy', 'Cross-Origin-Opener-Policy'] as $name) {
             $response->header($name, $canonical[$name]);
         }
+        // Cross-Origin-Embedder-Policy is opt-in (ADR-0097): canonicalHeaders()
+        // carries it only when TINA4_COEP names a value the browser recognises.
+        if (isset($canonical['Cross-Origin-Embedder-Policy'])) {
+            $response->header('Cross-Origin-Embedder-Policy', $canonical['Cross-Origin-Embedder-Policy']);
+        }
 
         return [$request, $response];
     }
@@ -113,7 +120,7 @@ class SecurityHeadersMiddleware
      */
     public static function canonicalHeaders(): array
     {
-        return [
+        $headers = [
             'X-Frame-Options' => (string)DotEnv::getEnv('TINA4_FRAME_OPTIONS', 'SAMEORIGIN'),
             'X-Content-Type-Options' => 'nosniff',
             'Content-Security-Policy' => (string)DotEnv::getEnv('TINA4_CSP', "default-src 'self'"),
@@ -122,7 +129,57 @@ class SecurityHeadersMiddleware
             'Permissions-Policy' => (string)DotEnv::getEnv('TINA4_PERMISSIONS_POLICY', 'camera=(), microphone=(), geolocation=()'),
             'Cross-Origin-Opener-Policy' => (string)DotEnv::getEnv('TINA4_COOP', 'same-origin-allow-popups'),
         ];
+        $coep = self::resolveCoep();
+        if ($coep !== null) {
+            $headers['Cross-Origin-Embedder-Policy'] = $coep;
+        }
+        return $headers;
     }
+
+    /** The values a browser recognises in Cross-Origin-Embedder-Policy, matched exactly. */
+    public const COEP_VALUES = ['require-corp', 'credentialless', 'unsafe-none'];
+
+    /**
+     * The Cross-Origin-Embedder-Policy value to send, or null to send none (ADR-0097).
+     *
+     * TINA4_COEP is an opt-in with no default: unset or blank sends no header, so a
+     * default app embeds cross-origin images, scripts and frames exactly as before.
+     * Set it to require-corp or credentialless (with TINA4_COOP=same-origin) and the
+     * page becomes crossOriginIsolated, which SharedArrayBuffer and WASM threads
+     * need; unsafe-none is sent as written.
+     *
+     * Any other value sends NO header and logs one warning per distinct value. A
+     * browser reads an unrecognised COEP as unsafe-none anyway, so sending it would
+     * only make the response look isolated when it is not; refusing a boot or a
+     * request over a header would be worse.
+     *
+     * @return string|null
+     */
+    public static function resolveCoep(): ?string
+    {
+        $value = trim((string)DotEnv::getEnv('TINA4_COEP', ''));
+        if ($value === '') {
+            return null;
+        }
+        if (in_array($value, self::COEP_VALUES, true)) {
+            return $value;
+        }
+        if (!isset(self::$coepInvalidWarned[$value])) {
+            self::$coepInvalidWarned[$value] = true;
+            $message = "TINA4_COEP=\"{$value}\" is not a Cross-Origin-Embedder-Policy value, so no "
+                . "Cross-Origin-Embedder-Policy header is sent. Use require-corp, credentialless or unsafe-none.";
+            try {
+                \Tina4\Log::warning($message);
+            } catch (\Throwable $e) {
+                // Logging must never break a request.
+                error_log($message);
+            }
+        }
+        return null;
+    }
+
+    /** @var array<string, true> Invalid TINA4_COEP values already warned about (per process). */
+    private static array $coepInvalidWarned = [];
 
     /**
      * Warn once per process that the default CSP is in force (TINA4_CSP unset).
