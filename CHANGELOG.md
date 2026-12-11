@@ -43,6 +43,16 @@ Every response helper now only changes the request's response; the server commit
 
 - **`$app->shuttingDown()` and `$server->shuttingDown()`** say whether this process has begun its graceful shutdown. `Tina4\ShutdownCoordinator` (from `$app->shutdownCoordinator()`) is the process's one shutdown state machine, `STARTING -> RUNNING -> QUIESCING -> DRAINING -> CLEANUP -> STOPPED`, and `Tina4\ShutdownBudget::fromEnvironment()` resolves the budget.
 - Shutdown logs the same events in all four frameworks: `shutdown_started`, `shutdown_timeout` (a deadline cut work off), `shutdown_resource_error` (a hook or resource threw; the next one still runs) and `shutdown_completed outcome=drained|forced`. They replace "Graceful shutdown started", "Graceful shutdown exceeded TINA4_SHUTDOWN_TIMEOUT", "Shutting down Tina4 application" and "Tina4 application stopped".
+
+- **`TINA4_COEP`, an opt-in Cross-Origin-Embedder-Policy header (ADR-0097).** Unset or blank sends
+  no header, as before. `require-corp`, `credentialless` or `unsafe-none` is sent as written on
+  every response the security headers reach (routed, static, 404); with `TINA4_COOP=same-origin`
+  that makes the page cross-origin isolated, which `SharedArrayBuffer` and WASM threads need.
+  Any other value sends no header and logs one warning naming it. Proven by `tests/CoepContractTest.php` on a
+  real server.
+- **`ormcollection_contract.json` (ADR-0064).** The shared fixture ADR-0064 owed now drives
+  `tests/OrmCollectionContractTest.php` against a real SQLite file and real PostgreSQL. No behaviour change: all
+  four frameworks already agreed on every call.
 - **A route can set its own request body limit** (ADR-0121). `->maxBodySize($bytes)` on the route chain, or `@maxBodySize <bytes>` in the handler's docblock beside `@noauth`, replaces `TINA4_MAX_UPLOAD_SIZE` on that route, up or down; a route without one and an unmatched path keep the global cap. `tina4 serve` finds the route from the request head and answers 413 before reading a declared body over it, and counts a chunked body against it; the 413 reads `exceeds the route's max_body_size (<limit> bytes)`. `TINA4_MAX_REQUEST_BODY` stays the outer ceiling on a declared length. Under `php -S`, PHP-FPM and Apache the host's own limit still applies. A value that is not an int of 0 or more throws `InvalidArgumentException` at registration. The cap is applied before the auth gate.
 
 ### Fixed

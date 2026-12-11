@@ -42,7 +42,7 @@ class AhrAppWidePair
     public static function afterAppWide($request, $response)
     {
         self::$trace[] = 'app after';
-        return [$request, $response];
+        return null;
     }
 }
 
@@ -57,7 +57,7 @@ class AhrRoutePair
     public static function afterRoutePair($request, $response)
     {
         AhrAppWidePair::$trace[] = 'route after';
-        return [$request, $response];
+        return null;
     }
 }
 
