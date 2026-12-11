@@ -156,6 +156,11 @@ class MSSQLAdapter implements DatabaseAdapter
             try {
                 $pdo = new \PDO($dsn, $params['username'], $params['password'], $options);
                 $pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+                // A DB-Library login starts with ANSI_PADDING OFF, and a column
+                // created that way trims trailing spaces from VARCHAR(n) and
+                // trailing 0x00 from VARBINARY(n) on every write. ODBC (sqlsrv)
+                // and pymssql both log in with it ON; match them.
+                $pdo->exec('SET ANSI_PADDING ON');
             } catch (\PDOException $e) {
                 $this->throwIfConnectTimedOut('MSSQLAdapter', $target, $e);
                 $this->lastError = $e->getMessage();

@@ -145,6 +145,9 @@ class FirebirdAdapter implements DatabaseAdapter
     /** @var string The ibase/fbird function prefix */
     private string $fn;
 
+    /** Firebird's RDB$CHARACTER_SET_ID for OCTETS (raw bytes, one byte per character). */
+    private const CHARSET_OCTETS = 1;
+
     /**
      * @param string $connectionString URL: "firebird://user:pass@host:port/path/to/db.fdb"
      *                                  or path: "/path/to/database.fdb"
@@ -344,14 +347,18 @@ class FirebirdAdapter implements DatabaseAdapter
 
             $rows = [];
             $fetchFn = $this->fn . 'fetch_assoc';
-            $blobInfoFn = $this->fn . 'blob_info';
+            $widths = $this->oversizedCharWidths($result);
             while ($row = @$fetchFn($result, IBASE_TEXT)) {
-                // Trim string values (Firebird pads CHAR fields)
-                // and auto-decode BLOB columns
+                // Read BLOB handles into bytes. String values come back as the
+                // engine stored them: no trim, so a BLOB or VARCHAR ending in a
+                // NUL, space or newline keeps it and CHAR(n) keeps its padding
+                // (what tina4-python returns from the same column).
                 $cleaned = [];
                 foreach ($row as $rawKey => $value) {
                     $key = self::columnName($rawKey);
-                    if (is_resource($value)) {
+                    if (isset($widths[$rawKey]) && is_string($value)) {
+                        $cleaned[$key] = self::firstChars($value, $widths[$rawKey]);
+                    } elseif (is_resource($value)) {
                         // BLOB resource handle — read into bytes
                         $blobData = '';
                         while ($chunk = fread($value, 8192)) {
@@ -359,8 +366,6 @@ class FirebirdAdapter implements DatabaseAdapter
                         }
                         fclose($value);
                         $cleaned[$key] = $blobData;
-                    } elseif (is_string($value)) {
-                        $cleaned[$key] = rtrim($value);
                     } else {
                         $cleaned[$key] = $value;
                     }
@@ -923,6 +928,79 @@ class FirebirdAdapter implements DatabaseAdapter
         // no leading "/") promote it to absolute — Firebird needs
         // absolute paths and we don't know the server's CWD anyway.
         return str_starts_with($decoded, '/') ? $decoded : '/' . $decoded;
+    }
+
+    /**
+     * Character widths of the CHAR columns in a result that the driver hands
+     * back wider than the column, keyed by result column name.
+     *
+     * The legacy PECL ext-interbase (1.0.0-dev, measured on the lab) returns a
+     * CHAR(n) value in a UTF8 connection padded to its 4n-byte buffer:
+     * CHAR(10) 'ab ' comes back as 'ab' plus 38 spaces. php-firebird 5.x and
+     * tina4-python return n characters. Only a CHAR column of a real table
+     * whose buffer is exactly 4n bytes qualifies, with n read from RDB$FIELDS,
+     * so an OCTETS column (an n-byte buffer) is never cut.
+     *
+     * @param resource $result An open ibase/fbird result.
+     * @return array<string, int> Result column name => character length.
+     */
+    private function oversizedCharWidths($result): array
+    {
+        if (strtoupper($this->charset) !== 'UTF8') {
+            return [];
+        }
+        $infoFn = $this->fn . 'field_info';
+        $widths = [];
+        for ($i = 0, $count = (int) @($this->fn . 'num_fields')($result); $i < $count; $i++) {
+            $info = @$infoFn($result, $i);
+            if (($info['type'] ?? '') !== 'CHAR' || trim((string) ($info['relation'] ?? '')) === '') {
+                continue;
+            }
+            $chars = $this->charLength(trim($info['relation']), trim($info['name']));
+            if ($chars !== null && $chars * 4 === (int) $info['length']) {
+                $widths[$info['alias']] = $chars;
+            }
+        }
+        return $widths;
+    }
+
+    /**
+     * Declared character length of a text column, from RDB$FIELDS. Read per
+     * query, never cached, so a table recreated with another type is seen.
+     *
+     * @param string $relation The table name as Firebird stores it.
+     * @param string $field The column name as Firebird stores it.
+     * @return int|null The length in characters, or null for an OCTETS or unknown column.
+     */
+    private function charLength(string $relation, string $field): ?int
+    {
+        $length = null;
+        $result = $this->executeInternal(
+            'SELECT F.RDB$CHARACTER_LENGTH, F.RDB$CHARACTER_SET_ID FROM RDB$RELATION_FIELDS RF'
+            . ' JOIN RDB$FIELDS F ON F.RDB$FIELD_NAME = RF.RDB$FIELD_SOURCE'
+            . ' WHERE RF.RDB$RELATION_NAME = ? AND RF.RDB$FIELD_NAME = ?',
+            [$relation, $field]
+        );
+        if (is_resource($result)) {
+            $row = @($this->fn . 'fetch_row')($result);
+            if (is_array($row) && $row[0] !== null && (int) $row[1] !== self::CHARSET_OCTETS) {
+                $length = (int) $row[0];
+            }
+            @($this->fn . 'free_result')($result);
+        }
+        return $length;
+    }
+
+    /**
+     * The first $count characters of a UTF-8 string (PCRE, so no ext-mbstring).
+     *
+     * @param string $value The fetched value.
+     * @param int $count How many characters to keep.
+     * @return string The value cut to $count characters, or unchanged when it is not UTF-8.
+     */
+    private static function firstChars(string $value, int $count): string
+    {
+        return preg_match('/\A.{0,' . $count . '}/su', $value, $match) === 1 ? $match[0] : $value;
     }
 
     /**
