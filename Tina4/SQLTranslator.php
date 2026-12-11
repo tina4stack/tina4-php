@@ -378,11 +378,14 @@ class SQLTranslator
      *   `CREATE TABLE IF NOT EXISTS`.
      * - MSSQL has no `CREATE TABLE IF NOT EXISTS` and its `TIMESTAMP` is a
      *   rowversion, not a datetime — a `created_at TIMESTAMP` there is wrong.
+     *   It has no `ON DELETE RESTRICT` either: that becomes `ON DELETE NO ACTION`.
      * - MySQL's `TIMESTAMP` carries auto-update / 2038 surprises, so a datetime
      *   column maps to `DATETIME` (matching ORM::createTable()).
+     * - PostgreSQL has no `AUTOINCREMENT`: `INTEGER PRIMARY KEY AUTOINCREMENT`
+     *   becomes `SERIAL PRIMARY KEY` (see {@see autoIncrementSyntax()}).
      *
      * @param string $sql    The DDL statement (or any statement — non-DDL is returned unchanged)
-     * @param string $engine One of: firebird, mssql, mysql (others pass through)
+     * @param string $engine One of: firebird, mssql, mysql, postgresql (others pass through)
      */
     public static function ddlTypes(string $sql, string $engine): string
     {
@@ -407,10 +410,20 @@ class SQLTranslator
 
             case 'mssql':
                 $sql = preg_replace('/\bIF\s+NOT\s+EXISTS\b/i', '', $sql);
-                return preg_replace('/\bTIMESTAMP\b/i', 'DATETIME2', $sql);
+                $sql = preg_replace('/\bTIMESTAMP\b/i', 'DATETIME2', $sql);
+                // MSSQL has no RESTRICT referential action; its NO ACTION is
+                // checked at once, which is RESTRICT's behaviour (tina4: ADR-0122).
+                return preg_replace('/\bON\s+(DELETE|UPDATE)\s+RESTRICT\b/i', 'ON $1 NO ACTION', $sql);
 
             case 'mysql':
                 return preg_replace('/\bTIMESTAMP\b/i', 'DATETIME', $sql);
+
+            case 'postgresql':
+            case 'postgres':
+                // INTEGER PRIMARY KEY AUTOINCREMENT -> SERIAL PRIMARY KEY, so a
+                // generated (SQLite-canonical) migration applies on PostgreSQL
+                // (parity with the Python master's postgres.py _translate_sql).
+                return self::autoIncrementSyntax($sql, 'postgresql');
 
             default:
                 return $sql;

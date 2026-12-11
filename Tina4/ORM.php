@@ -18,6 +18,7 @@
 namespace Tina4;
 
 use Tina4\Database\DatabaseAdapter;
+use Tina4\Database\ForeignKeyIndex;
 use Tina4\SQLTranslator;
 
 /**
@@ -87,11 +88,21 @@ abstract class ORM implements ResponseData
      * Format:
      *   'user_id' => 'User'                                          // simple: model name
      *   'user_id' => ['model' => 'User', 'related_name' => 'posts']  // extended: with custom has-many key
+     *   'user_id' => ['model' => 'User', 'constraint' => true, 'on_delete' => 'cascade']
+     *   'user_id' => ['model' => 'User', 'index' => false]
      *
-     * REL-DEC-01: relationships are READ-SIDE-ONLY. This wires up traversal
-     * accessors but emits NO DB-level FK / ON DELETE clause — referential
-     * integrity is the migration/DDL's job (consistent with the no-FK Firebird
-     * rule), so deleting a parent does NOT cascade to children at the engine level.
+     * DDL (ADR-0122):
+     *   - Index, by default. createTable() adds `idx_<table>_<column>` on every
+     *     foreign key column, on every engine. `'index' => false` opts out.
+     *   - Constraint, opt-in. Without `'constraint' => true` no REFERENCES /
+     *     ON DELETE is emitted (REL-DEC-01, read-side-only). With it,
+     *     createTable() adds `FOREIGN KEY (col) REFERENCES <table> (<pk>)` and
+     *     the `on_delete` action (cascade, set null, restrict, no action - the
+     *     default) on PostgreSQL, MySQL, MSSQL and SQLite. Firebird keeps its
+     *     no-foreign-key rule: createTable() throws ForeignKeyNotSupportedError.
+     *   - `on_delete` without the opt-in, an unknown action, or `set null` on a
+     *     required column throws \InvalidArgumentException when the model is
+     *     constructed.
      *
      * @var array<string, string|array>
      */
@@ -886,6 +897,17 @@ abstract class ORM implements ResponseData
         // blank PK from the payload, so the two decisions stay in lockstep.
         $pkIsSet = $pkValue !== null && $pkValue !== 0 && $pkValue !== '';
 
+        // Firebird has no auto-increment column type: createTable() writes a
+        // plain INTEGER key, so an INSERT that leaves it blank sends NULL and
+        // the engine refuses it. On the INSERT path only, draw the id from the
+        // table's generator (getNextId creates GEN_<TABLE>_ID on first use) -
+        // outside the transaction below, as getNextId commits the generator
+        // itself. Parity with the Python master's save().
+        if (!$pkIsSet && !$this->_exists && $this->firebirdNeedsGeneratedId()) {
+            $pkProperty = $this->getPrimaryKeys()[0];
+            $this->{$pkProperty} = $this->_db->getNextId($this->tableName, $this->getDbColumn($pkProperty));
+        }
+
         $this->_db->startTransaction();
         try {
             if ($this->_exists || ($pkIsSet && $this->recordExists($pkValue))) {
@@ -937,6 +959,16 @@ abstract class ORM implements ResponseData
         // Bust cached reads of any table this write touched (CACHE-DEC-01).
         $this->clearCache();
         return $this;
+    }
+
+    /** True for a single integer primary key on a Firebird connection that can draw from a generator. */
+    private function firebirdNeedsGeneratedId(): bool
+    {
+        $pks = $this->getPrimaryKeys();
+        return count($pks) === 1
+            && method_exists($this->_db, 'getNextId')
+            && $this->detectDialect() === 'firebird'
+            && ($this->getColumnDefinitions()[$pks[0]]['type'] ?? null) === 'int';
     }
 
     /**
@@ -2343,11 +2375,33 @@ abstract class ORM implements ResponseData
     {
         $this->ensureDb();
 
+        $dialect = $this->detectDialect();
+
+        // tina4: ADR-0122 - foreign key constraints (opt-in) are resolved, and
+        // refused on Firebird, BEFORE the table-exists short-circuit, so the
+        // refusal never depends on whether the table happens to exist yet.
+        $fkConstraints = $this->foreignKeyConstraints($dialect);
+
         if ($this->_db->tableExists($this->tableName)) {
             return $this->createSpatialIndexes();
         }
 
-        $dialect = $this->detectDialect();
+        // A REFERENCES to a missing table fails the CREATE on PostgreSQL, MySQL
+        // and MSSQL, and SQLite accepts it only to fail on the first insert. So
+        // check first, create nothing, and name the table to create first.
+        $missing = [];
+        foreach ($fkConstraints as $constraint) {
+            if (!$constraint['self'] && !$this->_db->tableExists($constraint['table'])) {
+                $missing[] = $constraint['table'];
+            }
+        }
+        if ($missing !== []) {
+            Log::error(
+                "createTable failed for {$this->tableName}: it references " . implode(', ', array_unique($missing))
+                . ', which does not exist yet. Create the referenced model\'s table first (parents before children).'
+            );
+            return false;
+        }
 
         // Engine-aware boolean column type. SQLite has no native bool and
         // Firebird's BOOLEAN round-trip is uneven across versions, so both
@@ -2475,6 +2529,18 @@ abstract class ORM implements ResponseData
             $colDefs[] = 'PRIMARY KEY (' . implode(', ', $pkCols) . ')';
         }
 
+        // ADR-0122: a 'constraint' => true foreign key gets a table-level,
+        // unnamed FOREIGN KEY clause (each engine names it). No ON DELETE is
+        // written for the default NO ACTION. MSSQL has no RESTRICT: its DDL
+        // translation (SQLTranslator::ddlTypes) writes NO ACTION there.
+        foreach ($fkConstraints as $constraint) {
+            $clause = "FOREIGN KEY ({$constraint['column']}) REFERENCES {$constraint['table']} ({$constraint['pk']})";
+            if ($constraint['action'] !== null) {
+                $clause .= " ON DELETE {$constraint['action']}";
+            }
+            $colDefs[] = $clause;
+        }
+
         // MSSQL and Firebird reject `IF NOT EXISTS` on CREATE TABLE (a syntax
         // error). The tableExists() guard at the top of createTable() already
         // returns early when the table is present, so `IF NOT EXISTS` is pure
@@ -2492,10 +2558,24 @@ abstract class ORM implements ResponseData
         // contract by catching that and returning false. We still verify the
         // table actually exists afterwards — the only engine-agnostic proof
         // the CREATE took effect — so a silently no-op DDL is caught too.
+        //
+        // ADR-0122: every foreign key column is indexed in the same transaction
+        // (no engine indexes an unconstrained referencing column, and PostgreSQL
+        // never does). On MySQL with a constraint, InnoDB drops its own implicit
+        // index once this one exists, leaving exactly one.
         try {
+            $this->_db->startTransaction();
             $this->_db->execute($sql);
+            foreach ($this->foreignKeyIndexColumns() as $column) {
+                ForeignKeyIndex::ensure($this->_db, $this->tableName, $column, ForeignKeyIndex::name($this->tableName, $column));
+            }
             $this->_db->commit();
         } catch (\Throwable $e) {
+            try {
+                $this->_db->rollback();
+            } catch (\Throwable) {
+                // nothing open to roll back
+            }
             Log::error("createTable failed for {$this->tableName}: " . $e->getMessage(), ['sql' => $sql]);
             return false;
         }
@@ -2521,7 +2601,7 @@ abstract class ORM implements ResponseData
      *       'column'         => 'author_id',    // resolved DB column name
      *       'primary_key'    => false,
      *       'auto_increment' => false,
-     *       'foreign_key'    => ['model' => 'Author', 'related_name' => 'posts'],  // or null
+     *       'foreign_key'    => ['model' => 'Author', 'related_name' => 'posts', 'constraint' => false, 'on_delete' => null, 'index' => true],  // or null
      *     ],
      *     ...
      *   ]
@@ -2530,21 +2610,21 @@ abstract class ORM implements ResponseData
      * like an auto-increment id is flagged `auto_increment => true` so the
      * seeder skips it (parity with Python's auto-increment PK skip).
      *
-     * @return array<string, array{type: string, column: string, primary_key: bool, auto_increment: bool, foreign_key: array{model: string, related_name: ?string}|null, nullable: bool}>
+     * @return array<string, array{type: string, column: string, primary_key: bool, auto_increment: bool, foreign_key: array{model: string, related_name: ?string, constraint: bool, on_delete: ?string, index: bool}|null, nullable: bool}>
      */
     public function getFieldDefinitions(): array
     {
-        // Normalise the FK declarations to a column => ['model','related_name'] map.
+        // Normalise the FK declarations to a column => ['model','related_name',
+        // 'constraint','on_delete','index'] map (on_delete is the SQL keyword or null).
         $fkByColumn = [];
-        foreach ($this->foreignKeys as $fkColumn => $config) {
-            if (is_string($config)) {
-                $fkByColumn[$fkColumn] = ['model' => $config, 'related_name' => null];
-            } elseif (is_array($config)) {
-                $fkByColumn[$fkColumn] = [
-                    'model' => $config['model'] ?? '',
-                    'related_name' => $config['related_name'] ?? null,
-                ];
-            }
+        foreach ($this->foreignKeySpecs() as $fkColumn => $spec) {
+            $fkByColumn[$fkColumn] = [
+                'model' => $spec['model'],
+                'related_name' => $spec['related_name'],
+                'constraint' => $spec['constraint'],
+                'on_delete' => $spec['on_delete'],
+                'index' => $spec['index'],
+            ];
         }
 
         $defs = [];
@@ -3382,19 +3462,11 @@ abstract class ORM implements ResponseData
 
         $declaringClass = static::class;
 
-        foreach ($this->foreignKeys as $fkColumn => $config) {
-            // Normalise config
-            if (is_string($config)) {
-                $referencedModel = $config;
-                $relatedName = null;
-            } else {
-                $referencedModel = $config['model'] ?? '';
-                $relatedName = $config['related_name'] ?? null;
-            }
-
-            if ($referencedModel === '') {
-                continue;
-            }
+        // Normalised AND validated (ADR-0122): a bad on_delete throws here, the
+        // first time the ORM reads the declaration.
+        foreach ($this->foreignKeySpecs() as $fkColumn => $spec) {
+            $referencedModel = $spec['model'];
+            $relatedName = $spec['related_name'];
 
             // Derive belongsTo key: strip trailing _id
             $belongsKey = preg_replace('/_id$/', '', $fkColumn);
@@ -3427,6 +3499,228 @@ abstract class ORM implements ResponseData
                 self::$_fkRegistry[$referencedModel][] = $entry;
             }
         }
+    }
+
+    /** The ON DELETE actions a foreign key may ask for, keyed by the normalised spelling (ADR-0122). */
+    private const ON_DELETE_ACTIONS = [
+        'cascade' => 'CASCADE',
+        'set null' => 'SET NULL',
+        'restrict' => 'RESTRICT',
+        'no action' => 'NO ACTION',
+    ];
+
+    /**
+     * Normalised $foreignKeys per model class, with everything they were built
+     * from: the declaration, $fields, $fieldMapping, $autoMap and the key (a
+     * model may set any of them in its constructor, and each changes a spec).
+     *
+     * @var array<string, array{decl: array<int, mixed>, specs: array<string, array<string, mixed>>}>
+     */
+    private static array $_fkSpecCache = [];
+
+    /**
+     * The $foreignKeys declarations, normalised and validated, keyed by the
+     * declaration key (the foreign key column).
+     *
+     * @return array<string, array{model: string, related_name: ?string, constraint: bool, on_delete: ?string, index: bool, column: string}>
+     * @throws \InvalidArgumentException When on_delete is unknown, is given without 'constraint' => true,
+     *                                   or is 'set null' on a required column
+     */
+    private function foreignKeySpecs(): array
+    {
+        $class = static::class;
+        $decl = [$this->foreignKeys, $this->fields, $this->fieldMapping, $this->autoMap, $this->getPrimaryKeys()];
+        $cached = self::$_fkSpecCache[$class] ?? null;
+        if ($cached !== null && $cached['decl'] === $decl) {
+            return $cached['specs'];
+        }
+
+        $specs = [];
+        foreach ($this->foreignKeys as $key => $config) {
+            $key = (string) $key;
+            $config = is_string($config) ? ['model' => $config] : (is_array($config) ? $config : []);
+            $model = (string) ($config['model'] ?? '');
+            if ($model === '') {
+                continue;
+            }
+            $label = "{$class}::\$foreignKeys['{$key}']";
+            $constraint = (bool) ($config['constraint'] ?? false);
+            $onDelete = $config['on_delete'] ?? null;
+            // REL-DEC-01 / ADR-0122: on_delete is real only alongside the opt-in.
+            // Without 'constraint' => true nothing would act on it - a phantom cascade.
+            if ($onDelete !== null && !$constraint) {
+                throw new \InvalidArgumentException(
+                    "{$label}: on_delete needs 'constraint' => true. Without it Tina4 relationships are "
+                    . 'read-side-only and emit no ON DELETE / REFERENCES clause. Add '
+                    . "'constraint' => true, or enforce referential integrity in your migration DDL instead."
+                );
+            }
+            $action = $onDelete === null ? null : self::normaliseOnDelete($onDelete, $label);
+            $property = $this->foreignKeyProperty($key);
+            $column = $property !== null ? $this->columnNameFor($property) : $key;
+            if ($action === 'SET NULL' && $this->foreignKeyIsRequired($key, $property, $column)) {
+                throw new \InvalidArgumentException(
+                    "{$label}: on_delete 'set null' cannot be used on a required (NOT NULL) column: "
+                    . "the database would have to clear it. Declare the property nullable (?int) and not 'required'."
+                );
+            }
+            $specs[$key] = [
+                'model' => $model,
+                'related_name' => isset($config['related_name']) ? (string) $config['related_name'] : null,
+                'constraint' => $constraint,
+                'on_delete' => $action,
+                'index' => (bool) ($config['index'] ?? true),
+                'column' => $column,
+            ];
+        }
+
+        self::$_fkSpecCache[$class] = ['decl' => $decl, 'specs' => $specs];
+        return $specs;
+    }
+
+    /**
+     * `cascade` / `set_null` / `Set Null` -> the SQL keyword.
+     *
+     * @throws \InvalidArgumentException When the value is not one of the four actions
+     */
+    private static function normaliseOnDelete(mixed $value, string $label): string
+    {
+        $key = is_string($value)
+            ? (string) preg_replace('/\s+/', ' ', strtolower(trim(str_replace('_', ' ', $value))))
+            : '';
+        if (!isset(self::ON_DELETE_ACTIONS[$key])) {
+            $shown = is_scalar($value) ? (string) $value : get_debug_type($value);
+            throw new \InvalidArgumentException(
+                "{$label}: on_delete '{$shown}' is not supported; use one of: cascade, set null, restrict, no action"
+            );
+        }
+        return self::ON_DELETE_ACTIONS[$key];
+    }
+
+    /** The declared property a $foreignKeys key names (by property or by column), or null. */
+    private function foreignKeyProperty(string $key): ?string
+    {
+        $declared = array_keys($this->declaredColumnDefinitions());
+        if (in_array($key, $declared, true)) {
+            return $key;
+        }
+        foreach ($declared as $property) {
+            if ($this->columnNameFor($property) === $key) {
+                return $property;
+            }
+        }
+        return null;
+    }
+
+    /** True when a foreign key column can never hold NULL: the key, 'required', or a non-nullable type. */
+    private function foreignKeyIsRequired(string $key, ?string $property, string $column): bool
+    {
+        foreach ($this->getPrimaryKeys() as $pk) {
+            if ($pk === $property || $this->columnNameFor($pk) === $column) {
+                return true;
+            }
+        }
+        if (!empty($this->fields[$key]['required']) || ($property !== null && !empty($this->fields[$property]['required']))) {
+            return true;
+        }
+        if ($property !== null) {
+            return ($this->declaredColumnDefinitions()[$property]['nullable'] ?? true) === false;
+        }
+        return false;
+    }
+
+    /**
+     * The FOREIGN KEY clauses createTable() appends: one per 'constraint' => true entry.
+     *
+     * @return array<int, array{column: string, table: string, pk: string, action: ?string, self: bool}>
+     * @throws ForeignKeyNotSupportedError On Firebird, which Tina4 keeps free of foreign keys
+     * @throws \InvalidArgumentException When the referenced model is unknown or has a composite key
+     */
+    private function foreignKeyConstraints(string $dialect): array
+    {
+        $out = [];
+        foreach ($this->foreignKeySpecs() as $key => $spec) {
+            if (!$spec['constraint']) {
+                continue;
+            }
+            if ($dialect === 'firebird') {
+                throw new ForeignKeyNotSupportedError(
+                    static::class . "::\$foreignKeys['{$key}']: 'constraint' => true is not supported on Firebird "
+                    . '(Tina4 keeps Firebird free of foreign keys). Drop the opt-in, or enforce the relationship yourself.'
+                );
+            }
+            $targetClass = $this->resolveForeignKeyModel($spec['model']);
+            $self = $targetClass === static::class;
+            /** @var ORM $target */
+            $target = $self ? $this : (new \ReflectionClass($targetClass))->newInstanceWithoutConstructor();
+            $pks = $target->getPrimaryKeys();
+            if (count($pks) !== 1) {
+                throw new \InvalidArgumentException(
+                    static::class . "::\$foreignKeys['{$key}']: the referenced model {$targetClass} has a composite "
+                    . 'primary key; a foreign key constraint needs a single-column key.'
+                );
+            }
+            $out[] = [
+                'column' => $spec['column'],
+                'table' => $target->tableName,
+                'pk' => $target->columnNameFor($pks[0]),
+                // NO ACTION is every engine's default: no clause is written for it.
+                'action' => $spec['on_delete'] === 'NO ACTION' ? null : $spec['on_delete'],
+                'self' => $self,
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * The ORM class a $foreignKeys 'model' names: a class name, a name in this
+     * model's namespace, or the short name of a loaded ORM subclass.
+     *
+     * @return class-string<ORM>
+     * @throws \InvalidArgumentException When no ORM model has that name
+     */
+    private function resolveForeignKeyModel(string $model): string
+    {
+        $short = static fn (string $class): string => basename(str_replace('\\', '/', $class));
+        $model = ltrim($model, '\\');
+        if ($model === static::class || $model === $short(static::class)) {
+            return static::class;
+        }
+        $candidates = [$model];
+        $pos = strrpos(static::class, '\\');
+        if ($pos !== false) {
+            $candidates[] = substr(static::class, 0, $pos) . '\\' . $model;
+        }
+        foreach ($candidates as $candidate) {
+            if (class_exists($candidate) && is_subclass_of($candidate, self::class)) {
+                return ltrim((new \ReflectionClass($candidate))->getName(), '\\');
+            }
+        }
+        foreach (get_declared_classes() as $declared) {
+            if (is_subclass_of($declared, self::class) && $short($declared) === $model) {
+                return $declared;
+            }
+        }
+        throw new \InvalidArgumentException(static::class . ": \$foreignKeys references unknown model '{$model}'");
+    }
+
+    /**
+     * DB columns of every foreign key that gets an index (ADR-0122): declared,
+     * not opted out with 'index' => false, and not the primary key.
+     *
+     * @return array<int, string>
+     */
+    private function foreignKeyIndexColumns(): array
+    {
+        $pkColumns = array_map(fn (string $p): string => $this->resolveDbColumn($p), $this->getPrimaryKeys());
+        $declared = array_map(fn (string $p): string => $this->resolveDbColumn($p), array_keys($this->getColumnDefinitions()));
+        $columns = [];
+        foreach ($this->foreignKeySpecs() as $spec) {
+            if ($spec['index'] && in_array($spec['column'], $declared, true) && !in_array($spec['column'], $pkColumns, true)) {
+                $columns[] = $spec['column'];
+            }
+        }
+        return array_values(array_unique($columns));
     }
 
     /**
