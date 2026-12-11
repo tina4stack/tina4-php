@@ -372,8 +372,10 @@ class Middleware
     {
         $before = str_starts_with($method, 'before');
         $allowed = $before ? 'a Response, false, null or the [$request, $response] pair' : 'a Response or null';
-        $error = new MiddlewareProtocolError(sprintf(
-            'returned %s; a %s hook returns %s (ADR-0045)',
+        // A \TypeError, logged by middleware500() as "raised TypeError: middleware
+        // protocol error ...". Never thrown to the caller.
+        $error = new \TypeError(sprintf(
+            'middleware protocol error: returned %s; a %s hook returns %s (ADR-0045)',
             get_debug_type($result),
             $before ? 'before' : 'after',
             $allowed,
