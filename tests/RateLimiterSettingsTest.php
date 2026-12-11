@@ -436,7 +436,11 @@ PHP;
         file_put_contents($this->tempDir . '/front.php', $front);
         $port = self::freePort();
         $null = ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'a'];
-        $this->server = proc_open([PHP_BINARY, '-S', "127.0.0.1:{$port}", 'front.php'], [1 => $null, 2 => $null], $pipes, $this->tempDir);
+        // display_errors on whatever the host's php.ini says: the bare-router case
+        // reads the uncaught RateLimitConfigError from the response body (CI's
+        // production ini turns it off, a developer's usually leaves it on).
+        $this->server = proc_open([PHP_BINARY, '-d', 'display_errors=1', '-S', "127.0.0.1:{$port}", 'front.php'],
+            [1 => $null, 2 => $null], $pipes, $this->tempDir);
         $this->waitForPort($port);
         return $port;
     }
