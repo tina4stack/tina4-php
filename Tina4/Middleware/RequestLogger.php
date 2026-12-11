@@ -57,11 +57,14 @@ class RequestLogger
      * status code for parity with Python/Ruby/Node):
      *   GET /api/users -> 200 (12.34ms)
      *
+     * Returns nothing: an after* hook that keeps the response returns null
+     * (ADR-0045 after table).
+     *
      * @param Request $request
      * @param Response $response
-     * @return array{0: Request, 1: Response}
+     * @return null
      */
-    public static function afterLog(Request $request, Response $response): array
+    public static function afterLog(Request $request, Response $response): mixed
     {
         $key = $request->method . ':' . $request->path;
         $startTime = self::$startTimes[$key] ?? microtime(true);
@@ -70,7 +73,7 @@ class RequestLogger
         $elapsed = round((microtime(true) - $startTime) * 1000, 3);
         $status = $response->getStatusCode();
         Log::info("{$request->method} {$request->path} -> {$status} ({$elapsed}ms)");
-        return [$request, $response];
+        return null;
     }
 
     /**
