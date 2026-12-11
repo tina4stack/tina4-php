@@ -47,6 +47,15 @@ Every response helper now only changes the request's response; the server commit
 - `Router::galleryRoutes()` is removed, with the debug exemption it gave: no route skips the auth gate because of how or where it was registered, in debug or not. `Router::getRoutes()` entries no longer carry a `gallery` key, and the Swagger document follows the same rule.
 - The welcome page shows a short Demos section with links to the demos repository instead of the gallery cards and **Try It** buttons. It makes no request of its own.
 
+### Breaking: CORS policy validated at startup (ADR-0048)
+
+- **`TINA4_CORS_ORIGINS=*` with `TINA4_CORS_CREDENTIALS=true` now stops the app at startup** with an error naming both settings (`Tina4\Middleware\CorsConfigError` from `App::start()`). It used to warn and send no credentials header. Migrate: list the exact origins (`TINA4_CORS_ORIGINS=https://app.example.com`), or set `TINA4_CORS_CREDENTIALS=false` if the browser sends no cookies.
+- **An invalid `TINA4_CORS_*` value stops startup** naming the setting: an origin with a path, query, userinfo or wildcard host, a scheme other than http(s), `*` beside other origins, an empty list entry (`a,,b`), a method or header name that is not a token, `*` in `TINA4_CORS_EXPOSE_HEADERS`, a credentials value other than true/false/1/0/yes/no/on/off, or a max-age that is not a whole number of seconds. A list may also be a JSON array (`["https://a.example","https://b.example"]`). A configured origin is compared as `scheme://host[:port]` lower-cased, so `https://App.Example:443/` matches the browser's `https://app.example`.
+- **The policy is read once, after `.env`**, and every request uses it, including a `CorsMiddleware` registered by hand; changing the environment while the app runs changes nothing.
+- **New: `Access-Control-Expose-Headers: X-Request-ID`** on an allowed cross-origin response (never on a preflight or a refusal), so browser code can read the request id. `TINA4_CORS_EXPOSE_HEADERS` changes the list.
+- **CORS applies without `Router::use(CorsMiddleware::class)`.** `App::start()` registers it, as Python, Ruby and Node always have. An app with `TINA4_CORS_ORIGINS` set and no registration now sends CORS headers; the explicit call still works and can stay.
+- Under the built-in socket server (a child per request), a refused-origin warning is logged once per reason per serving process, as it already was with `TINA4_SERVE_FORK=false` (ADR-0066 s5). The forked children share a reason-only ledger in a private temp directory that the server removes when it stops.
+
 ## 3.13.170 - 2026-12-05
 
 ### Hardening and behaviour changes
