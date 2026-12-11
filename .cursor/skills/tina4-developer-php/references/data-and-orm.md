@@ -216,11 +216,15 @@ constraint too (`set_null`, `restrict` and `no_action` work the same way).
 
 A table that already exists, or one built from hand-written DDL, gets none of this. PostgreSQL
 never indexes a referencing column, so every join on `user_id`, and every delete of a user, scans
-the whole posts table. Add the index in a migration:
+the whole posts table. Add the index in a migration, and the constraint too when the database
+must refuse orphan rows:
 
 ```sql
 -- migrations/000005_posts_user_id.sql
 CREATE INDEX idx_posts_user_id ON posts (user_id);
+-- only when the database must refuse a user_id that points at nothing:
+ALTER TABLE posts ADD CONSTRAINT fk_posts_user
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE;
 ```
 
 ## Soft Delete

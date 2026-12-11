@@ -4020,23 +4020,26 @@ class {$name}
      *
      * Return null to continue, or a Response to block.
      */
-    public static function before{$name}(\\Tina4\\Request \$request, \\Tina4\\Response \$response): ?array
+    public static function before{$name}(\\Tina4\\Request \$request, \\Tina4\\Response \$response): ?\\Tina4\\Response
     {
         // tina4:edit  guard the request here (auth / rate limit / role check)
         \$auth = \$request->header("Authorization");
         if (empty(\$auth)) {
-            return [\$request, \$response(["error" => "Unauthorized"], 401)];
+            return \$response(["error" => "Unauthorized"], 401);
         }
-        return [\$request, \$response];
+        return null;
     }
 
     /**
      * Runs after the route handler.
+     *
+     * Change the response in place and return null, or return a Response to
+     * replace it. Any other return value is a 500.
      */
-    public static function after{$name}(\\Tina4\\Request \$request, \\Tina4\\Response \$response): ?array
+    public static function after{$name}(\\Tina4\\Request \$request, \\Tina4\\Response \$response): ?\\Tina4\\Response
     {
         // tina4:edit  post-process the response (headers / audit log / metrics)
-        return [\$request, \$response];
+        return null;
     }
 }
 
@@ -4941,11 +4944,11 @@ class {$name}MiddlewareTest extends TestCase
         \$this->assertLessThan(400, \$response->getStatusCode());
     }
 
-    public function testAfterReturnsThePair(): void
+    public function testAfterKeepsTheResponse(): void
     {
-        [\$request, \$response] = Middleware::runAfter(['{$name}'], \$this->request(), new Response(true));
-        \$this->assertNotNull(\$request);
-        \$this->assertNotNull(\$response);
+        [, \$response] = Middleware::runAfter(['{$name}'], \$this->request(), new Response(true));
+        // An after hook outside its table (ADR-0045) turns the response into a 500.
+        \$this->assertLessThan(400, \$response->getStatusCode());
     }
 }
 

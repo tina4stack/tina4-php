@@ -106,6 +106,12 @@ class CsrfMiddlewareTest extends TestCase
         // A page with a form: Frond renders a token bound to this request's session.
         Router::get('/csrf/form', fn(Request $request, Response $response)
             => $response((new Frond())->renderString('{{ form_token_value() }}')))->noAuth();
+        // Gives the visitor a session of its own. A visitor without one gets a
+        // token bound to the signed CSRF cookie instead (ADR-0119).
+        Router::get('/csrf/start-session', function (Request $request, Response $response) {
+            $request->session->set('visited', true);
+            return $response(['started' => true]);
+        })->noAuth();
         // Stores a 'session_id' DATA key, which is not the session's id.
         Router::get('/csrf/set-session-id-key', function (Request $request, Response $response) {
             $request->session->set('session_id', 'chosen-by-the-app');
@@ -171,14 +177,22 @@ class CsrfMiddlewareTest extends TestCase
         return new CookieBrowser();
     }
 
-    /** A form token Frond rendered into a page for $browser's session. */
+    /**
+     * A form token Frond rendered into a page for $browser's session. The
+     * browser is given a stored session first: a visitor without one would get
+     * a token bound to the signed CSRF cookie instead (ADR-0119).
+     */
     private function renderedToken(CookieBrowser $browser): string
     {
+        if (!isset($browser->cookies['tina4_session'])) {
+            $this->assertSame(200, $browser->get('/csrf/start-session')->status);
+        }
         $page = $browser->get('/csrf/form');
         $this->assertSame(200, $page->status);
         $token = trim($page->body);
         $this->assertMatchesRegularExpression('/^[\w-]+\.[\w-]+\.[\w-]+$/', $token);
-        $this->assertSame($browser->cookies['tina4_session'] ?? null, Auth::getPayload($token)['session_id'] ?? null,
+        $this->assertNotEmpty($browser->cookies['tina4_session'] ?? null, 'the browser carries a session cookie');
+        $this->assertSame($browser->cookies['tina4_session'], Auth::getPayload($token)['session_id'] ?? null,
             'the rendered token must be bound to the session the browser carries');
         return $token;
     }
