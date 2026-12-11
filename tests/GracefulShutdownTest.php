@@ -26,7 +26,8 @@
  *   3. The listening socket stops accepting FIRST. A connection arriving after
  *      the signal gets a clean CONNECTION REFUSED — not a 503, not a TCP reset.
  *   4. An in-flight request runs to completion and its full response is written.
- *   5. The drain is bounded by TINA4_SHUTDOWN_TIMEOUT (default 30s).
+ *   5. The drain is bounded by TINA4_SHUTDOWN_TIMEOUT minus the cleanup reserve
+ *      (ADR-0047: 25s of the default 30s); the hooks and resources get the rest.
  *   6. Exit code 0 on a handled signal.
  *
  * NO MOCKS. Every case spawns a REAL php process running the REAL Tina4 socket
@@ -364,40 +365,9 @@ class GracefulShutdownTest extends TestCase
         );
     }
 
-    /**
-     * An invalid TINA4_SHUTDOWN_TIMEOUT warns and falls back to 30 — never a silent 0.
-     *
-     * The negative half of the bound: a rejected value must not become
-     * pcntl_alarm(0), which CANCELS the alarm and leaves the drain unbounded,
-     * nor an immediate force-close that truncates the in-flight response.
-     */
-    public function testAnInvalidShutdownTimeoutWarnsAndKeepsTheDefault(): void
-    {
-        $this->startServer(env: ['TINA4_SHUTDOWN_TIMEOUT' => '-5']);
-        $inFlight = $this->beginSlowRequest();
-        usleep((int)(self::SIGNAL_DELAY_SECONDS * 1_000_000));
-        $this->sendGracefulShutdown();
-        $response = $this->readResponse($inFlight);
-        $status = $this->awaitExit();
-        $log = $this->readLog();
-
-        $this->assertStringContainsString(
-            'TINA4_SHUTDOWN_TIMEOUT=-5',
-            $log,
-            "the rejected value must be named in the warning; log: {$log}"
-        );
-        $this->assertStringContainsString(
-            'using 30s',
-            $log,
-            "the warning must name the fallback it used; log: {$log}"
-        );
-        $this->assertStringContainsString(
-            'slow-done',
-            $response,
-            'a rejected timeout must fall back to 30s, never silently to 0 — the drain still has to happen'
-        );
-        $this->assertSame(0, $status['exitcode']);
-    }
+    // An invalid TINA4_SHUTDOWN_TIMEOUT no longer warns and falls back to 30:
+    // since ADR-0047 it stops the boot naming the variable. That is the shared
+    // contract now - ShutdownContractTest, SD-V01..SD-V12.
 
     /**
      * A teardown step that THROWS during a handled signal still exits 0, not 255.
@@ -412,12 +382,15 @@ class GracefulShutdownTest extends TestCase
      * Deterministic, root-independent, NO MOCKS: TINA4_LOG_STRICT makes a failing
      * log sink RAISE instead of degrading, and an error.log that is a real
      * DIRECTORY cannot be opened for writing even by root (EISDIR), so the failure
-     * is certain on every platform. TINA4_SHUTDOWN_TIMEOUT=-5 makes stop() emit the
-     * invalid-timeout WARNING, which routes to that error sink — so a real throw
-     * lands inside the real async signal handler of a real server process.
+     * is certain on every platform. TINA4_SHUTDOWN_TIMEOUT=1 with a 5s request in
+     * flight makes the drain deadline pass, so the shutdown emits its
+     * shutdown_timeout WARNING into that error sink - a real throw on the real
+     * signal path of a real server process. (An invalid timeout used to provoke
+     * the warning; since ADR-0047 that stops the boot.)
      *
-     * Mutation proof: remove the try/catch around stop()'s body and this case goes
-     * red (the child exits 255); restore it and it is green.
+     * Mutation proof: make ShutdownCoordinator::write() re-raise and this case
+     * goes red (the throw escapes the drain and the child exits 255); restore it
+     * and it is green.
      */
     public function testATeardownThrowDuringShutdownStillExitsZero(): void
     {
@@ -433,18 +406,19 @@ class GracefulShutdownTest extends TestCase
         mkdir($logDir . '/error.log.pid-lock', 0755, true);
 
         try {
-            // TINA4_SHUTDOWN_TIMEOUT=-5 makes stop() log the invalid-timeout
-            // WARNING, which routes to the error sink and raises under strict —
-            // a real throw inside the async SIGTERM handler. No in-flight request
-            // needed: the throw is on the stop() path itself.
-            $this->startServer(env: [
+            // TINA4_SHUTDOWN_TIMEOUT=1 against a 5s request: the drain deadline
+            // passes with the request in flight, and the shutdown_timeout WARNING
+            // routes to the error sink and raises under strict.
+            $this->startServer(slowSeconds: 5.0, env: [
                 'TINA4_LOG_STRICT'       => 'true',
                 'TINA4_LOG_OUTPUT'       => 'both',
                 'TINA4_LOG_DIR'          => $logDir,
-                'TINA4_SHUTDOWN_TIMEOUT' => '-5',
+                'TINA4_SHUTDOWN_TIMEOUT' => '1',
             ]);
+            $inFlight = $this->beginSlowRequest();
             $this->sendGracefulShutdown();
             $status = $this->awaitExit();
+            @fclose($inFlight);
 
             $this->assertFalse(
                 (bool)$status['signaled'],
@@ -470,9 +444,10 @@ class GracefulShutdownTest extends TestCase
      * The database connection is really closed during shutdown, and resiliently.
      *
      * SQLite keeps its -wal/-shm sidecars for exactly as long as a connection is
-     * open, so the fixture's shutdown callback — which runs after the server's
-     * cleanup() — can see from inside the live process whether the connection was
-     * genuinely released rather than merely abandoned to process exit.
+     * open, so the fixture can see from inside the live process that an
+     * onShutdown() hook still had the connection (hooks run first, ADR-0047) and
+     * that it was genuinely released by the time App::run() returned, rather
+     * than merely abandoned to process exit.
      */
     public function testTheDatabaseConnectionIsClosedDuringShutdown(): void
     {
@@ -487,6 +462,11 @@ class GracefulShutdownTest extends TestCase
         $status = $this->awaitExit();
         $state = $this->readState();
 
+        $this->assertStringContainsString(
+            'database-open-in-hook yes',
+            $state,
+            "an onShutdown() hook must run while the database is still open; state: {$state}"
+        );
         $this->assertStringContainsString(
             'database-still-open no',
             $state,

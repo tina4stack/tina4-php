@@ -129,8 +129,16 @@ Access via `$request->query`, or `$request->param($key, $default)` which checks 
 ## Middleware
 
 Apply authentication, logging, or other cross-cutting concerns with a middleware class. A middleware
-class exposes static `before*` / `after*` methods. Each returns `[$request, $response]` to continue,
-a `Response` to short-circuit, or `false` for a 403.
+class exposes static `before*` / `after*` methods, and what each returns decides what happens next
+(ADR-0045):
+
+- `before*`: return a `Response` to answer and stop (any status, so a redirect works too), `false`
+  to refuse with a 403, or `null` to continue. `[$request, $response]` also continues, but it does
+  not swap objects: change the request and response in place. A response left at 400 or more after
+  the hook stops the chain. Anything else is a logged 500.
+- `after*`: change the response in place and return `null`, or return a `Response` to replace it.
+  Returning `[$request, $response]`, `false` or anything else is a logged 500. Every `after*` runs,
+  whatever an earlier one returned.
 
 ```php
 // src/app/AuthCheck.php
@@ -141,7 +149,7 @@ use Tina4\Response;
 
 class AuthCheck
 {
-    public static function beforeAuth(Request $request, Response $response): array|Response
+    public static function beforeAuth(Request $request, Response $response): ?Response
     {
         $token = $request->bearerToken();
         $payload = $token ? \Tina4\Auth::validToken($token) : null;
@@ -149,10 +157,16 @@ class AuthCheck
         // Frond form token, which any page with {{ form_token() }} hands to
         // anonymous visitors. Only an identity token is a login.
         if (!\Tina4\Auth::isIdentityPayload($payload)) {
-            return $response->json(["error" => "Unauthorized"], 401);
+            return $response->json(["error" => "Unauthorized"], 401);   // a Response answers and stops
         }
         $request->user = $payload;
-        return [$request, $response];
+        return null;                                                     // null continues
+    }
+
+    public static function afterStamp(Request $request, Response $response): ?Response
+    {
+        $response->header("X-Served-By", "tina4");
+        return null;                                                     // keep the response
     }
 }
 ```

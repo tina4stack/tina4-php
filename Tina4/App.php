@@ -179,8 +179,11 @@ class App
     /** @var bool Whether the app is running */
     private bool $running = false;
 
-    /** @var array<callable> Registered shutdown callbacks */
-    private array $shutdownCallbacks = [];
+    /**
+     * This process's shutdown lifecycle (ADR-0047): the onShutdown() hooks,
+     * the budget and the state machine the server drives on a signal.
+     */
+    private ShutdownCoordinator $shutdownCoordinator;
 
     /** @var array<string, mixed> Registered routes: method => [pattern => handler] */
     private array $routes = [];
@@ -229,6 +232,7 @@ class App
         // wall-clock start above is only what getStartTime() reports.
         Health::markStarted();
         Health::setDevelopment($development);
+        $this->shutdownCoordinator = new ShutdownCoordinator();
 
         $this->errorHandlerSet = true;
 
@@ -419,12 +423,40 @@ class App
     }
 
     /**
-     * Register a callback for graceful shutdown.
+     * Run a callback when this process shuts down gracefully (ADR-0047).
+     *
+     * Hooks run once, newest first, BEFORE Tina4 closes its own resources, so
+     * the database is still open. One that throws is logged as
+     * shutdown_resource_error and the next still runs.
+     *
+     * @param callable $callback Called with no arguments during cleanup.
+     * @return ShutdownHandle Its remove() takes this one registration back.
+     * @throws \RuntimeException When shutdown has already begun.
      */
-    public function onShutdown(callable $callback): self
+    public function onShutdown(callable $callback): ShutdownHandle
     {
-        $this->shutdownCallbacks[] = $callback;
-        return $this;
+        return $this->shutdownCoordinator->onShutdown($callback);
+    }
+
+    /**
+     * True once this process has begun its graceful shutdown.
+     *
+     * @return bool
+     */
+    public function shuttingDown(): bool
+    {
+        return $this->shutdownCoordinator->shuttingDown();
+    }
+
+    /**
+     * The coordinator that owns this process's shutdown: the server drives it,
+     * onShutdown() feeds it.
+     *
+     * @return ShutdownCoordinator
+     */
+    public function shutdownCoordinator(): ShutdownCoordinator
+    {
+        return $this->shutdownCoordinator;
     }
 
     /**
@@ -501,23 +533,22 @@ class App
     }
 
     /**
-     * Perform graceful shutdown.
+     * Shut a started app down: run the onShutdown() hooks (newest first) and
+     * whatever resources the server registered, once.
+     *
+     * The signal path calls the same coordinator, so after a signal this is a
+     * no-op. An app that was never started has nothing to shut down.
+     *
+     * @param string $reason What asked for the shutdown, named in the log line.
+     * @return bool True for the call that ran the shutdown; false when it had already run or the app never started.
      */
-    public function shutdown(): void
+    public function shutdown(string $reason = 'application'): bool
     {
         if (!$this->running) {
-            return;
+            return false;
         }
 
-        Log::info('Shutting down Tina4 application');
-
-        foreach ($this->shutdownCallbacks as $callback) {
-            try {
-                $callback();
-            } catch (\Throwable $e) {
-                Log::error('Shutdown callback error: ' . $e->getMessage());
-            }
-        }
+        $ran = $this->shutdownCoordinator->shutdown($reason);
 
         // Restore the exception handler installed by start() so the
         // caller's handler stack is left clean. We don't try to un-
@@ -530,7 +561,8 @@ class App
         }
 
         $this->running = false;
-        Log::info('Tina4 application stopped');
+
+        return $ran;
     }
 
     /**
@@ -628,6 +660,12 @@ class App
         // load (ADR-0112). It runs before route matching, so it is the first
         // framework check a request meets - before CSRF and the auth gate.
         \Tina4\Middleware\RateLimiter::attachFromEnv();
+
+        // The shutdown budget is read once, here: a TINA4_SHUTDOWN_TIMEOUT that
+        // cannot be one throws ShutdownConfigError naming the variable, so the
+        // built-in server never listens (ADR-0047). It used to warn and drain
+        // for 30s, which turned a typo into a silent change of behaviour.
+        $this->shutdownCoordinator->useBudget(ShutdownBudget::fromEnvironment());
 
         // Auto-attach CSRF protection when TINA4_CSRF is truthy (true/1/yes/on).
         // OFF by default (unset → not attached); the env flag is the switch, and
@@ -759,20 +797,25 @@ class App
                 if (!($err['type'] & $fatal)) {
                     return;
                 }
-                Log::error(sprintf(
-                    '[FATAL] %s in %s:%d',
-                    $err['message'],
-                    $err['file'],
-                    $err['line']
-                ));
-                if (class_exists(ErrorTracker::class)) {
-                    ErrorTracker::capture(
-                        'FatalError',
-                        $err['message'],
-                        '',
-                        $err['file'],
-                        $err['line']
-                    );
+                $msg = sprintf('[FATAL] %s in %s:%d', $err['message'], $err['file'], $err['line']);
+                // The logger can be what failed (a strict sink that cannot
+                // write): a throw here escapes a shutdown function and turns
+                // the exit status into 255 even on the paths that end in exit
+                // 0, such as the Windows drain fuse. PHP's error log still
+                // takes the line.
+                try {
+                    Log::error($msg);
+                    if (class_exists(ErrorTracker::class)) {
+                        ErrorTracker::capture(
+                            'FatalError',
+                            $err['message'],
+                            '',
+                            $err['file'],
+                            $err['line']
+                        );
+                    }
+                } catch (\Throwable) {
+                    error_log($msg);
                 }
             });
             self::$shutdownHandlerRegistered = true;
@@ -909,15 +952,16 @@ class App
 
     /**
      * start() for a long-running server: a file that failed to load at boot
-     * (ADR-0112) means the port is never opened - the refusal goes to stderr
-     * and the process exits 1. Under a web SAPI the same error is a 500 on
+     * (ADR-0112), or a rate-limit or TINA4_SHUTDOWN_TIMEOUT setting that cannot
+     * work (ADR-0047), means the port is never opened - the refusal goes to
+     * stderr and the process exits 1. Under a web SAPI the same error is a 500 on
      * every request instead, through the handler the constructor installed.
      */
     private function startOrRefuse(): void
     {
         try {
             $this->start();
-        } catch (DiscoveryError | \Tina4\Middleware\RateLimitConfigError | SystemRouteError $e) {
+        } catch (DiscoveryError | \Tina4\Middleware\RateLimitConfigError | SystemRouteError | ShutdownConfigError $e) {
             $stderr = defined('STDERR') ? \STDERR : fopen('php://stderr', 'wb');
             fwrite($stderr, "\n  " . $e->getMessage() . "\n\n");
             exit(1);
@@ -1458,17 +1502,16 @@ HTML;
 
         $suppressBanner = DotEnv::isTruthy(DotEnv::getEnv('TINA4_SUPPRESS', 'false'));
 
-        // Run the app's own graceful shutdown (and every onShutdown() callback)
-        // on the way out. The server owns the signal handlers, so this is what
-        // makes a trapped SIGTERM actually reach shutdown() — and it fires on
-        // every exit route: the loop returning, the shutdown timeout's exit(0),
-        // and a fatal error.
+        // The server runs the onShutdown() hooks itself, inside its cleanup and
+        // while the database is still open (ADR-0047). This catches the exits
+        // that never reach that cleanup - a fatal error, an exit() in app code -
+        // and is a no-op after a signal, because the coordinator runs once.
         register_shutdown_function(function (): void {
-            $this->shutdown();
+            $this->shutdown('exit');
         });
 
         try {
-            $server = new Server($host, $port);
+            $server = new Server($host, $port, $this->shutdownCoordinator);
             // Keep the reference so stopBackground() can reach the live loop.
             $this->server = $server;
 
