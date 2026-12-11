@@ -41,6 +41,7 @@ use Tina4\ShutdownBudget;
 use Tina4\ShutdownConfigError;
 use Tina4\ShutdownCoordinator;
 use Tina4\ShutdownHandle;
+use Tina4\ShutdownLifecycle;
 
 class ShutdownContractTest extends TestCase
 {
@@ -348,6 +349,15 @@ class ShutdownContractTest extends TestCase
     private function loggedText(): string
     {
         return implode("\n", array_map(static fn (array $entry): string => $entry[1], $this->logged));
+    }
+
+    /** The coordinator is the shared six-state machine, in the fixture's order. */
+    public function testTheCoordinatorIsTheShutdownLifecycleStateMachine(): void
+    {
+        $coordinator = $this->coordinator();
+
+        $this->assertInstanceOf(ShutdownLifecycle::class, $coordinator);
+        $this->assertSame(self::$fixture['constants']['states'], ShutdownLifecycle::STATES);
     }
 
     /** SD-S01 */
