@@ -924,6 +924,20 @@ class Router
 
     private static function dispatchBody(Request $request, Response $response, string $requestId, float $reqStart): Response
     {
+        // SYSTEM ROUTES FIRST (ADR-0046): health and readiness are answered
+        // before the session load, CORS, rate limiting, every middleware, the
+        // auth gate and route matching, so no application code can turn a probe
+        // into a 503 or shadow it. Only framework transport touches them: the
+        // security headers, the HEAD body strip, the request log and the request
+        // id - none of which can change the status.
+        $system = Health::answer($request, $response);
+        if ($system !== null) {
+            $system = self::stripHeadBody($request, self::withSecurityHeaders($request, $system));
+            self::logRequest($request, $system, $reqStart);
+            $system->header('X-Request-ID', $requestId);
+            return $system;
+        }
+
         // Request-scoped DB query cache (default-on). Tina4 PHP runs a
         // LONG-RUNNING built-in server, so in-memory cache state persists
         // across requests. Clear the request-scoped layer on every live

@@ -46,6 +46,7 @@ class PostgresAdapter implements DatabaseAdapter
 
     use SupportsAtomicBatchTrait;
     use ConnectTimeoutTrait;
+    use PostgresReadinessTrait;
 
     /**
      * The SQL dialect this adapter speaks.
@@ -139,7 +140,7 @@ class PostgresAdapter implements DatabaseAdapter
         // Clear any unrelated pending warning so error_get_last() below can only
         // report THIS pg_connect's failure.
         error_clear_last();
-        $conn = @pg_connect($dsn, PGSQL_CONNECT_FORCE_NEW);
+        $conn = $this->connectLink($dsn); // bounded by a readiness probe's deadline (ADR-0046)
         if ($conn === false) {
             $this->throwIfConnectTimedOut(
                 'PostgresAdapter',

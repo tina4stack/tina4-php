@@ -992,7 +992,8 @@ class Response
      * (post-compression) body, UNLESS a validator is already set — a
      * static-file response (StaticFiles::tryServe) pins its own weak
      * size+mtime ETag before this runs (CE-DEC-02), so this never
-     * overwrites it with a content hash.
+     * overwrites it with a content hash. A response whose Cache-Control
+     * carries no-store gets no ETag at all.
      *
      * @param string $acceptEncoding The incoming `Accept-Encoding` request header
      */
@@ -1018,7 +1019,11 @@ class Response
             }
         }
 
-        if ($this->getHeader('ETag') === null && $this->body !== '' && $this->statusCode === 200) {
+        // A no-store response gets no validator: nothing may keep it, so nothing
+        // can revalidate it, and a health probe answered 304 from an old ETag is
+        // a healthy answer for the wrong moment (ADR-0046).
+        $noStore = str_contains(strtolower($this->getHeader('Cache-Control') ?? ''), 'no-store');
+        if ($this->getHeader('ETag') === null && $this->body !== '' && $this->statusCode === 200 && !$noStore) {
             $this->putHeader('ETag', '"' . substr(md5($this->body), 0, 16) . '"');
         }
     }

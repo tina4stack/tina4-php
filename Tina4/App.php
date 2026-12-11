@@ -46,7 +46,7 @@ class App
     public static string $VERSION = '3.13.170';
 
     /**
-     * The health path that is registered no matter what TINA4_HEALTH_PATH says.
+     * The health path that is served no matter what TINA4_HEALTH_PATH says.
      * Probes written against it must keep working when an operator configures a
      * different path, so this is an alias that is only ever added, never moved.
      */
@@ -228,6 +228,10 @@ class App
         }
         $this->basePath = $basePath;
         $this->startTime = microtime(true);
+        // Uptime runs on the monotonic clock from this instant (ADR-0046); the
+        // wall-clock start above is only what getStartTime() reports.
+        Health::markStarted();
+        Health::setDevelopment($development);
         $this->shutdownCoordinator = new ShutdownCoordinator();
 
         $this->errorHandlerSet = true;
@@ -336,8 +340,8 @@ class App
             Log::warning(Api::HTTPS_UNAVAILABLE);
         }
 
-        // Register health check
-        $this->registerHealthCheck();
+        // Health and readiness are NOT routes: Router::dispatch() answers them
+        // as system routes before anything else (ADR-0046, Tina4\Health).
 
         // Register the Frond live-block re-render endpoint (always on)
         $this->registerLiveEndpoint();
@@ -476,19 +480,11 @@ class App
      */
     public function getHealthData(): array
     {
-        $data = [
-            'status' => 'ok',
-            'uptime' => round(microtime(true) - $this->startTime, 2),
-            'framework' => 'tina4-php',
-        ];
         // tina4: ADR-0078 - the exact release version is a debug-only
         // diagnostic. In production it only helps match the instance to known
         // vulnerabilities; a liveness probe reads the status code, and the
         // image publish gate reads the version from App::$VERSION directly.
-        if ($this->isDevelopment()) {
-            $data['version'] = self::$VERSION;
-        }
-        return $data;
+        return Health::livenessBody($this->isDevelopment());
     }
 
     /**
@@ -588,6 +584,11 @@ class App
         // dev, or set but shorter than 32 bytes in any mode (ADR-0079 s2).
         // Throws the actionable message naming TINA4_SECRET.
         Auth::requireBootSecret();
+
+        // The health and readiness paths and the readiness deadline are resolved
+        // once, here, after .env (ADR-0046). An invalid or colliding value stops
+        // the boot: a probe pointed at a path nobody serves fails quietly.
+        Health::configure();
 
         $this->running = true;
 
@@ -689,6 +690,10 @@ class App
 
         // Register default landing page if no "/" route exists
         $this->registerLandingPage();
+
+        // A route on an exact health/readiness path could never run: the system
+        // tier answers those paths first (ADR-0046). Refuse it at boot instead.
+        Health::assertNoReservedConflicts();
 
         // Apply pending DB migrations on startup (after DB bind + route
         // discovery, before serving) — NON-BREAKING. See autoMigrateOnStartup().
@@ -958,7 +963,7 @@ class App
     {
         try {
             $this->start();
-        } catch (DiscoveryError | \Tina4\Middleware\RateLimitConfigError | ShutdownConfigError $e) {
+        } catch (DiscoveryError | \Tina4\Middleware\RateLimitConfigError | SystemRouteError | ShutdownConfigError $e) {
             $stderr = defined('STDERR') ? \STDERR : fopen('php://stderr', 'wb');
             fwrite($stderr, "\n  " . $e->getMessage() . "\n\n");
             exit(1);
@@ -985,40 +990,6 @@ class App
     public function isDevelopment(): bool
     {
         return $this->development || DotEnv::isTruthy(DotEnv::getEnv('TINA4_DEBUG', 'false'));
-    }
-
-    /**
-     * Register the health check endpoint.
-     *
-     * The path is configurable via TINA4_HEALTH_PATH and defaults to
-     * '/__health', matching Python, Ruby and Node and the documented default in
-     * docs/php/33-environment-variables.md. '/health' is ALWAYS registered as
-     * well, whatever the configured path, because it is what a probe that was
-     * written before the env var existed points at: setting TINA4_HEALTH_PATH
-     * must add a path, never take one away. PHP previously defaulted to
-     * '/health' and registered the configured path ONLY, so '/__health' 404ed
-     * on a default install and '/health' 404ed the moment an operator set the
-     * env var -- either of which silently takes a pod out of rotation.
-     */
-    private function registerHealthCheck(): void
-    {
-        $handler = function (Request $request, Response $response) {
-            return $response->json($this->getHealthData());
-        };
-
-        $envPath = DotEnv::getEnv('TINA4_HEALTH_PATH');
-        $path = ($envPath !== null && $envPath !== '') ? $envPath : self::HEALTH_DEFAULT_PATH;
-        if (!str_starts_with($path, '/')) {
-            $path = '/' . $path;
-        }
-
-        Router::get($path, $handler);
-        $this->routes['GET'][$path] = fn() => $this->getHealthData();
-
-        if ($path !== self::HEALTH_LEGACY_PATH) {
-            Router::get(self::HEALTH_LEGACY_PATH, $handler);
-            $this->routes['GET'][self::HEALTH_LEGACY_PATH] = fn() => $this->getHealthData();
-        }
     }
 
     /**
