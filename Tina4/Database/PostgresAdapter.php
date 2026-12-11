@@ -306,6 +306,10 @@ class PostgresAdapter implements DatabaseAdapter
         $this->lastError = null;
 
         try {
+            // A SQLite-canonical CREATE/ALTER TABLE (a generated migration)
+            // spells the serial key AUTOINCREMENT; PostgreSQL needs SERIAL.
+            // ddlTypes() is gated to CREATE/ALTER TABLE, so DML is untouched.
+            $sql = \Tina4\SQLTranslator::ddlTypes($sql, 'postgresql');
             // pg_query_params binds positionally by $1, $2…; named placeholders
             // emitted by ORM/QueryBuilder must be translated to ? first
             // (then convertPlaceholders rewrites ? to $N).

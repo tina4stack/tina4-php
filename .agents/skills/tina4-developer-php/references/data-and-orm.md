@@ -183,6 +183,46 @@ class Post extends \Tina4\ORM
 }
 ```
 
+**The column is indexed; the constraint is opt-in.** When `createTable()` or a migration from
+`tina4 generate model` builds the table, every `$foreignKeys` column gets an index named
+`idx_<table>_<column>`, on every engine. Add `'index' => false` to the entry to leave it out.
+Tina4 writes no `REFERENCES` and no `ON DELETE` unless the entry asks for one:
+
+```php
+class Post extends \Tina4\ORM
+{
+    public string $tableName = "posts";
+    public ?int $id = null;
+    public ?int $user_id = null;
+    public ?string $title = null;
+
+    public array $foreignKeys = [
+        "user_id" => ["model" => "User", "constraint" => true, "on_delete" => "cascade"],
+    ];
+}
+```
+
+`on_delete` takes `"cascade"`, `"set null"`, `"restrict"` or `"no action"` (the default), and
+only with `"constraint" => true`: on its own it throws `\InvalidArgumentException`, and so does
+`"set null"` on a column that cannot hold NULL. The database now refuses a `user_id` that points
+at nothing, and deleting a user deletes their posts. Create the users table before the posts
+table, or `createTable()` returns `false` and logs the missing table's name. Firebird keeps its
+no-foreign-key rule: `"constraint" => true` throws `Tina4\ForeignKeyNotSupportedError` there,
+while the index still applies.
+
+The generator takes the same choice: `tina4 generate model Post --fields
+"title:string,user_id:fk:User"` indexes the column, and `user_id:fk:User:cascade` adds the
+constraint too (`set_null`, `restrict` and `no_action` work the same way).
+
+A table that already exists, or one built from hand-written DDL, gets none of this. PostgreSQL
+never indexes a referencing column, so every join on `user_id`, and every delete of a user, scans
+the whole posts table. Add the index in a migration:
+
+```sql
+-- migrations/000005_posts_user_id.sql
+CREATE INDEX idx_posts_user_id ON posts (user_id);
+```
+
 ## Soft Delete
 
 ```php

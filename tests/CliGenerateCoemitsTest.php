@@ -121,6 +121,12 @@ class CliGenerateCoemitsTest extends TestCase
             'auth'             => [[], 'generate auth', 'tests/AuthTest.php'],
             'migration'        => [[], 'generate migration create_widget --fields "name:string"', 'tests/WidgetMigrationTest.php'],
             'crud'             => [[], 'generate crud Trinket --fields "name:string,qty:int"', 'tests/TrinketCrudTest.php'],
+            // ADR-0122: a constrained foreign key refuses createTable() until the
+            // parent table exists, so the emitted test must create it first.
+            'model_fk_constraint' => [['generate model Maker --fields "name:string"'],
+                'generate model Gadget --fields "name:string,maker_id:fk:Maker:cascade"', 'tests/GadgetModelTest.php'],
+            'crud_fk_constraint'  => [['generate model Maker --fields "name:string"'],
+                'generate crud Gizmo --fields "name:string,maker_id:fk:Maker:cascade"', 'tests/GizmoCrudTest.php'],
         ];
     }
 
