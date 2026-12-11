@@ -1,0 +1,148 @@
+{
+  "_comment": [
+    "Feature 39 graceful shutdown, ADR-0047 as accepted on 2026-12-08 (\"a bad, zero or negative timeout stops boot\").",
+    "Cases are language-neutral: given/when/then use the neutral operation names below; each port spells them in its own idiom.",
+    "Budget and coordinator cases drive a real coordinator object: pure logic, no collaborator, no double. Hook and closeable callbacks are real functions that record their own calls.",
+    "Process cases boot the real framework in a child process, hold a real request open over a real TCP socket, deliver a real signal to the exact pid a container runtime signals (the primary, never the process group) and read the real exit status. The process group is killed only in unconditional cleanup (Feature 39 H9-11).",
+    "Windows cannot deliver SIGTERM to one process. A runner with a real Windows shutdown signal (CTRL_BREAK_EVENT) may run a process case with it; otherwise the case carries the [needs:posix-signals] tag (ADR-0069) and Linux CI runs it with zero skips.",
+    "A case whose applies_to omits a framework does not apply there and is not reported as a skip: that framework has no such mode (for example no worker pool)."
+  ],
+  "version": 1,
+  "feature": 39,
+  "decided": "2026-12-08",
+  "adr": "ADR-0047",
+  "contract": "plan/v3/features/039-graceful-shutdown.md",
+  "takes_effect": "the next 3.13 release (3.13.171)",
+  "planned_suites": {
+    "python": "tests/test_shutdown_contract.py",
+    "php": "tests/ShutdownContractTest.php",
+    "ruby": "spec/shutdown_contract_spec.rb",
+    "nodejs": "test/shutdownContract.test.ts"
+  },
+  "operations": {
+    "resolve_budget(raw)": "TINA4_SHUTDOWN_TIMEOUT as read from the environment (null when unset) -> {timeout_seconds, reserve_seconds, drain_seconds}, or a ShutdownConfigError whose message names TINA4_SHUTDOWN_TIMEOUT",
+    "drain_whole_seconds(budget)": "the drain handed to a production server whose graceful-timeout knob takes whole seconds: ceil(drain_seconds), never rounded down",
+    "coordinator(budget)": "a new lifecycle coordinator in state STARTING",
+    "mark_running()": "STARTING -> RUNNING",
+    "on_shutdown(callback) -> handle": "register an application hook; handle.remove() removes that one registration",
+    "register_closeable(name, close, logging=false)": "register a framework-owned resource; logging=true pins it last",
+    "shutdown(reason)": "run QUIESCING -> DRAINING -> CLEANUP -> STOPPED once; returns true for the request that started it and false for every later request",
+    "shutting_down()": "true from QUIESCING onward",
+    "state / history": "the current state, and every state entered since the coordinator was created, in order"
+  },
+  "constants": {
+    "env": "TINA4_SHUTDOWN_TIMEOUT",
+    "default_timeout_seconds": 30,
+    "max_reserve_seconds": 5,
+    "reserve_rule": "reserve = min(5, timeout / 4); drain = timeout - reserve",
+    "accepted_grammar": "after trimming ASCII whitespace: one or more ASCII digits, optionally a dot and one or more ASCII digits. No sign, exponent, underscore, hex, Infinity or NaN.",
+    "states": ["STARTING", "RUNNING", "QUIESCING", "DRAINING", "CLEANUP", "STOPPED"],
+    "events": {
+      "shutdown_started": "first line of a shutdown: reason, timeout_seconds",
+      "shutdown_timeout": "the drain deadline passed with work still in flight",
+      "shutdown_resource_error": "a hook or closeable raised; the next one still runs",
+      "shutdown_completed": "outcome=drained or outcome=forced"
+    },
+    "budget_float_tolerance": 1e-9
+  },
+  "invariants": [
+    {
+      "id": "budget-split",
+      "adr": "ADR-0047",
+      "rule": "TINA4_SHUTDOWN_TIMEOUT is the total budget from QUIESCING; unset or blank selects 30; the cleanup reserve is min(5s, timeout/4) and the drain is the rest. A production server whose graceful knob takes whole seconds receives ceil(drain), never the total and never a rounded-down drain.",
+      "suites": {"python": "tests/test_shutdown_contract.py", "php": "tests/ShutdownContractTest.php", "ruby": "spec/shutdown_contract_spec.rb", "nodejs": "test/shutdownContract.test.ts"},
+      "cases": [
+        {"id": "SD-T01", "name": "budget_unset_selects_30_seconds", "given": {"raw": null}, "then": {"timeout_seconds": 30, "reserve_seconds": 5, "drain_seconds": 25}},
+        {"id": "SD-T02", "name": "budget_blank_selects_30_seconds", "given": {"raw": "   "}, "then": {"timeout_seconds": 30, "reserve_seconds": 5, "drain_seconds": 25}},
+        {"id": "SD-T03", "name": "budget_reserve_is_a_quarter_below_20_seconds", "given": {"raw": "10"}, "then": {"timeout_seconds": 10, "reserve_seconds": 2.5, "drain_seconds": 7.5}},
+        {"id": "SD-T04", "name": "budget_reserve_caps_at_5_seconds", "given": {"raw": "60"}, "then": {"timeout_seconds": 60, "reserve_seconds": 5, "drain_seconds": 55}},
+        {"id": "SD-T05", "name": "budget_reserve_meets_the_cap_at_20_seconds", "given": {"raw": "20"}, "then": {"timeout_seconds": 20, "reserve_seconds": 5, "drain_seconds": 15}},
+        {"id": "SD-T06", "name": "budget_accepts_fractional_seconds", "given": {"raw": "0.5"}, "then": {"timeout_seconds": 0.5, "reserve_seconds": 0.125, "drain_seconds": 0.375}},
+        {"id": "SD-T07", "name": "budget_trims_surrounding_whitespace", "given": {"raw": " 12 "}, "then": {"timeout_seconds": 12, "reserve_seconds": 3, "drain_seconds": 9}},
+        {"id": "SD-T08", "name": "drain_whole_seconds_rounds_up", "given": {"raw": "10"}, "then": {"drain_whole_seconds": 8}},
+        {"id": "SD-T09", "name": "drain_whole_seconds_never_rounds_to_zero", "given": {"raw": "0.5"}, "then": {"drain_whole_seconds": 1}},
+        {"id": "SD-T10", "name": "drain_whole_seconds_of_the_default_is_25", "given": {"raw": null}, "then": {"drain_whole_seconds": 25}}
+      ]
+    },
+    {
+      "id": "invalid-timeout-fails",
+      "adr": "ADR-0047",
+      "rule": "An invalid, zero or negative TINA4_SHUTDOWN_TIMEOUT is a configuration error naming the variable (supersedes ADR-0017's warn-and-fall-back). resolve_budget raises it; a booting server stops before it listens and exits non-zero.",
+      "suites": {"python": "tests/test_shutdown_contract.py", "php": "tests/ShutdownContractTest.php", "ruby": "spec/shutdown_contract_spec.rb", "nodejs": "test/shutdownContract.test.ts"},
+      "cases": [
+        {"id": "SD-V01", "name": "budget_rejects_zero", "given": {"raw": "0"}, "then": {"error": "ShutdownConfigError", "message_contains": "TINA4_SHUTDOWN_TIMEOUT"}},
+        {"id": "SD-V02", "name": "budget_rejects_zero_point_zero", "given": {"raw": "0.0"}, "then": {"error": "ShutdownConfigError", "message_contains": "TINA4_SHUTDOWN_TIMEOUT"}},
+        {"id": "SD-V03", "name": "budget_rejects_a_negative_number", "given": {"raw": "-5"}, "then": {"error": "ShutdownConfigError", "message_contains": "TINA4_SHUTDOWN_TIMEOUT"}},
+        {"id": "SD-V04", "name": "budget_rejects_words", "given": {"raw": "abc"}, "then": {"error": "ShutdownConfigError", "message_contains": "TINA4_SHUTDOWN_TIMEOUT"}},
+        {"id": "SD-V05", "name": "budget_rejects_a_unit_suffix", "given": {"raw": "30s"}, "then": {"error": "ShutdownConfigError", "message_contains": "TINA4_SHUTDOWN_TIMEOUT"}},
+        {"id": "SD-V06", "name": "budget_rejects_exponent_notation", "given": {"raw": "1e3"}, "then": {"error": "ShutdownConfigError", "message_contains": "TINA4_SHUTDOWN_TIMEOUT"}},
+        {"id": "SD-V07", "name": "budget_rejects_infinity", "given": {"raw": "Infinity"}, "then": {"error": "ShutdownConfigError", "message_contains": "TINA4_SHUTDOWN_TIMEOUT"}},
+        {"id": "SD-V08", "name": "budget_rejects_nan", "given": {"raw": "NaN"}, "then": {"error": "ShutdownConfigError", "message_contains": "TINA4_SHUTDOWN_TIMEOUT"}},
+        {"id": "SD-V09", "name": "budget_rejects_a_leading_plus", "given": {"raw": "+5"}, "then": {"error": "ShutdownConfigError", "message_contains": "TINA4_SHUTDOWN_TIMEOUT"}},
+        {"id": "SD-V10", "name": "boot_stops_on_a_zero_timeout", "given": {"env": {"TINA4_SHUTDOWN_TIMEOUT": "0"}}, "when": "boot the real server", "then": {"exit": "non-zero", "port": "never accepts", "output_contains": "TINA4_SHUTDOWN_TIMEOUT"}},
+        {"id": "SD-V11", "name": "boot_stops_on_a_negative_timeout", "given": {"env": {"TINA4_SHUTDOWN_TIMEOUT": "-5"}}, "when": "boot the real server", "then": {"exit": "non-zero", "port": "never accepts", "output_contains": "TINA4_SHUTDOWN_TIMEOUT"}},
+        {"id": "SD-V12", "name": "boot_stops_on_a_malformed_timeout", "given": {"env": {"TINA4_SHUTDOWN_TIMEOUT": "abc"}}, "when": "boot the real server", "then": {"exit": "non-zero", "port": "never accepts", "output_contains": "TINA4_SHUTDOWN_TIMEOUT"}}
+      ]
+    },
+    {
+      "id": "one-state-machine",
+      "adr": "ADR-0047",
+      "rule": "One coordinator per process walks STARTING -> RUNNING -> QUIESCING -> DRAINING -> CLEANUP -> STOPPED. A repeated shutdown request is a no-op: no second timer, no second hook run.",
+      "suites": {"python": "tests/test_shutdown_contract.py", "php": "tests/ShutdownContractTest.php", "ruby": "spec/shutdown_contract_spec.rb", "nodejs": "test/shutdownContract.test.ts"},
+      "cases": [
+        {"id": "SD-S01", "name": "coordinator_starts_in_starting", "when": "coordinator(budget)", "then": {"state": "STARTING", "shutting_down": false}},
+        {"id": "SD-S02", "name": "coordinator_walks_the_six_states_in_order", "when": "mark_running(); shutdown('test')", "then": {"history": ["STARTING", "RUNNING", "QUIESCING", "DRAINING", "CLEANUP", "STOPPED"], "returned": true}},
+        {"id": "SD-S03", "name": "shutting_down_is_true_from_quiescing", "when": "a hook reads shutting_down() during shutdown", "then": {"before_shutdown": false, "inside_hook": true, "after": true}},
+        {"id": "SD-S04", "name": "a_second_shutdown_request_is_a_no_op", "when": "on_shutdown(a); shutdown('first'); shutdown('second')", "then": {"second_returned": false, "hook_calls": ["a"], "history_ends": "STOPPED"}}
+      ]
+    },
+    {
+      "id": "lifo-hooks",
+      "adr": "ADR-0047",
+      "rule": "Application hooks are removable registrations that run once, in reverse registration order, BEFORE any framework-owned resource closes. Duplicates are distinct registrations. A hook that raises is logged as shutdown_resource_error and the next hook still runs. Registering once shutdown has begun fails explicitly.",
+      "suites": {"python": "tests/test_shutdown_contract.py", "php": "tests/ShutdownContractTest.php", "ruby": "spec/shutdown_contract_spec.rb", "nodejs": "test/shutdownContract.test.ts"},
+      "cases": [
+        {"id": "SD-H01", "name": "hooks_run_in_reverse_registration_order", "when": "on_shutdown(a); on_shutdown(b); on_shutdown(c); shutdown()", "then": {"calls": ["c", "b", "a"]}},
+        {"id": "SD-H02", "name": "a_removed_hook_does_not_run", "when": "ha = on_shutdown(a); on_shutdown(b); ha.remove(); ha.remove(); shutdown()", "then": {"calls": ["b"], "second_remove": "no error"}},
+        {"id": "SD-H03", "name": "the_same_callback_registered_twice_runs_twice", "when": "on_shutdown(a); on_shutdown(a); shutdown()", "then": {"calls": ["a", "a"]}},
+        {"id": "SD-H04", "name": "a_failing_hook_does_not_stop_the_next", "when": "on_shutdown(a); on_shutdown(raises); shutdown()", "then": {"calls": ["raises", "a"], "logged": "shutdown_resource_error"}},
+        {"id": "SD-H05", "name": "registering_after_shutdown_began_fails", "when": "a hook calls on_shutdown(b) during shutdown", "then": {"error": "raised to the caller", "b_runs": false}},
+        {"id": "SD-H06", "name": "hooks_run_before_framework_resources_close", "when": "register_closeable('log', ..., logging=true); register_closeable('db', ...); register_closeable('queue', ...); on_shutdown(a); on_shutdown(b); shutdown()", "then": {"calls": ["b", "a", "close:queue", "close:db", "close:log"]}},
+        {"id": "SD-H07", "name": "a_failing_closeable_does_not_skip_the_rest", "when": "register_closeable('db', ...); register_closeable('broken', raises); shutdown()", "then": {"calls": ["close:broken", "close:db"], "logged": "shutdown_resource_error"}},
+        {"id": "SD-H08", "name": "an_async_hook_is_awaited_before_resources_close", "applies_to": ["python", "nodejs"], "when": "register_closeable('db', ...); on_shutdown(async hook that yields to the loop then records 'async')", "then": {"calls": ["async", "close:db"]}}
+      ]
+    },
+    {
+      "id": "signal-drains-then-cleans-up",
+      "adr": "ADR-0047",
+      "rule": "SIGTERM (and SIGINT) to the server's pid stops admission, lets the in-flight request finish, runs the application hooks LIFO while the bound database is still open, logs shutdown_started and shutdown_completed outcome=drained, and exits 0.",
+      "suites": {"python": "tests/test_shutdown_contract.py", "php": "tests/ShutdownContractTest.php", "ruby": "spec/shutdown_contract_spec.rb", "nodejs": "test/shutdownContract.test.ts"},
+      "cases": [
+        {"id": "SD-P01", "name": "sigterm_drains_the_in_flight_request_and_exits_0", "given": "a real server with a 3s route", "when": "request it, SIGTERM the server pid 0.8s later", "then": {"response": "200 with the full body", "exit": 0, "logged": ["shutdown_started", "shutdown_completed", "outcome=drained"]}},
+        {"id": "SD-P02", "name": "sigterm_runs_hooks_lifo_before_the_database_closes", "given": "two on_shutdown hooks that each record whether the bound database still has an open connection, then query it", "when": "SIGTERM the server pid", "then": {"markers": ["second:open", "first:open"], "queries": "both succeed", "exit": 0}}
+      ]
+    },
+    {
+      "id": "cleanup-reserve-is-guaranteed",
+      "adr": "ADR-0047",
+      "rule": "The drain is cut at timeout - reserve; a request still running then is forced closed and shutdown_timeout is logged, and the hooks still run inside the reserve before the process exits 0 within the total budget.",
+      "suites": {"python": "tests/test_shutdown_contract.py", "php": "tests/ShutdownContractTest.php", "ruby": "spec/shutdown_contract_spec.rb", "nodejs": "test/shutdownContract.test.ts"},
+      "cases": [
+        {"id": "SD-R01", "name": "a_slow_drain_cannot_starve_the_hooks", "given": {"env": {"TINA4_SHUTDOWN_TIMEOUT": "8"}, "route": "takes 10s"}, "when": "request it, SIGTERM the server pid 0.5s later", "then": {"exit": 0, "drain_cut_at_seconds": 6, "exit_after_signal_seconds": {"min": 5.0, "max": 7.5}, "hook_marker": "written", "logged": ["shutdown_timeout", "outcome=forced"]}}
+      ]
+    },
+    {
+      "id": "worker-supervisor",
+      "adr": "ADR-0047",
+      "rule": "One signal to the primary (process 1 in a container) disables respawn, drains every worker inside the budget, kills only stragglers at the deadline and exits 0. Applies where Tina4 itself forks workers.",
+      "suites": {"php": "tests/ShutdownContractTest.php", "nodejs": "test/shutdownContract.test.ts"},
+      "cases": [
+        {"id": "SD-W01", "name": "cluster_sigterm_to_primary_lets_in_flight_request_finish", "applies_to": ["php", "nodejs"], "when": "SIGTERM the primary pid while a worker serves a 3s request", "then": {"response": "200 with the full body"}},
+        {"id": "SD-W02", "name": "cluster_sigterm_to_primary_exits_0", "applies_to": ["php", "nodejs"], "then": {"exit": 0}},
+        {"id": "SD-W03", "name": "cluster_does_not_respawn_workers_during_shutdown", "applies_to": ["php", "nodejs"], "then": {"respawned": 0}},
+        {"id": "SD-W04", "name": "cluster_leaves_no_worker_running", "applies_to": ["php", "nodejs"], "then": {"surviving_worker_pids": 0}},
+        {"id": "SD-W05", "name": "cluster_kills_only_stragglers_at_the_deadline", "applies_to": ["php", "nodejs"], "given": {"env": {"TINA4_SHUTDOWN_TIMEOUT": "2"}, "route": "a worker that cannot drain"}, "then": {"exit": 0, "exit_after_signal_seconds": {"max": 6.0}, "surviving_worker_pids": 0}}
+      ]
+    }
+  ]
+}
