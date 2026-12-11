@@ -41,5 +41,6 @@ Central plan and contract: `tina4-documentation/plan/v3/decisions/ADR-0046.md`,
 - 6a9baf8c  app: keep App's health constants loadable without the autoloader
 - 40726bcc  merge origin/v3 (ADR-0045, ADR-0119)
 - 312e9c2c  health: speak the ADR-0045 hook protocol in the contract fixture app
+- c52fffaf  merge origin/v3 (ADR-0064/0097/0037: COEP, ModelCollection fixture)
 
 ## Status: In Progress
