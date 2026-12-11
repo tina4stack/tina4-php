@@ -18,6 +18,7 @@
 namespace Tina4\Middleware;
 
 use Tina4\Auth;
+use Tina4\CsrfCookie;
 use Tina4\DotEnv;
 use Tina4\Middleware;
 use Tina4\Request;
@@ -201,6 +202,23 @@ class CsrfMiddleware
         }
 
         // Session binding, fail closed: see sessionBindingHolds().
+        // A token rendered for a visitor with no session is bound to the signed
+        // tina4_csrf cookie (ADR-0119): it passes only with a cookie the server
+        // signed whose value matches the token's binding.
+        if (array_key_exists(CsrfCookie::BINDING_CLAIM, $payload)) {
+            $cookie = $request->cookies[CsrfCookie::COOKIE_NAME] ?? null;
+            if (!CsrfCookie::bindingHolds($payload[CsrfCookie::BINDING_CLAIM], $cookie, $secret)) {
+                return [$request, $response->error(
+                    'CSRF_INVALID',
+                    'Invalid or missing form token',
+                    403
+                )];
+            }
+            if (($payload['session_id'] ?? '') === '') {
+                return [$request, $response];
+            }
+        }
+
         if (!self::sessionBindingHolds($payload['session_id'] ?? null, self::currentSessionId($request))) {
             return [$request, $response->error(
                 'CSRF_INVALID',
