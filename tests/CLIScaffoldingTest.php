@@ -91,6 +91,10 @@ class CLIScaffoldingTest extends TestCase
             'emitServiceTest', 'emitQueueTest', 'emitValidatorTest',
             'emitSeederTest', 'emitWebsocketTest', 'emitListenerTest',
             'emitAuthTest', 'emitMigrationTest',
+            // ADR-0122 foreign key field specs: generateModel/Crud/Migration parse
+            // them, generateMigration checks the referenced table, and the model
+            // and crud test emitters create a constrained parent's table first.
+            'parseFkSpecs', 'migrationCreatesTable', 'fkParentSetupLines',
         ];
 
         // The extractor below pulls FUNCTIONS only, but fieldsOrDefault() and
@@ -107,6 +111,11 @@ class CLIScaffoldingTest extends TestCase
         if (!defined('SQL_RESERVED_TABLE_NAMES')
             && preg_match('/^const SQL_RESERVED_TABLE_NAMES\s*=\s*(\[[\s\S]*?\]);\s*$/m', $source, $rwMatch)) {
             eval('define(\'SQL_RESERVED_TABLE_NAMES\', ' . $rwMatch[1] . ');');
+        }
+
+        // ADR-0122: parseFkSpecs() reads the file-scope FK_ACTIONS constant.
+        if (!defined('FK_ACTIONS') && preg_match('/^const FK_ACTIONS\s*=\s*(\[.*\]);$/m', $source, $fkMatch)) {
+            eval('define(\'FK_ACTIONS\', ' . $fkMatch[1] . ');');
         }
 
         $count = count($tokens);
