@@ -94,7 +94,10 @@ PHP);
             'TINA4_SESSION_PATH' => self::$projectDir . '/sessions',
             'TINA4_PHP_SESSION_PATH' => self::$projectDir . '/sessions-php',
             'TINA4_TRUSTED_PROXIES' => '127.0.0.1',
-            'TINA4_CACHE_BACKEND' => 'memory',
+            // The file backend: under tina4 serve on Linux each request may be
+            // served by a forked child, so an in-memory cache would never HIT.
+            'TINA4_CACHE_BACKEND' => 'file',
+            'TINA4_CACHE_DIR' => self::$projectDir . '/cache',
         ];
         self::$server = TestServer::startScript(self::$projectDir . '/index.php', [], $env, self::$projectDir);
     }
