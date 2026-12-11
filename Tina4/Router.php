@@ -3231,6 +3231,11 @@ class Router
      */
     public static function negotiatedError(Response $response, int $code, string $message, ?Request $request = null, array $extraData = []): Response
     {
+        // The error replaces the representation, not the response: the old
+        // body's Content-Disposition goes (it would save the error page as the
+        // download); every other field set so far - a cookie, the request id,
+        // security and CORS headers - stays. Same rule in all four frameworks.
+        $response->removeHeader('Content-Disposition');
         if ($request === null) {
             $requestId = $extraData['request_id'] ?? (Log::getRequestId() ?? '');
             return $response->json(self::errorJsonBody($code, $message, $requestId), $code);
