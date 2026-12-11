@@ -183,19 +183,20 @@ class Post extends \Tina4\ORM
 }
 ```
 
-**The database gets no foreign key from this.** `$foreignKeys` is read-side only: it wires the
-accessors, and Tina4 writes no `REFERENCES` or `ON DELETE` clause on any engine. Don't assume
-PostgreSQL fills the gap, because it doesn't. A user can be deleted out from under their posts, and a
-`user_id` can point at a row that isn't there. When the database must hold the link, write the
-constraint in a migration. On PostgreSQL, add the index in the same migration: PostgreSQL never
-indexes the referencing column for you (MySQL's InnoDB does), so without it every join on
-`user_id`, and every delete of a user, scans the whole posts table.
+**Index the foreign key column: nothing does it for you.** `$foreignKeys` is read-side only: it
+wires the accessors, and Tina4 writes no index, no `REFERENCES` and no `ON DELETE` clause on any
+engine. PostgreSQL won't fill the gap. It never indexes a referencing column, even when you add
+the constraint by hand, so without the index every join on `user_id`, and every delete of a user,
+scans the whole posts table. That's quick on a seed database and slow in production. Write the
+index in a migration, and add the constraint in the same migration when the database must refuse
+orphan rows.
 
 ```sql
--- migrations/000005_posts_user_foreign_key.sql
+-- migrations/000005_posts_user_id.sql
+CREATE INDEX idx_posts_user_id ON posts (user_id);
+-- only when the database must refuse a user_id that points at nothing:
 ALTER TABLE posts ADD CONSTRAINT fk_posts_user
     FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE;
-CREATE INDEX idx_posts_user_id ON posts (user_id);
 ```
 
 Leave out `ON DELETE CASCADE` if a user's posts should block the delete instead.
