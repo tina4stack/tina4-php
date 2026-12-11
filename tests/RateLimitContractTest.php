@@ -535,8 +535,10 @@ PHP;
     public function testARejectedAttemptConsumesNoToken(): void
     {
         $server = $this->start(['TINA4_RATE_LIMIT' => '1', 'TINA4_RATE_WINDOW' => '1']);
-        $first = microtime(true);
         $this->assertSame(200, $this->request($server['port'], 'GET', '/rl/page')[0]);
+        // Timed from the answer, not the send: the token was taken before it,
+        // so a slow (loaded) server cannot make the wait look too short.
+        $first = microtime(true);
         $refused = 0;
         while (microtime(true) - $first < 0.6) {
             $this->assertSame(429, $this->request($server['port'], 'GET', '/rl/page')[0]);
