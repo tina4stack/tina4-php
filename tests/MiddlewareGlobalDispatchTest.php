@@ -41,10 +41,10 @@ class GlobalDispatchMarker
         return [$request, $response];
     }
 
-    public static function afterMark(Request $request, Response $response): array
+    public static function afterMark(Request $request, Response $response): mixed
     {
         self::$afterRan = true;
-        return [$request, $response];
+        return null;
     }
 }
 

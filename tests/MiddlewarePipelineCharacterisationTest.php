@@ -521,10 +521,10 @@ class PipelineStampMw
         return [$request, $response];
     }
 
-    public static function afterStamp(Request $request, Response $response): array
+    public static function afterStamp(Request $request, Response $response): mixed
     {
         PipelineTrace::$steps[] = 'after';
-        return [$request, $response];
+        return null;
     }
 }
 
@@ -600,10 +600,11 @@ class PipelineGateAuditMw
         return [$request, $response];
     }
 
-    public static function afterAudit(Request $request, Response $response): array
+    public static function afterAudit(Request $request, Response $response): mixed
     {
         PipelineTrace::$steps[] = 'audit';
-        return [$request, $response->header('x-audited', 'yes')];
+        $response->header('x-audited', 'yes');
+        return null;
     }
 }
 
@@ -617,16 +618,16 @@ class PipelineThrowingBeforeMw
 
 class PipelineThrowingAfterMw
 {
-    public static function afterBoom(Request $request, Response $response): array
+    public static function afterBoom(Request $request, Response $response): mixed
     {
         PipelineTrace::$steps[] = 'boom';
         throw new \RuntimeException('after exploded');
     }
 
-    public static function afterLog(Request $request, Response $response): array
+    public static function afterLog(Request $request, Response $response): mixed
     {
         PipelineTrace::$steps[] = 'log';
-        return [$request, $response];
+        return null;
     }
 }
 
@@ -638,10 +639,10 @@ class PipelineBaseMw
         return [$request, $response];
     }
 
-    public static function afterBase(Request $request, Response $response): array
+    public static function afterBase(Request $request, Response $response): mixed
     {
         PipelineTrace::$steps[] = 'base:after';
-        return [$request, $response];
+        return null;
     }
 }
 
@@ -653,10 +654,10 @@ class PipelineSubMw extends PipelineBaseMw
         return [$request, $response];
     }
 
-    public static function afterSub(Request $request, Response $response): array
+    public static function afterSub(Request $request, Response $response): mixed
     {
         PipelineTrace::$steps[] = 'sub:after';
-        return [$request, $response];
+        return null;
     }
 }
 
@@ -668,10 +669,10 @@ class PipelineRouteScopedMw
         return [$request, $response];
     }
 
-    public static function afterTouch(Request $request, Response $response): array
+    public static function afterTouch(Request $request, Response $response): mixed
     {
         PipelineTrace::$steps[] = 'route:after';
-        return [$request, $response];
+        return null;
     }
 }
 

@@ -134,10 +134,10 @@ class AfterStampMw
 {
     public static int $ran = 0;
 
-    public static function afterStamp($request, $response): array
+    public static function afterStamp($request, $response): mixed
     {
         self::$ran++;
-        return [$request, $response];
+        return null;
     }
 }
 
@@ -154,10 +154,10 @@ class PreMatchAfterStampMw
         return [$request, $response];
     }
 
-    public static function afterStamp($request, $response): array
+    public static function afterStamp($request, $response): mixed
     {
         self::$inFlight--;
         self::$ran++;
-        return [$request, $response];
+        return null;
     }
 }
