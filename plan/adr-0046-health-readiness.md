@@ -37,5 +37,6 @@ Central plan and contract: `tina4-documentation/plan/v3/decisions/ADR-0046.md`,
 - bd260f9b  health: answer health and readiness as system routes (ADR-0046)
 - 6b315d30  health: make three contract cases able to fail
 - ccddde77  merge origin/v3
+- 4ff8f7a4  database: move the PostgreSQL readiness probe into its own trait (metrics gate)
 
 ## Status: In Progress
