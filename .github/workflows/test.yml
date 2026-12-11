@@ -995,8 +995,35 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 20
+      # Redis, Valkey and a Redis that the step below puts behind a password:
+      # the ADR-0049 shared rate-limit provider and every other Redis/Valkey
+      # suite run here too instead of skipping [needs:redis].
+      redis:
+        image: redis:7
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      redis-auth:
+        image: redis:7
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      valkey:
+        image: valkey/valkey:8
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
     env:
       TINA4_NO_BROWSER: 'true'
+      TINA4_TEST_REDIS_URL: redis://redis:6379
+      TINA4_TEST_VALKEY_URL: redis://valkey:6379
+      TINA4_TEST_REDIS_AUTH_URL: redis://:s3cret@redis-auth:6379/0
       TINA4_TEST_PG_URL: postgres://tina4:tina4@postgres:5432/tina4_php
       TINA4_TEST_PG_HOST: postgres
       TINA4_TEST_PG_PORT: '5432'
@@ -1042,6 +1069,13 @@ jobs:
           php -m
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # A service container takes no command, so redis-auth starts open and is
+      # given its password here (requirepass s3cret, as in the test job).
+      - name: Put redis-auth behind a password
+        shell: bash
+        run: |
+          php -r '$s = fsockopen("redis-auth", 6379, $e, $m, 5) or exit(1); fwrite($s, "CONFIG SET requirepass s3cret\r\n"); $r = fgets($s); echo $r; exit(str_starts_with($r, "+OK") ? 0 : 1);'
 
       - name: Install Composer 2.11.3 and the native Tina4 CLI 3.8.98
         shell: bash

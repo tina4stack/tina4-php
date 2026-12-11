@@ -320,9 +320,17 @@ PHP;
 
     private function lab(string $name): string
     {
-        $value = (string)getenv($name);
-        if ($value === '') {
-            $this->fail("{$name} is not set: point it at the lab (tina4-documentation lab/lab-env.sh php)");
+        // ServiceEnv resolves the repo's CI coordinates when the variable is unset;
+        // an unreachable service is a tagged skip, which TINA4_REQUIRE_SERVICES
+        // turns into a failure wherever the job provisions it.
+        [$value, $tag] = match ($name) {
+            'TINA4_TEST_VALKEY_URL' => [\ServiceEnv::valkeyUrl(), 'valkey'],
+            'TINA4_TEST_REDIS_AUTH_URL' => [\ServiceEnv::redisAuthUrl(), 'redis'],
+            default => [\ServiceEnv::redisUrl(), 'redis'],
+        };
+        if (!\ServiceEnv::reachable($value)) {
+            $this->markTestSkipped("[needs:{$tag}] {$tag} not reachable at " . \ServiceEnv::host($value) . ':'
+                . \ServiceEnv::port($value) . " ({$name})");
         }
         return $value;
     }

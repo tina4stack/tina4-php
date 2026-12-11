@@ -446,9 +446,10 @@ PHP;
 
     private function labRedis(): string
     {
-        $url = (string)getenv('TINA4_TEST_REDIS_URL');
-        if ($url === '') {
-            $this->fail('TINA4_TEST_REDIS_URL is not set: point it at the lab (tina4-documentation lab/lab-env.sh php)');
+        $url = \ServiceEnv::redisUrl();
+        if (!\ServiceEnv::reachable($url)) {
+            $this->markTestSkipped('[needs:redis] redis not reachable at ' . \ServiceEnv::host($url) . ':'
+                . \ServiceEnv::port($url) . ' (TINA4_TEST_REDIS_URL)');
         }
         return $this->redisUrls[] = $url . '?prefix=t49-' . bin2hex(random_bytes(4));
     }
