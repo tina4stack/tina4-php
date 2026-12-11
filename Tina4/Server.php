@@ -270,8 +270,7 @@ class Server
     /**
      * True when every request is served by this one process, so in-memory
      * state one request leaves is there for the next. False with per-request
-     * forking or a worker pool (the rate limiter then keeps its counts on disk
-     * or in the shared cache).
+     * forking or a worker pool.
      */
     public function servesFromOneProcess(): bool
     {
@@ -1696,6 +1695,11 @@ class Server
         // WebSocket upgrade (handled and returned above) and /__dev (see
         // shouldForkRequest).
         if ($this->shouldForkRequest($path)) {
+            // The rate limiter's coordinator lives in THIS process: take the
+            // request's decision here, before the fork, so a memory:// count
+            // and an outage's degraded state outlive the child (ADR-0049).
+            // The child inherits the decision.
+            \Tina4\Middleware\RateLimit::decideBeforeFork($request);
             $pid = @pcntl_fork();
             if ($pid > 0) {
                 // Parent: the child owns this connection now. Closing our
@@ -1864,7 +1868,7 @@ class Server
             return 1;
         }
 
-        if (!$this->canForkWorkers()) {
+        if (!self::canForkWorkers()) {
             Log::warning(
                 'TINA4_SERVE_WORKERS is set but pcntl/posix are unavailable, so a worker '
                 . 'pool cannot be started - serving from one process instead'
@@ -1884,8 +1888,26 @@ class Server
         return $workers;
     }
 
+    /**
+     * How many worker processes start() would pre-fork, read without starting
+     * anything or logging: TINA4_SERVE_WORKERS, or 1 where a pool cannot run
+     * (no pcntl/posix, or TINA4_DEBUG). The rate limiter checks its topology
+     * against it at boot (ADR-0049).
+     *
+     * @return int The pool size, 1 for the single-process server
+     */
+    public static function plannedWorkerCount(): int
+    {
+        $raw = trim((string)(DotEnv::getEnv('TINA4_SERVE_WORKERS') ?? ''));
+        $workers = is_numeric($raw) ? (int)$raw : 1;
+        if ($workers <= 1 || !self::canForkWorkers() || DotEnv::isTruthy(DotEnv::getEnv('TINA4_DEBUG', 'false'))) {
+            return 1;
+        }
+        return $workers;
+    }
+
     /** Everything the pool needs from the OS. */
-    private function canForkWorkers(): bool
+    private static function canForkWorkers(): bool
     {
         return function_exists('pcntl_fork')
             && function_exists('pcntl_waitpid')

@@ -18,7 +18,8 @@
 namespace Tina4;
 
 /**
- * Which upstream hops are allowed to speak for a client (ADR-0019).
+ * Which upstream hops may speak for a client, and who the client is
+ * (ADR-0019, ADR-0049).
  *
  * X-Forwarded-For is written by whoever sends it. Reading it unconditionally
  * lets any client choose its own rate-limit bucket, and - worse - choose
@@ -26,22 +27,115 @@ namespace Tina4;
  * the forwarding headers are believed only when the raw socket peer is a
  * proxy the operator has explicitly declared.
  *
- * Configured by TINA4_TRUSTED_PROXIES: comma-separated exact addresses and/or
- * CIDR ranges, IPv4 and IPv6, e.g. "10.0.0.0/8, 192.168.1.5, ::1, fd00::/8".
- * Empty or unset means trust NOTHING, which is the secure default.
+ * Configured by TINA4_TRUSTED_PROXIES: exact addresses and/or CIDR ranges,
+ * IPv4 and IPv6, as a comma list ("10.0.0.0/8, 192.168.1.5, ::1, fd00::/8")
+ * or a JSON array of strings (["10.0.0.0/8", "fd00::/8"]). Empty or unset
+ * means trust NOTHING, the secure default. An empty member, a port, brackets,
+ * a zone id, a hostname, a zero-padded octet, an out-of-range prefix or a
+ * value mixing the two forms stops startup (TrustedProxyConfigError): a
+ * silently skipped entry leaves a real proxy untrusted, which looks like the
+ * whole site over-limiting. A CIDR with host bits set names its network
+ * (10.0.0.5/8 is 10.0.0.0/8).
  */
 class TrustedProxy
 {
     /** @var string|null The raw env value the cache was built from. */
     private static ?string $cachedRaw = null;
 
-    /** @var array<array{0: string, 1: int}> [packed network address, prefix bits] */
+    /** @var array<int, array{0: string, 1: int, 2: string}> [packed network, prefix bits, canonical text] */
     private static array $cachedNetworks = [];
 
     /**
-     * The configured trusted-proxy networks, parsed once per distinct config value.
+     * Parse a TINA4_TRUSTED_PROXIES value to its canonical networks.
      *
-     * @return array<array{0: string, 1: int}>
+     * @param string $raw The setting's value
+     * @return array<int, string> Each network as "address/prefix": IPv6 compressed lower case,
+     *                            IPv4-mapped IPv6 unmapped, host bits cleared
+     * @throws TrustedProxyConfigError naming TINA4_TRUSTED_PROXIES when an entry cannot work
+     */
+    public static function parse(string $raw): array
+    {
+        return array_column(self::parseNetworks($raw), 2);
+    }
+
+    /**
+     * Parse a TINA4_TRUSTED_PROXIES value to [packed network, prefix bits, canonical text].
+     *
+     * @return array<int, array{0: string, 1: int, 2: string}>
+     * @throws TrustedProxyConfigError
+     */
+    private static function parseNetworks(string $raw): array
+    {
+        $text = trim($raw);
+        if ($text === '') {
+            return [];
+        }
+        if ($text[0] === '[') {
+            $entries = json_decode($text, true);
+            if (!is_array($entries) || !array_is_list($entries)
+                || array_filter($entries, static fn($entry): bool => !is_string($entry)) !== []) {
+                throw new TrustedProxyConfigError(
+                    "TINA4_TRUSTED_PROXIES='{$raw}' is not valid: a list must be a JSON array of "
+                    . 'address or CIDR strings, e.g. ["10.0.0.0/8", "fd00::/8"].'
+                );
+            }
+        } else {
+            $entries = array_map('trim', explode(',', $text));
+        }
+
+        $networks = [];
+        foreach ($entries as $entry) {
+            $network = self::parseEntry($entry);
+            if ($network === null) {
+                throw new TrustedProxyConfigError(
+                    "TINA4_TRUSTED_PROXIES='{$raw}' is not valid: '{$entry}' is not an IP address or CIDR "
+                    . 'range. Use exact addresses or networks, e.g. 10.0.0.0/8, 192.168.1.5, fd00::/8 '
+                    . '(no ports, brackets, zone ids or empty entries).'
+                );
+            }
+            $networks[] = $network;
+        }
+        return $networks;
+    }
+
+    /**
+     * One entry as [packed network, prefix bits, canonical text], or null when malformed.
+     *
+     * @return array{0: string, 1: int, 2: string}|null
+     */
+    private static function parseEntry(string $entry): ?array
+    {
+        if (!str_contains($entry, '/')) {
+            $packed = self::strictPack($entry);
+            if ($packed === null) {
+                return null;
+            }
+            $bits = strlen($packed) * 8;
+            return [$packed, $bits, self::format($packed) . '/' . $bits];
+        }
+
+        [$head, $prefix] = explode('/', $entry, 2);
+        // An IPv4-mapped head keeps its IPv6 form in a CIDR, as Python's ipaddress does.
+        $packed = self::strictPack($head, unmap: false);
+        if ($packed === null || $prefix === '' || !ctype_digit($prefix)) {
+            return null;
+        }
+        $bits = (int)$prefix;
+        if ($bits > strlen($packed) * 8) {
+            return null;
+        }
+        $network = self::mask($packed, $bits);
+        return [$network, $bits, self::format($network) . '/' . $bits];
+    }
+
+    /**
+     * The networks the process trusts, read per request and cached on the raw value.
+     *
+     * Startup validates the setting (an invalid one stops the boot); should the
+     * environment change to an invalid value afterwards, nothing is trusted -
+     * the safe reading - and that is logged once per value.
+     *
+     * @return array<int, array{0: string, 1: int, 2: string}>
      */
     public static function networks(): array
     {
@@ -50,26 +144,15 @@ class TrustedProxy
             return self::$cachedNetworks;
         }
 
-        $networks = [];
-        foreach (explode(',', $raw) as $entry) {
-            $entry = self::normalise($entry);
-            if ($entry === '') {
-                continue;
+        try {
+            $networks = self::parseNetworks($raw);
+        } catch (TrustedProxyConfigError $error) {
+            try {
+                Log::error($error->getMessage() . ' Trusting no proxy.');
+            } catch (\Throwable) {
+                // logging must never break a request
             }
-
-            $parsed = self::parseNetwork($entry);
-            if ($parsed === null) {
-                // Loud, and exactly once per distinct config value (the cache
-                // below means this parse runs once). A silently-skipped entry
-                // would leave a real proxy untrusted, which looks like the app
-                // over-limiting every client - a very expensive typo to debug.
-                Log::error(
-                    "TINA4_TRUSTED_PROXIES: ignoring invalid entry '{$entry}' - "
-                    . 'expected an IP address or CIDR range, e.g. 10.0.0.0/8 or 192.168.1.5'
-                );
-                continue;
-            }
-            $networks[] = $parsed;
+            $networks = [];
         }
 
         self::$cachedRaw = $raw;
@@ -78,7 +161,10 @@ class TrustedProxy
     }
 
     /**
-     * Is this address a configured trusted proxy?
+     * Whether this socket peer address is a configured trusted proxy.
+     *
+     * @param string $address A socket peer address (brackets and a zone id are tolerated)
+     * @return bool True when it lies in one of the trusted networks
      */
     public static function isTrusted(string $address): bool
     {
@@ -86,12 +172,107 @@ class TrustedProxy
         if ($networks === []) {
             return false;
         }
+        $packed = self::peerPack($address);
+        return $packed !== null && self::covered($packed, $networks);
+    }
 
-        $packed = self::pack(self::normalise($address));
-        if ($packed === null) {
-            return false;
+    /**
+     * The canonical client address for a request (ADR-0049), or "" when the peer is unknown.
+     *
+     * Forwarding headers are consulted only when the socket peer is a trusted
+     * proxy. From a trusted peer every X-Forwarded-For member must be exactly
+     * one IP address; one malformed member (empty, a port, brackets, a zone id,
+     * a hostname, a zero-padded octet) voids the whole chain and the peer is
+     * used, so a malformed value can never choose a rate-limit bucket. In a
+     * valid chain the RIGHTMOST hop that is not itself a trusted proxy wins (a
+     * client can prepend, the proxy appends - Rack's algorithm); when every hop
+     * is trusted, the leftmost. With no X-Forwarded-For one valid X-Real-IP is
+     * used. Every result is canonical: IPv6 compressed lower case, IPv4-mapped
+     * unmapped.
+     *
+     * @param string $peer The raw socket peer address
+     * @param array<string, mixed>|\ArrayAccess<string, mixed> $headers The request headers
+     * @return string The canonical client address, or "" for an unknown peer
+     */
+    public static function clientIp(string $peer, array|\ArrayAccess $headers): string
+    {
+        $peerPacked = self::peerPack($peer);
+        if ($peerPacked === null) {
+            return '';
+        }
+        $peerIp = self::format($peerPacked);
+        $networks = self::networks();
+        if ($networks === [] || !self::covered($peerPacked, $networks)) {
+            return $peerIp;
         }
 
+        $forwarded = self::headerValue($headers, 'x-forwarded-for');
+        if (trim($forwarded) !== '') {
+            $hops = [];
+            foreach (explode(',', $forwarded) as $member) {
+                $hop = self::strictPack(trim($member));
+                if ($hop === null) {
+                    return $peerIp;
+                }
+                $hops[] = $hop;
+            }
+            foreach (array_reverse($hops) as $hop) {
+                if (!self::covered($hop, $networks)) {
+                    return self::format($hop);
+                }
+            }
+            return self::format($hops[0]);
+        }
+
+        $realIp = trim(self::headerValue($headers, 'x-real-ip'));
+        if ($realIp !== '') {
+            $packed = self::strictPack($realIp);
+            return $packed !== null ? self::format($packed) : $peerIp;
+        }
+        return $peerIp;
+    }
+
+    /**
+     * The canonical text of a socket peer address, or "" when it is not one.
+     *
+     * @param string $address The peer address (brackets and a zone id are tolerated)
+     * @return string IPv6 compressed lower case, IPv4-mapped IPv6 as IPv4, or ""
+     */
+    public static function canonical(string $address): string
+    {
+        $packed = self::peerPack($address);
+        return $packed !== null ? self::format($packed) : '';
+    }
+
+    /**
+     * Reset the parsed cache. Test hook - config normally changes only at boot.
+     *
+     * @return void
+     */
+    public static function reset(): void
+    {
+        self::$cachedRaw = null;
+        self::$cachedNetworks = [];
+    }
+
+    /** One header's value, whatever case its name was stored under. */
+    private static function headerValue(array|\ArrayAccess $headers, string $name): string
+    {
+        if ($headers instanceof \ArrayAccess) {
+            $value = $headers[$name] ?? null;
+            return is_array($value) ? implode(',', $value) : (string)$value;
+        }
+        foreach ($headers as $key => $value) {
+            if (strcasecmp((string)$key, $name) === 0) {
+                return is_array($value) ? implode(',', $value) : (string)$value;
+            }
+        }
+        return '';
+    }
+
+    /** @param array<int, array{0: string, 1: int, 2: string}> $networks */
+    private static function covered(string $packed, array $networks): bool
+    {
         foreach ($networks as [$network, $bits]) {
             if (strlen($network) === strlen($packed) && self::prefixMatches($packed, $network, $bits)) {
                 return true;
@@ -101,19 +282,11 @@ class TrustedProxy
     }
 
     /**
-     * Reset the parsed cache. Test hook - config normally changes only at boot.
+     * A socket peer, read leniently: the transport's own "[::1]" bracket form
+     * and an IPv6 zone id ("fe80::1%eth0") are stripped. Configuration and
+     * forwarded headers go through strictPack(), which refuses both.
      */
-    public static function reset(): void
-    {
-        self::$cachedRaw = null;
-        self::$cachedNetworks = [];
-    }
-
-    /**
-     * Strip the decorations a peer address can arrive with: the "[::1]"
-     * bracket form and an IPv6 zone id ("fe80::1%eth0").
-     */
-    private static function normalise(string $value): string
+    private static function peerPack(string $value): ?string
     {
         $value = trim($value);
         if ($value !== '' && $value[0] === '[' && ($close = strpos($value, ']')) !== false) {
@@ -122,60 +295,85 @@ class TrustedProxy
         if (($pct = strpos($value, '%')) !== false) {
             $value = substr($value, 0, $pct);
         }
-        return $value;
+        return self::strictPack($value);
     }
 
     /**
-     * Pack an address to its binary form, unmapping IPv4-in-IPv6.
-     *
-     * A peer arriving as ::ffff:10.0.0.1 must match an allow-list entry of
-     * 10.0.0.0/8 - dual-stack listeners hand out the mapped form routinely.
+     * Exactly one IP address, packed, or null: no surrounding blanks, brackets,
+     * ports, zone ids, hostnames or zero-padded octets. IPv4-mapped IPv6 is
+     * unmapped unless $unmap is false.
      */
-    private static function pack(string $address): ?string
+    private static function strictPack(string $value, bool $unmap = true): ?string
     {
-        if ($address === '') {
+        if ($value === '' || $value !== trim($value) || str_contains($value, '%')) {
             return null;
         }
-        $packed = @inet_pton($address);
+        if (filter_var($value, FILTER_VALIDATE_IP) === false) {
+            return null;
+        }
+        if (str_contains($value, '.')) {
+            // The dotted quad (all of an IPv4 address, the tail of an IPv6 one):
+            // a zero-padded octet is ambiguous (octal in some parsers).
+            $quad = substr($value, (int)strrpos(':' . $value, ':'));
+            foreach (explode('.', $quad) as $octet) {
+                if (strlen($octet) > 1 && $octet[0] === '0') {
+                    return null;
+                }
+            }
+        }
+        $packed = @inet_pton($value);
         if ($packed === false) {
             return null;
         }
-        // ::ffff:a.b.c.d packs to 10 zero bytes, 2 0xff bytes, then the 4 IPv4 bytes.
-        if (strlen($packed) === 16 && str_starts_with($packed, str_repeat("\x00", 10) . "\xff\xff")) {
+        if ($unmap && strlen($packed) === 16 && str_starts_with($packed, str_repeat("\x00", 10) . "\xff\xff")) {
             return substr($packed, 12);
         }
         return $packed;
     }
 
     /**
-     * Parse "addr" or "addr/prefix" into [packed address, prefix bits].
-     *
-     * @return array{0: string, 1: int}|null
+     * Canonical text for a packed address: dotted IPv4, or IPv6 as lower-case
+     * hextets with the longest run of two or more zero groups compressed (the
+     * first such run on a tie), exactly as Python's ipaddress writes it.
      */
-    private static function parseNetwork(string $entry): ?array
+    private static function format(string $packed): string
     {
-        $bits = null;
-        if (str_contains($entry, '/')) {
-            [$entry, $suffix] = explode('/', $entry, 2);
-            if ($suffix === '' || !ctype_digit($suffix)) {
-                return null;
+        if (strlen($packed) === 4) {
+            return implode('.', array_map('ord', str_split($packed)));
+        }
+        $groups = array_map(static fn(string $pair): string => dechex(unpack('n', $pair)[1]), str_split($packed, 2));
+        $bestStart = -1;
+        $bestLength = 0;
+        for ($i = 0; $i < 8; $i++) {
+            if ($groups[$i] !== '0') {
+                continue;
             }
-            $bits = (int)$suffix;
+            $length = 0;
+            while ($i + $length < 8 && $groups[$i + $length] === '0') {
+                $length++;
+            }
+            if ($length > $bestLength) {
+                [$bestStart, $bestLength] = [$i, $length];
+            }
+            $i += $length;
         }
+        if ($bestLength < 2) {
+            return implode(':', $groups);
+        }
+        $head = implode(':', array_slice($groups, 0, $bestStart));
+        $tail = implode(':', array_slice($groups, $bestStart + $bestLength));
+        return $head . '::' . $tail;
+    }
 
-        $packed = self::pack(trim($entry));
-        if ($packed === null) {
-            return null;
+    /** Clear every bit past the first $bits. */
+    private static function mask(string $packed, int $bits): string
+    {
+        $out = '';
+        for ($i = 0, $n = strlen($packed); $i < $n; $i++) {
+            $keep = max(0, min(8, $bits - $i * 8));
+            $out .= chr(ord($packed[$i]) & ((0xFF << (8 - $keep)) & 0xFF));
         }
-
-        $maxBits = strlen($packed) * 8;
-        if ($bits === null) {
-            $bits = $maxBits;
-        }
-        if ($bits < 0 || $bits > $maxBits) {
-            return null;
-        }
-        return [$packed, $bits];
+        return $out;
     }
 
     /**

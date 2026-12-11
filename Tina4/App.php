@@ -620,13 +620,15 @@ class App
         // a canonical-path collision fails loudly rather than being replaced.
         Sso::mountConfigured();
 
-        // Rate limiting: setting TINA4_RATE_LIMIT switches it on (100 requests
-        // per 60 s per client address unless it says otherwise); false, 0, no
-        // or off switches it off. The policy is read once, here: a value that
-        // cannot work throws RateLimitConfigError, like a file that fails to
-        // load (ADR-0112). It runs before route matching, so it is the first
-        // framework check a request meets - before CSRF and the auth gate.
-        \Tina4\Middleware\RateLimiter::attachFromEnv();
+        // Rate limiting (ADR-0049): off by default; TINA4_RATE_LIMIT=true turns
+        // it on at 240 requests per 60 s per client address, a positive number
+        // sets the limit. The policy is read once, here, with
+        // TINA4_RATE_WINDOW, TINA4_RATE_LIMIT_URL and TINA4_TRUSTED_PROXIES: a
+        // value that cannot work, memory:// shared by several processes, or a
+        // shared provider that does not answer throws RateLimitConfigError,
+        // like a file that fails to load (ADR-0112). The router counts each
+        // request first, before route matching, CSRF and the auth gate.
+        \Tina4\Middleware\RateLimit::loadPolicy();
 
         // Auto-attach CSRF protection when TINA4_CSRF is truthy (true/1/yes/on).
         // OFF by default (unset → not attached); the env flag is the switch, and
