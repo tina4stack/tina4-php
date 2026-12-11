@@ -55,6 +55,11 @@ class SecurityHeadersMiddleware
     public static function attach(): void
     {
         \Tina4\Middleware::use(self::class);
+        // Validate TINA4_COEP once, here at boot. The built-in server forks a
+        // child per request (pcntl), and a child's warn-once memo dies with it,
+        // so a bad value checked only per request would log on every request.
+        // Checked in the parent, the memo is inherited by every child.
+        self::resolveCoep();
     }
 
     /**
