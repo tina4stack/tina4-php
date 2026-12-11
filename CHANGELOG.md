@@ -8,6 +8,11 @@ https://tina4.com/php/36-releases
 
 ## Unreleased (3.13.171)
 
+### `->cache()` really caches
+
+- `Router::get(...)->cache()` set a flag nothing read, so the route was never cached unless `ResponseCache` was also listed as middleware. Now it puts the route behind the response cache with no middleware listed, on every method an `any()` registered. `->cache($ttl)` takes an optional TTL; with none it is `TINA4_CACHE_TTL` (default 60). It is the same `ResponseCache` with the same rules (no-store, RFC 9111 freshness, per-credential entries, never a page with a cookie-bound form token). A route that already lists `ResponseCache` keeps it, with the given TTL. `->noCache()` takes the route off the cache again.
+- Upgrading: a route marked `->cache()` that relied on the declaration doing nothing will now serve cached responses for its TTL. Remove the declaration from any route whose GET response must be fresh on every request.
+
 ### A public form page stores no session (ADR-0119)
 
 - `{{ form_token() }}` rendered for a visitor without a session binds the token to a signed `tina4_csrf` cookie (HttpOnly, SameSite=Lax, Path=/, Secure on HTTPS, browser-session lifetime) instead of storing a session. A visitor with a session keeps the session binding. The CSRF middleware refuses a cookie-bound token without its cookie, with a cookie whose signature does not verify, or with another visitor's cookie (403 `CSRF_INVALID`).

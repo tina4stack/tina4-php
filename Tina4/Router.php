@@ -361,29 +361,80 @@ class Router
     }
 
     /**
-     * Mark the last registered route as cacheable.
+     * Serve the last registered route (every method of an any() call) through
+     * the response cache.
      *
+     * The route's own middleware gains a ResponseCache unless it already lists
+     * one; a given TTL replaces the listed one's. With no TTL the entry lives
+     * for TINA4_CACHE_TTL seconds (default 60). It is the same ResponseCache
+     * with the same rules: no-store, RFC 9111 freshness, per-credential
+     * entries (ADR-0020), and never a page with a cookie-bound form token
+     * (ADR-0119).
+     *
+     * @param int|null $ttl Seconds an entry lives; null for TINA4_CACHE_TTL
      * @return $this
      */
-    public function cache(): self
+    public function cache(?int $ttl = null): self
     {
         foreach (self::$lastRouteTargets as [$m, $i]) {
-            self::$routes[$m][$i]['cache'] = true;
+            $route = &self::$routes[$m][$i];
+            $route['cache'] = true;
+            $spec = $ttl === null ? 'ResponseCache' : 'ResponseCache:' . $ttl;
+            $listed = self::responseCacheIndex($route['middleware']);
+            if ($listed === null) {
+                $route['middleware'][] = $spec;
+                $route['cacheSpec'] = $spec;
+            } elseif ($ttl !== null) {
+                $route['middleware'][$listed] = $spec;
+            }
+            unset($route);
         }
         return $this;
     }
 
     /**
-     * Mark the last registered route as non-cacheable.
+     * Take the last registered route (every method of an any() call) off the
+     * response cache: the flag is cleared and the ResponseCache that cache()
+     * added is removed. A ResponseCache listed with middleware() stays.
      *
      * @return $this
      */
     public function noCache(): self
     {
         foreach (self::$lastRouteTargets as [$m, $i]) {
-            self::$routes[$m][$i]['cache'] = false;
+            $route = &self::$routes[$m][$i];
+            $route['cache'] = false;
+            if (isset($route['cacheSpec'])) {
+                $at = array_search($route['cacheSpec'], $route['middleware'], true);
+                if ($at !== false) {
+                    array_splice($route['middleware'], (int)$at, 1);
+                }
+                unset($route['cacheSpec']);
+            }
+            unset($route);
         }
         return $this;
+    }
+
+    /**
+     * The position of a ResponseCache in a route's middleware list
+     * ("ResponseCache", "ResponseCache:N" or the class name), or null.
+     *
+     * @param array<int, mixed> $middleware
+     * @return int|null
+     */
+    private static function responseCacheIndex(array $middleware): ?int
+    {
+        foreach ($middleware as $at => $mw) {
+            if (!is_string($mw)) {
+                continue;
+            }
+            $name = ltrim(explode(':', $mw, 2)[0], '\\');
+            if ($name === 'ResponseCache' || $name === \Tina4\Middleware\ResponseCache::class) {
+                return (int)$at;
+            }
+        }
+        return null;
     }
 
     /**
