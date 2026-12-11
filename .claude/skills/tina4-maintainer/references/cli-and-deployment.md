@@ -107,8 +107,8 @@ Hub API on 2026-11-17. Re-measure on the Hub API before you quote them.
 |-----------|-------|------|-------------------|--------------------------|
 | Python | `tina4stack/tina4-python:v3` | 7146 | ~14 MB | `alpine:3.23` (built on `python:3.13-alpine3.23`) |
 | PHP | `tina4stack/tina4-php:v3` | 7145 | ~49 MB | `php:8.6.0-nts-alpine3.23` (NTS, never `-cli-`) |
-| Ruby | `tina4stack/tina4-ruby:v3` | 7147 | ~42 MB | `ruby:3.3-alpine` |
-| Node.js | `tina4stack/tina4-nodejs:v3` | 7148 | ~65 MB | `node:24-alpine` |
+| Ruby | `tina4stack/tina4-ruby:v3` | 7147 | ~52 MB | `ruby:4.0.10-alpine3.23` |
+| Node.js | `tina4stack/tina4-nodejs:v3` | 7148 | ~65 MB | `node:24-alpine3.23` |
 
 Base images ship with **SQLite only** and set `TINA4_OVERRIDE_CLIENT=true` and `TINA4_DEBUG=false`
 (Python also sets `TINA4_NO_BROWSER=true`). All four use multi-stage builds. App Dockerfiles extend

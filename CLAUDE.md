@@ -1074,6 +1074,25 @@ Events::once('app.boot', fn() => warmCaches());
 $results = Events::emit('user.created', $userData);
 ```
 
+### Graceful shutdown (ADR-0047)
+
+SIGTERM/SIGINT (Ctrl+Break on Windows) stops admission, drains in-flight requests, runs the
+cleanup and exits 0. `TINA4_SHUTDOWN_TIMEOUT` (default 30) is the WHOLE budget in seconds:
+requests drain for `timeout - min(5, timeout/4)`, then the hooks, the database close and the
+log flush get the reserve. `0`, a negative number or anything but a plain decimal (`abc`,
+`30s`, `1e3`) stops the boot naming the variable.
+
+```php
+$handle = $app->onShutdown(fn() => flushBuffers());  // newest first, BEFORE the database closes
+$handle->remove();                                   // takes that one registration back
+$app->shuttingDown(): bool                           // true from QUIESCING onward
+$app->shutdown(string $reason = 'application'): bool // programmatic: the same coordinator, once
+```
+
+A hook that throws is logged (`shutdown_resource_error`) and the next still runs; registering
+once shutdown has begun throws. With `TINA4_SERVE_WORKERS` above 1 each worker runs the same
+shutdown and the supervisor kills only a worker still running when the budget is spent.
+
 ### Background Tasks — Periodic background work in the server event loop
 
 Register callbacks that run periodically in the server's `stream_select` event loop. No threads, no separate processes — tasks run cooperatively between HTTP requests.
