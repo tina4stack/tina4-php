@@ -91,9 +91,25 @@ Class-based middleware is dispatched **by method-name prefix**: every static met
 name starts with `before_` runs before the handler, every `after_*` runs after. This is a
 sharp footgun — **a method named exactly `before` or `after` NEVER runs** (it does not match
 the `before_` / `after_` prefix), so an auth check written as `def before(...)` is a **silent
-auth bypass**. Always name the method `before_<something>` / `after_<something>`. The methods
-are called **synchronously** (regular `def`, not `async def`) — the orchestrator does not
-await them.
+auth bypass**. Always name the method `before_<something>` / `after_<something>`. Python
+and Node await an `async` hook; PHP and Ruby call hooks synchronously.
+
+What a hook RETURNS is read through two different tables (ADR-0045, amended 2026-12-08;
+the contract is `plan/v3/fixtures/middleware_contract.json`):
+
+| Hook | Returns | Result |
+|---|---|---|
+| before | a Response | answers with it and stops, at any status (the only way to send a redirect) |
+| before | `false` | stops; an untouched response becomes the canonical 403 |
+| before | nothing, or the framework's own `(request, response)` pair | continues; the pair does not rebind |
+| before | anything else (`true`, a string, a pair of other objects) | logged protocol error, clean 500 |
+| after | a Response | replaces the current response |
+| after | nothing | keeps it |
+| after | `false`, the pair, anything else | logged protocol error, clean 500 |
+
+After a before hook returns nothing or the pair, a response left at 400 or more stops the
+chain as it stands (fail closed). The after chain never stops on a return value, and has no
+status rule: a 4xx is what an after hook exists to decorate.
 
 ### Python
 ```python
@@ -104,12 +120,13 @@ class AuthCheck:
     def before_auth(request, response):       # MUST be `before_*`, not `before`
         token = request.headers.get("Authorization")
         if not token:
-            return request, response({"error": "Unauthorized"}, 401)
-        return request, response
+            return response({"error": "Unauthorized"}, 401)   # a Response answers and stops
+        return None                                           # nothing continues
 
     @staticmethod
     def after_headers(request, response):      # MUST be `after_*`, not `after`
-        return request, response
+        response.header("X-Checked", "1")      # change the response in place...
+        return None                            # ...and return nothing (the pair here is a 500)
 
 @middleware(AuthCheck)
 @get("/protected")
