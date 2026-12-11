@@ -66,10 +66,10 @@
  * SIGCHLD is reaped with a WNOHANG waitpid loop so a long-running dev session
  * cannot accumulate zombies (measured: 0 after the pair above).
  *
- * SHUTDOWN follows ADR-0017 in this mode too. The parent keeps the pid of every
+ * SHUTDOWN follows ADR-0047 in this mode too. The parent keeps the pid of every
  * request child; on SIGTERM/SIGINT it stops accepting, waits for those children
- * to finish, and kills whatever is still running at the TINA4_SHUTDOWN_TIMEOUT
- * deadline before it exits 0. A child catches SIGTERM/SIGINT and carries on, so
+ * until the drain deadline (TINA4_SHUTDOWN_TIMEOUT minus the cleanup reserve),
+ * kills whatever is still running then, runs the cleanup and exits 0. A child catches SIGTERM/SIGINT and carries on, so
  * a signal to the whole process group (a terminal's Ctrl+C) drains it instead
  * of dropping the request mid-write.
  *
@@ -153,16 +153,6 @@ class Server
     /** Longest chunk-size line accepted in a chunked body before it is 400. */
     private const MAX_CHUNK_SIZE_LINE = 4096;
 
-    /**
-     * Seconds a graceful shutdown may take before whatever is still in flight
-     * is force-closed, when TINA4_SHUTDOWN_TIMEOUT says nothing usable.
-     *
-     * 30 is the same number as Kubernetes' default terminationGracePeriodSeconds
-     * and gunicorn's graceful_timeout, and is the same default under the same
-     * env var name in all four Tina4 frameworks.
-     */
-    private const DEFAULT_SHUTDOWN_TIMEOUT = 30;
-
     /** @var resource|null Server socket */
     private $socket = null;
 
@@ -199,14 +189,21 @@ class Server
     /**
      * @var array<int, true> Forked request children still serving, pid => true.
      *
-     * The shutdown drain waits for these and kills what is left at the
-     * TINA4_SHUTDOWN_TIMEOUT deadline (ADR-0017). Untracked, a SIGTERM to the
-     * server alone let it exit at once while each child ran on with no bound.
+     * The shutdown drain waits for these and kills what is left at the drain
+     * deadline (ADR-0047). Untracked, a SIGTERM to the server alone let it exit
+     * at once while each child ran on with no bound.
      */
     private array $requestChildren = [];
 
-    /** Wall-clock time the current drain must end by; 0 until stop() runs. */
-    private float $shutdownDeadline = 0.0;
+    /**
+     * This process's shutdown lifecycle (ADR-0047): the budget, the state
+     * machine and the cleanup order. App::run() hands in the app's own, so
+     * App::onShutdown() hooks run here; a bare Server gets a fresh one.
+     */
+    private ShutdownCoordinator $coordinator;
+
+    /** True once start() has handed the framework's own resources to the coordinator. */
+    private bool $closeablesRegistered = false;
 
     /** True in the pool supervisor, which serves nothing. */
     private bool $isPoolParent = false;
@@ -323,14 +320,11 @@ class Server
     /** @var bool Server running flag */
     private bool $running = false;
 
-    /** @var bool True once a shutdown has begun — makes stop() idempotent under a repeated signal */
-    private bool $shuttingDown = false;
-
     /**
      * @var bool True once cleanup() has torn the server down.
      *
      * pcntl_async_signals(true) lets a handler fire at ANY instruction boundary,
-     * so the SIGALRM fuse (forceShutdown -> cleanup -> exit) can fire WHILE the
+     * so the SIGALRM fuse (onShutdownDeadline -> cleanup -> exit) can fire WHILE the
      * normal exit path is already inside cleanup(). Without this guard the second
      * entry runs the whole teardown again over already-closed sockets and an
      * already Log::reset()-ed sink, which fatals the process (exit 255) on a
@@ -357,6 +351,9 @@ class Server
     /** True once stop() has armed the Windows drain fuse (set_time_limit). */
     private bool $windowsDrainFuseLit = false;
 
+    /** Monotonic time the Windows fuse is due to fire (ShutdownCoordinator::now()). */
+    private float $windowsFuseDueAt = 0.0;
+
     /** @var int Seconds of client silence tolerated; 0 disables the reaper. */
     private int $requestTimeout = self::DEFAULT_REQUEST_TIMEOUT;
 
@@ -376,9 +373,6 @@ class Server
 
     /** @var array<int, float> Rejected connections being drained: resource id => close deadline. */
     private array $draining = [];
-
-    /** @var int Seconds the current drain may take, resolved from TINA4_SHUTDOWN_TIMEOUT */
-    private int $shutdownTimeout = self::DEFAULT_SHUTDOWN_TIMEOUT;
 
     /** @var bool Cached debug mode flag (avoid parsing env on every request) */
     private bool $isDebug = false;
@@ -431,9 +425,12 @@ class Server
      * @param int    $port Port to listen on (default: 7145, matching the documented default in
      *   bin/tina4php and App::resolveBindPort — every real caller passes an explicit port, so this
      *   default only matters to a direct `new Server()`, but it must not disagree — DUALPORT-DEC-02).
+     * @param ShutdownCoordinator|null $coordinator The process's shutdown coordinator; App::run() passes
+     *   the app's own so its onShutdown() hooks run on a signal. Null creates one.
      */
-    public function __construct(?string $host = null, int $port = 7145)
+    public function __construct(?string $host = null, int $port = 7145, ?ShutdownCoordinator $coordinator = null)
     {
+        $this->coordinator = $coordinator ?? new ShutdownCoordinator();
         if ($host === null || $host === '') {
             $envHost = DotEnv::getEnv('TINA4_HOST');
             $host = ($envHost !== null && $envHost !== '') ? $envHost : '0.0.0.0';
@@ -501,9 +498,16 @@ class Server
             exit(1);
         }
 
+        // The shutdown budget is fixed before the port opens: a value that cannot
+        // be one throws ShutdownConfigError naming TINA4_SHUTDOWN_TIMEOUT and the
+        // server never listens (ADR-0047). App::start() has normally resolved it.
+        $this->coordinator->budget();
+
         $this->openListenSockets();
         $this->running = true;
         self::$instance = $this;
+        $this->registerFrameworkCloseables();
+        $this->coordinator->markRunning();
         // Record THIS process as the Tina4 dev server on the main port, so a
         // later `tina4 serve` can identify it as reclaimable (TAKEOVER-DEC-01).
         PortTakeover::writePidfile($this->port);
@@ -589,10 +593,11 @@ class Server
                     $this->stop('SIGINT');
                 });
             }
-            // Armed by stop() to bound the drain — see forceShutdown().
+            // Armed by stop() to bound the drain, and by cleanup() to bound the
+            // cleanup reserve - see onShutdownDeadline().
             if (defined('SIGALRM')) {
                 pcntl_signal(SIGALRM, function () {
-                    $this->forceShutdown();
+                    $this->onShutdownDeadline();
                 });
                 $this->shutdownAlarmArmable = true;
             }
@@ -935,7 +940,7 @@ class Server
 
 
     /**
-     * Begin a graceful shutdown.
+     * Begin a graceful shutdown (ADR-0047): QUIESCING, then DRAINING.
      *
      * Stops ACCEPTING first: the listening sockets close here rather than at the
      * end in cleanup(), so a connection arriving after this point gets a clean
@@ -943,64 +948,111 @@ class Server
      * then reset. Sockets that were already accepted are untouched, so a request
      * being served runs to completion and writes its whole response.
      *
-     * The drain that follows is bounded by TINA4_SHUTDOWN_TIMEOUT seconds via
-     * SIGALRM — see forceShutdown() — or, on Windows, via the wall-clock
-     * execution-time limit — see armWindowsCtrlHandler().
+     * The drain that follows is bounded by the DRAIN deadline, TINA4_SHUTDOWN_TIMEOUT
+     * minus the cleanup reserve, via SIGALRM (onShutdownDeadline()) or, on
+     * Windows, via the wall-clock execution-time limit (armWindowsCtrlHandler()).
+     * The pool supervisor serves nothing and arms neither: it polls the deadline
+     * while it waits for its workers.
      *
-     * Idempotent: a second signal while a shutdown is already under way is a
-     * no-op, so an impatient `kill` cannot re-arm the alarm or double-close.
+     * Idempotent: the coordinator enters QUIESCING once, so a second signal while
+     * a shutdown is already under way is a no-op that cannot re-arm the fuse.
      *
      * @param string $reason What asked for the shutdown, named in the log line.
+     * @return void
      */
     public function stop(string $reason = 'stop()'): void
     {
-        if ($this->shuttingDown) {
-            return;
-        }
-        $this->shuttingDown = true;
-        $this->running = false;
-
         // This runs from an async signal handler (pcntl_async_signals), so a throw
         // here would escape at an arbitrary VM point and fatal the process (exit
-        // 255) on a signal that must drain and exit 0. Degrade instead — the accept
-        // loop has already been stopped via $this->running = false, so the drain
-        // and the bounded exit still happen. console() is @-guarded (never throws).
-        // resolveShutdownTimeout() itself can log a WARNING (an invalid timeout
-        // value) which, under TINA4_LOG_STRICT with a failing sink, throws — so it
-        // lives inside the guard; $this->shutdownTimeout keeps its default if so.
+        // 255) on a signal that must drain and exit 0. The coordinator never
+        // throws once its budget is fixed (start() fixes it before listening),
+        // and its log lines swallow a failing sink; everything else is guarded.
         try {
-            $this->shutdownTimeout = self::resolveShutdownTimeout();
+            if (!$this->coordinator->begin($reason)) {
+                return;
+            }
+        } catch (\Throwable $e) {
+            // Only a never-started server can get here (no budget yet, and an
+            // invalid TINA4_SHUTDOWN_TIMEOUT). Stop the loop; there is nothing to drain.
+            $this->running = false;
+            self::console('Graceful shutdown could not start: ' . $e->getMessage() . "\n");
+            return;
+        }
+        $this->running = false;
+
+        try {
             $this->closeListeners();
             // Raw TCP listeners stop accepting at the same moment as HTTP.
             Tcp::stopAcceptingAll();
-            // Drop our identity marker so a later takeover does not match a dead PID.
-            PortTakeover::removePidfile($this->port);
-
-            Log::info(sprintf(
-                'Graceful shutdown started (%s) — not accepting new connections, draining for up to %ds',
-                $reason,
-                $this->shutdownTimeout
-            ));
+            // Drop our identity marker so a later takeover does not match a dead
+            // PID. A pool worker leaves it to the supervisor that wrote it.
+            if (!$this->isPoolWorker) {
+                PortTakeover::removePidfile($this->port);
+            }
         } catch (\Throwable $e) {
             self::console('Graceful shutdown step failed (continuing to drain): ' . $e->getMessage() . "\n");
         }
-        $this->shutdownDeadline = microtime(true) + $this->shutdownTimeout;
+        $this->coordinator->enterDraining();
 
-        // Never arm a fuse we have no handler for. The SIGALRM handler is
-        // installed by start(); without it the default action terminates the
-        // process, so a stop() on a never-started server would kill its caller
-        // shutdownTimeout seconds later.
+        if (!$this->isPoolParent) {
+            $this->armShutdownFuse($this->coordinator->drainDeadline());
+        }
+    }
+
+    /**
+     * True once this server has begun its graceful shutdown.
+     *
+     * @return bool
+     */
+    public function shuttingDown(): bool
+    {
+        return $this->coordinator->shuttingDown();
+    }
+
+    /**
+     * The coordinator that owns this process's shutdown.
+     *
+     * @return ShutdownCoordinator
+     */
+    public function shutdownCoordinator(): ShutdownCoordinator
+    {
+        return $this->coordinator;
+    }
+
+    /**
+     * Arm the whole-second fuse that fires at $deadline (monotonic): SIGALRM on
+     * POSIX, the wall-clock execution-time limit on Windows. Rounded UP, never
+     * 0: pcntl_alarm(0) and set_time_limit(0) would CANCEL the bound.
+     *
+     * Never armed without its handler: start() installs the SIGALRM handler,
+     * and SIGALRM's default action terminates, so a stop() on a server that was
+     * never started would otherwise kill its caller when the fuse fired.
+     */
+    private function armShutdownFuse(float $deadline): void
+    {
+        $seconds = ShutdownBudget::wholeSeconds($deadline - ShutdownCoordinator::now());
         if ($this->shutdownAlarmArmable && function_exists('pcntl_alarm') && defined('SIGALRM')) {
-            pcntl_alarm($this->shutdownTimeout);
+            pcntl_alarm($seconds);
         } elseif ($this->windowsDrainFuseArmable) {
             // Windows has no SIGALRM. Its execution-time limit is measured in
             // WALL-CLOCK time (on POSIX it counts CPU time only), so it serves as
-            // the drain bound: it fires as a "Maximum execution time" fatal at
-            // the next VM instruction, and the shutdown function that
-            // armWindowsCtrlHandler() registered turns that into the same
-            // cleanup and exit 0 forceShutdown() gives POSIX.
+            // the bound: it fires as a "Maximum execution time" fatal at the next
+            // VM instruction, and the shutdown function armWindowsCtrlHandler()
+            // registered turns that into the same outcome onShutdownDeadline()
+            // gives POSIX.
             $this->windowsDrainFuseLit = true;
-            set_time_limit($this->shutdownTimeout);
+            $this->windowsFuseDueAt = ShutdownCoordinator::now() + $seconds;
+            set_time_limit($seconds);
+        }
+    }
+
+    /** Disarm the fuse armShutdownFuse() lit, if any. */
+    private function disarmShutdownFuse(): void
+    {
+        if (function_exists('pcntl_alarm')) {
+            pcntl_alarm(0);
+        } elseif ($this->windowsDrainFuseLit) {
+            set_time_limit(0);
         }
     }
 
@@ -1017,13 +1069,11 @@ class Server
      * listeners close while a request handler is still running and that
      * handler still runs to completion.
      *
-     * The drain is bounded by TINA4_SHUTDOWN_TIMEOUT through set_time_limit()
-     * (see stop()). Three limits remain that POSIX does not have. The fuse fires
-     * only at a VM instruction, so a handler blocked inside one long C call (a
-     * single sleep(), a slow query) overruns the bound until that call returns.
-     * The application's own shutdown functions run before cleanup() on that
-     * path, because PHP calls shutdown functions in registration order. And
-     * PHP's Windows socket close waits up to 500ms for a socket to become
+     * The drain and the cleanup reserve are bounded through set_time_limit()
+     * (see armShutdownFuse()). Two limits remain that POSIX does not have. The
+     * fuse fires only at a VM instruction, so a handler blocked inside one long
+     * C call (a single sleep(), a slow query) overruns the bound until that
+     * call returns. And PHP's Windows socket close waits up to 500ms for a socket to become
      * writable before closing it, which a listening socket never does, so each
      * listener takes 500ms to close: a connection arriving in that window is
      * accepted and then reset instead of refused.
@@ -1044,17 +1094,28 @@ class Server
 
         $this->windowsDrainFuseArmable = true;
         register_shutdown_function(function (): void {
-            if (!$this->windowsDrainFuseLit || $this->cleanedUp) {
+            // Only a fuse this server lit, and not after a cleanup that finished.
+            $inCleanup = $this->coordinator->state() === 'CLEANUP';
+            if (!$this->windowsDrainFuseLit || ($this->cleanedUp && !$inCleanup)) {
                 return;
             }
+            // The fuse is "Maximum execution time" - unless a fatal-error
+            // recorder that ran before this function hit a warning of its own,
+            // which replaces error_get_last(); the due time still tells.
             $error = error_get_last();
-            if ($error === null || !str_starts_with($error['message'], 'Maximum execution time')) {
+            $timedOut = ($error !== null && str_starts_with($error['message'], 'Maximum execution time'))
+                || ShutdownCoordinator::now() >= $this->windowsFuseDueAt - 0.25;
+            if (!$timedOut) {
                 return;
             }
-            // The drain ran out of time. Tear down, then exit 0 from a shutdown
-            // function registered NOW, so it runs after every other one instead
-            // of cutting the queue short.
-            $this->forceTeardown();
+            // A deadline passed. Tear down (or, in CLEANUP, close what is left),
+            // then exit 0 from a shutdown function registered NOW, so it runs
+            // after every other one instead of cutting the queue short.
+            if ($inCleanup) {
+                $this->coordinator->abandonCleanup();
+            } else {
+                $this->forceTeardown();
+            }
             register_shutdown_function(static function (): void {
                 exit(0);
             });
@@ -1090,24 +1151,35 @@ class Server
     }
 
     /**
-     * Force-close whatever is still in flight when the drain runs out of time.
+     * The SIGALRM fuse armed by stop() (drain deadline) or cleanup() (end of
+     * the cleanup reserve) has fired.
      *
-     * Runs from the SIGALRM handler armed by stop(), so it fires even while a
-     * request handler is still blocking: PHP serves a request synchronously, so
-     * there is no point at which a running handler could be asked to stop
-     * cooperatively. Exits 0 — the signal was handled, not fatal.
+     * It fires even while a request handler or a hook is still running: PHP
+     * serves a request synchronously, so there is no point at which a running
+     * handler could be asked to stop cooperatively. Exits 0 either way - the
+     * signal was handled, not fatal.
      */
-    private function forceShutdown(): void
+    private function onShutdownDeadline(): void
     {
-        $this->forceTeardown();
-        exit(0);
+        $state = $this->coordinator->state();
+        if ($state === 'QUIESCING' || $state === 'DRAINING') {
+            $this->forceTeardown();
+            exit(0);
+        }
+        if ($state === 'CLEANUP') {
+            // A hook or resource overran the reserve: close the framework's own
+            // resources and logging (best effort) and leave.
+            $this->coordinator->abandonCleanup();
+            exit(0);
+        }
     }
 
     /**
-     * Log the drain overrun and tear everything down, never throwing.
+     * The drain deadline passed: log shutdown_timeout, force-close what is
+     * still in flight and run the cleanup inside the reserve, never throwing.
      *
-     * Shared by the POSIX SIGALRM fuse (forceShutdown) and the Windows
-     * execution-time fuse (armWindowsCtrlHandler); each exits 0 afterwards.
+     * Shared by the POSIX SIGALRM fuse and the Windows execution-time fuse;
+     * each exits 0 afterwards.
      */
     private function forceTeardown(): void
     {
@@ -1117,47 +1189,61 @@ class Server
         // cleanup() is re-entrancy-guarded, so this is safe even if the normal exit
         // path is already mid-cleanup. console() is @-guarded (never throws).
         try {
-            Log::warning(sprintf(
-                'Graceful shutdown exceeded TINA4_SHUTDOWN_TIMEOUT=%ds — force-closing %d connection(s) still open',
-                $this->shutdownTimeout,
-                count($this->clients)
-            ));
-
+            $this->coordinator->drainTimedOut($this->drainCutMessage(sprintf(
+                'http_connections=%d request_processes=%d - forcing them closed',
+                count($this->clients),
+                count($this->requestChildren)
+            )));
             $this->cleanup();
         } catch (\Throwable $e) {
             self::console('Force-shutdown teardown failed (exiting cleanly): ' . $e->getMessage() . "\n");
         }
     }
 
-    /**
-     * Seconds the drain may take, read from TINA4_SHUTDOWN_TIMEOUT.
-     *
-     * A value that is not a positive whole number of seconds is a configuration
-     * mistake, so it warns and falls back to the default rather than silently
-     * becoming 0 — pcntl_alarm(0) CANCELS the alarm, which would leave the drain
-     * unbounded, the exact opposite of what the setting asked for.
-     *
-     * @return int Seconds, always >= 1.
-     */
-    private static function resolveShutdownTimeout(): int
+    /** The shutdown_timeout detail: the budget that ran out, then what is being cut. */
+    private function drainCutMessage(string $what): string
     {
-        $configured = DotEnv::getEnv('TINA4_SHUTDOWN_TIMEOUT');
-        if ($configured === null || trim($configured) === '') {
-            return self::DEFAULT_SHUTDOWN_TIMEOUT;
+        $budget = $this->coordinator->budget();
+
+        return sprintf(
+            'TINA4_SHUTDOWN_TIMEOUT=%gs drain_seconds=%g %s',
+            $budget->timeoutSeconds,
+            $budget->drainSeconds,
+            $what
+        );
+    }
+
+    /**
+     * Hand the framework's own resources to the coordinator, once (ADR-0047).
+     *
+     * They close in reverse registration order after the onShutdown() hooks,
+     * so a hook still has its database; logging is pinned last so every step
+     * before it can still log. Registered before a pool forks, so every worker
+     * closes its own copies.
+     */
+    private function registerFrameworkCloseables(): void
+    {
+        if ($this->closeablesRegistered) {
+            return;
         }
+        $this->closeablesRegistered = true;
 
-        $seconds = filter_var(trim($configured), FILTER_VALIDATE_INT);
-        if ($seconds === false || $seconds < 1) {
-            Log::warning(sprintf(
-                'TINA4_SHUTDOWN_TIMEOUT=%s is not a positive number of seconds — using %ds',
-                $configured,
-                self::DEFAULT_SHUTDOWN_TIMEOUT
-            ));
-
-            return self::DEFAULT_SHUTDOWN_TIMEOUT;
-        }
-
-        return $seconds;
+        // Graceful shutdown owns the final call to reset() (Decision 24 /
+        // LOG-I02): the last record, then flush+close the owned sinks, once.
+        $this->coordinator->registerCloseable('logging', static function (): void {
+            Log::info('Server stopped.');
+            Log::reset();
+        }, logging: true);
+        // Release the database connection so the engine sees a clean disconnect
+        // instead of reaping an abandoned session. A driver that fails to close
+        // is logged by closeDatabase(), never fatal.
+        $this->coordinator->registerCloseable('database', static function (): void {
+            App::closeDatabase();
+        });
+        // The WebSocket backplane subscription, wired lazily on first broadcast.
+        $this->coordinator->registerCloseable('websocket-backplane', function (): void {
+            $this->wsBackplane?->close();
+        });
     }
 
     /**
@@ -2005,36 +2091,44 @@ class Server
         $this->requestsServed = 0;
 
         // The parent decides when the pool stops, forwards SIGTERM, and kills
-        // a worker still running at the TINA4_SHUTDOWN_TIMEOUT deadline. A
-        // worker inheriting the parent's handler would try to supervise a pool
-        // it does not own; one left on the default SIGINT died mid-request on
-        // a signal to the whole process group (a terminal's Ctrl+C), with no
-        // drain. Either signal now stops this worker accepting and lets it
-        // finish the request it is serving (see stopAcceptingAsWorker).
+        // a worker still running when the whole budget is spent. A worker
+        // inheriting the parent's handler would try to supervise a pool it
+        // does not own; one left on the default SIGINT died mid-request on a
+        // signal to the whole process group (a terminal's Ctrl+C), with no
+        // drain. Either signal now runs this worker's own graceful shutdown
+        // (ADR-0047): stop accepting - the workers share the listening socket,
+        // so the parent closing its copy is not enough - finish the request it
+        // holds inside the drain deadline, run its cleanup, exit 0.
         if (defined('SIGTERM')) {
-            $stopAccepting = function (): void {
-                $this->stopAcceptingAsWorker();
-            };
-            pcntl_signal(SIGTERM, $stopAccepting);
-            pcntl_signal(SIGINT, $stopAccepting);
+            pcntl_signal(SIGTERM, function (): void {
+                $this->stop('SIGTERM');
+            });
+            pcntl_signal(SIGINT, function (): void {
+                $this->stop('SIGINT');
+            });
             if (defined('SIGCHLD')) {
                 pcntl_signal(SIGCHLD, SIG_DFL);
             }
         }
 
         $this->acceptLoop();
+        // Out of the loop without a signal: recycled at TINA4_SERVE_MAX_REQUESTS.
+        if (!$this->coordinator->shuttingDown()) {
+            $this->coordinator->begin('worker recycled');
+        }
         $this->cleanup();
         exit(0);
     }
 
     /**
-     * Stop every worker, then wait for them.
+     * Stop every worker, wait for them, and kill only the stragglers (ADR-0047).
      *
-     * SIGTERM first so a worker finishes what it is holding - the accept loop
-     * checks $running between connections, and the drain in stop() bounds how
-     * long that may take. SIGKILL only for anything still alive after the
-     * grace period, because a stuck worker must not hold the port open for the
-     * next deploy.
+     * SIGTERM to each worker runs that worker's own graceful shutdown: it
+     * drains inside its drain deadline and cleans up inside its reserve. The
+     * supervisor waits for them all until the WHOLE budget is spent - a worker
+     * needs its reserve too - never respawns one, and SIGKILLs only a worker
+     * still running then, because a stuck worker must not hold the port open
+     * for the next deploy.
      */
     private function stopWorkers(): void
     {
@@ -2042,26 +2136,28 @@ class Server
             @posix_kill($pid, SIGTERM);
         }
 
-        $deadline = $this->shutdownDeadline > 0.0
-            ? $this->shutdownDeadline
-            : microtime(true) + $this->shutdownTimeout;
-        while ($this->workerPids !== [] && microtime(true) < $deadline) {
+        $deadline = $this->coordinator->deadline();
+        while ($this->workerPids !== [] && ShutdownCoordinator::now() < $deadline) {
             while (($pid = pcntl_waitpid(-1, $status, WNOHANG)) > 0) {
                 unset($this->workerPids[$pid]);
             }
             usleep(50000);
         }
 
+        if ($this->workerPids !== []) {
+            $this->coordinator->drainTimedOut($this->drainCutMessage(sprintf(
+                'workers=%d - killing the stragglers',
+                count($this->workerPids)
+            )));
+        }
         $this->killPoolWorkers();
     }
 
     /**
      * SIGKILL every pool worker still running, then reap it.
      *
-     * Called by stopWorkers() at the drain deadline and by cleanup(), which
-     * the SIGALRM fuse reaches first when it fires at that same deadline: the
-     * fuse exits the process, so without this a worker still serving was left
-     * running as an orphan with no bound at all.
+     * Called by stopWorkers() at the deadline and again by cleanup(), so a
+     * worker can never outlive the supervisor as an orphan with no bound.
      */
     private function killPoolWorkers(): void
     {
@@ -2070,27 +2166,10 @@ class Server
                 unset($this->workerPids[$pid]);   // already gone (or not ours)
                 continue;
             }
-            Log::warning(sprintf('Worker %d did not stop within %ds - killing it', $pid, $this->shutdownTimeout));
             @posix_kill($pid, SIGKILL);
             pcntl_waitpid($pid, $status);
             unset($this->workerPids[$pid]);
         }
-    }
-
-    /**
-     * A pool worker's SIGTERM/SIGINT: stop accepting, finish what it holds.
-     *
-     * The workers share the listening socket, so the parent closing its copy
-     * does not stop the kernel accepting: a worker still serving a request
-     * kept its copy open, and a connection arriving meanwhile was accepted
-     * into the backlog and then reset when that worker exited. Closing this
-     * worker's copies too makes a late connection a clean refusal (ADR-0017).
-     * The request being served runs on; the accept loop ends after it.
-     */
-    private function stopAcceptingAsWorker(): void
-    {
-        $this->running = false;
-        $this->closeListeners();
     }
 
     /**
@@ -2359,18 +2438,27 @@ class Server
     /**
      * Wait for the forked request children to finish, up to the drain deadline.
      *
-     * The fork-per-request half of ADR-0017's drain: the accept loop has
+     * The fork-per-request half of the drain (ADR-0047): the accept loop has
      * stopped, but the in-flight requests run in children, so the server stays
      * up until they have written their responses. Whatever is still running at
-     * the deadline is killed by cleanup() (killRequestChildren).
+     * the drain deadline is logged as shutdown_timeout and killed, so the
+     * cleanup reserve is still there for the hooks.
      */
     private function drainRequestChildren(): void
     {
-        $deadline = $this->shutdownDeadline > 0.0
-            ? $this->shutdownDeadline
-            : microtime(true) + $this->shutdownTimeout;
-        while ($this->collectRequestChildren() && microtime(true) < $deadline) {
+        if ($this->requestChildren === []) {
+            return;
+        }
+        $deadline = $this->coordinator->drainDeadline();
+        while ($this->collectRequestChildren() && ShutdownCoordinator::now() < $deadline) {
             usleep(20000);
+        }
+        if ($this->collectRequestChildren()) {
+            $this->coordinator->drainTimedOut($this->drainCutMessage(sprintf(
+                'request_processes=%d - killing them',
+                count($this->requestChildren)
+            )));
+            $this->killRequestChildren();
         }
     }
 
@@ -2404,11 +2492,6 @@ class Server
         if (!$this->collectRequestChildren()) {
             return;
         }
-        Log::warning(sprintf(
-            'Graceful shutdown exceeded TINA4_SHUTDOWN_TIMEOUT=%ds — killing %d request process(es) still running',
-            $this->shutdownTimeout,
-            count($this->requestChildren)
-        ));
         foreach (array_keys($this->requestChildren) as $pid) {
             @posix_kill($pid, SIGKILL);
             pcntl_waitpid($pid, $status);
@@ -3502,26 +3585,27 @@ class Server
     }
 
     /**
-     * Clean up all connections and close the server socket.
+     * End the drain and run the cleanup: CLEANUP -> STOPPED (ADR-0047).
+     *
+     * Network teardown first - request children and pool workers still running
+     * past the drain, WebSocket going-away frames, client sockets, raw TCP
+     * services, listeners. Then the coordinator, inside the cleanup reserve:
+     * onShutdown() hooks newest first while the database is still open, then
+     * the framework's resources (backplane, database), the shutdown_completed
+     * line, and logging last.
      *
      * Safe to call after stop() has already closed the listeners, and safe to
-     * call twice — every step is guarded, so the timeout path (forceShutdown)
-     * and the normal end-of-loop path share it.
+     * call twice: the SIGALRM fuse and the normal end-of-loop path share it.
      */
     private function cleanup(): void
     {
-        // The drain is over; a pending alarm must not fire into a process that
-        // has already finished shutting down. Cancel on every entry so the async
-        // SIGALRM fuse is disarmed even on a re-entrant call.
-        if (function_exists('pcntl_alarm')) {
-            pcntl_alarm(0);
-        } elseif ($this->windowsDrainFuseLit) {
-            set_time_limit(0);
-        }
+        // The drain is over; a pending drain fuse must not fire into the cleanup.
+        // Cancel on every entry so it is disarmed even on a re-entrant call.
+        $this->disarmShutdownFuse();
 
         // Run the teardown body exactly once. pcntl_async_signals(true) lets the
-        // SIGALRM fuse (forceShutdown -> cleanup -> exit) re-enter here while the
-        // normal exit path is already mid-cleanup; a second teardown over
+        // SIGALRM fuse (onShutdownDeadline -> cleanup -> exit) re-enter here while
+        // the normal exit path is already mid-cleanup; a second teardown over
         // already-freed sockets and an already Log::reset()-ed sink fatals the
         // process (exit 255) on a signal that was meant to drain and exit 0.
         if ($this->cleanedUp) {
@@ -3568,25 +3652,14 @@ class Server
         // cleanup() without a signal.
         $this->closeListeners();
 
-        // Tear down the WS backplane subscription, if any. A backplane whose
-        // transport is already gone can throw on close during an async teardown —
-        // degrade, never let it turn a handled signal into exit 255.
-        try {
-            $this->wsBackplane?->close();
-        } catch (\Throwable $e) {
-            Log::error('WebSocket backplane close failed during shutdown: ' . $e->getMessage());
-        }
-
-        // Release the database connection so the engine sees a clean
-        // disconnect instead of reaping an abandoned session. Resilient — a
-        // driver that fails to close is logged, never fatal.
-        App::closeDatabase();
-
-        Log::info('Server stopped.');
-        // Graceful shutdown owns the final call to reset() (Decision 24 /
-        // LOG-I02): flush+close owned sinks AFTER the shutdown record above,
-        // exactly once.
-        Log::reset();
+        // CLEANUP inside the reserve. The fuse cuts a hook that never returns at
+        // the end of the whole budget (at least 1s away); the coordinator then
+        // still closes the database and the log. A cleanup that runs inside the
+        // drain fuse's own handler cannot be cut again: PHP does not nest
+        // signal handlers.
+        $this->armShutdownFuse($this->coordinator->deadline());
+        $this->coordinator->runCleanup();
+        $this->disarmShutdownFuse();
 
         if (self::$instance === $this) {
             self::$instance = null;

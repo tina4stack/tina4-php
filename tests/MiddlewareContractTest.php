@@ -156,6 +156,17 @@ foreach ([GlobalW1::class, GlobalProbe::class, GlobalW2::class, PreMatchW1::clas
 
 $handler = function (Request $request, Response $response) {
     $response->header('X-Handler', 'ran');
+    $parts = explode('/', $request->path);
+    $extra = $GLOBALS['MW_CASES'][end($parts)]['given']['handler_sets'] ?? [];
+    if (isset($extra['header'])) {
+        $response->header($extra['header'][0], $extra['header'][1]);
+    }
+    if (isset($extra['cookie'])) {
+        $response->cookie($extra['cookie'][0], $extra['cookie'][1]);
+    }
+    if (isset($extra['content_disposition'])) {
+        $response->header('Content-Disposition', $extra['content_disposition']);
+    }
     return $response->json(['handler' => 'ran'], 200);
 };
 foreach (array_keys($GLOBALS['MW_CASES']) as $id) {
@@ -274,6 +285,13 @@ PHP;
             foreach ($then['headers_absent'] ?? [] as $name) {
                 $this->assertNull(self::header($reply, $name), "{$where}: present {$name}");
             }
+            $cookieNames = array_map(
+                static fn(string $v): string => trim(explode('=', $v, 2)[0]),
+                $reply['headers']['set-cookie'] ?? []
+            );
+            foreach ($then['cookies_present'] ?? [] as $name) {
+                $this->assertContains($name, $cookieNames, "{$where}: no Set-Cookie for {$name}");
+            }
             if (!empty($then['logged'])) {
                 usleep(100_000);
                 $wanted = self::PROBE_CLASS[$scope] . '.' . $case['given']['phase'] . 'Probe';
@@ -290,7 +308,7 @@ PHP;
         $fixture = json_decode((string) file_get_contents(self::FIXTURE), true);
         $this->assertStringContainsString('tina4-php/tests/fixtures/middleware_contract.json', implode("\n", $fixture['_comment']));
         $this->assertSame(['route', 'global', 'pre_match'], $fixture['scopes']);
-        $this->assertCount(22, self::cases());
+        $this->assertCount(23, self::cases());
     }
 
     // ── before-hook-result-table ────────────────────────────────────────────
@@ -405,5 +423,10 @@ PHP;
     public function testMwA08AnAfterHookReplacesTheResponseAfterItsOwnBeforeHookRefused(): void
     {
         $this->runCase('MW-A08');
+    }
+
+    public function testMwA09AClean500FromAnAfterHookKeepsTheFieldsTheRequestSetAndDropsTheFailedBodys(): void
+    {
+        $this->runCase('MW-A09');
     }
 }
