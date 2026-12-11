@@ -26,7 +26,7 @@ Central plan and contract: `tina4-documentation/plan/v3/decisions/ADR-0046.md`,
 ## Tests (real, no doubles)
 - [x] child servers over loopback; blocking middleware; reserved-path boot refusal
 - [x] real lab PostgreSQL + MySQL: reachable, closed port, blackhole listener, frozen proxy, `pg_sleep`
-- [x] mutation proof per guard: 32 mutants, all RED (table in the PR)
+- [x] mutation proof per guard: 33 mutants, all RED (table in the PR)
 - [ ] CI green on the PR
 
 ## Bugs
@@ -38,5 +38,8 @@ Central plan and contract: `tina4-documentation/plan/v3/decisions/ADR-0046.md`,
 - 6b315d30  health: make three contract cases able to fail
 - ccddde77  merge origin/v3
 - 4ff8f7a4  database: move the PostgreSQL readiness probe into its own trait (metrics gate)
+- 6a9baf8c  app: keep App's health constants loadable without the autoloader
+- 40726bcc  merge origin/v3 (ADR-0045, ADR-0119)
+- 312e9c2c  health: speak the ADR-0045 hook protocol in the contract fixture app
 
 ## Status: In Progress
