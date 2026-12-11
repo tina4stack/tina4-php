@@ -42,5 +42,6 @@ Central plan and contract: `tina4-documentation/plan/v3/decisions/ADR-0046.md`,
 - 40726bcc  merge origin/v3 (ADR-0045, ADR-0119)
 - 312e9c2c  health: speak the ADR-0045 hook protocol in the contract fixture app
 - c52fffaf  merge origin/v3 (ADR-0064/0097/0037: COEP, ModelCollection fixture)
+- 4262631c  merge origin/v3 (ADR-0047 graceful shutdown; App.php conflict resolved: both boot errors caught, both constructor lines kept)
 
 ## Status: In Progress
