@@ -334,4 +334,19 @@ class PdoFirebirdAdapter implements DatabaseAdapter
     {
         return FirebirdAdapter::parseFirebirdConnection($input, $this->username, $this->password);
     }
+
+    /**
+     * One `SELECT 1 FROM RDB$DATABASE` round trip on this connection; throws when the server cannot
+     * answer (ADR-0046 readiness). Neither ext-interbase nor
+     * PDO_Firebird exposes a statement timeout, so only the connect (a bounded
+     * TCP pre-flight) is held to the budget.
+     *
+     * @param float $seconds The time the probe may take
+     * @return void
+     * @throws \Throwable When the server cannot answer
+     */
+    public function readinessProbe(float $seconds): void
+    {
+        $this->fetchOne('SELECT 1 FROM RDB$DATABASE');
+    }
 }

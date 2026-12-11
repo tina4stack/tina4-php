@@ -249,6 +249,31 @@ class MSSQLAdapter implements DatabaseAdapter
         return $options;
     }
 
+    /**
+     * One `SELECT 1` round trip on this connection; throws when the server cannot
+     * answer (ADR-0046 readiness). Under ext-sqlsrv the statement carries
+     * QueryTimeout, the driver's own client-side timer, set to the budget rounded
+     * up to whole seconds; PDO dblib has no statement timeout, so there the
+     * connect is the only bounded part.
+     *
+     * @param float $seconds The time the probe may take
+     * @return void
+     * @throws \Throwable When the server cannot answer
+     */
+    public function readinessProbe(float $seconds): void
+    {
+        $this->ensureOpen();
+        if ($this->driver !== 'sqlsrv') {
+            $this->fetchOne('SELECT 1');
+            return;
+        }
+        $statement = @sqlsrv_query($this->db, 'SELECT 1', [], ['QueryTimeout' => max(1, (int) ceil($seconds))]);
+        if ($statement === false) {
+            throw new \RuntimeException('MSSQLAdapter: the readiness probe failed');
+        }
+        sqlsrv_free_stmt($statement);
+    }
+
     public function close(): void
     {
         if ($this->db !== null) {

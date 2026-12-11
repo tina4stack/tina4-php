@@ -24,8 +24,8 @@
  * on base+1000 (Server::start wires this internally, gated on those exact two
  * conditions; nothing here has to reproduce that logic).
  *
- * /health is auto-registered by App::__construct (registerHealthCheck()), so
- * no route file is needed to prove "the AI port serves the same app".
+ * /health is answered by the dispatcher's system tier (ADR-0046, Tina4\Health),
+ * so no route file is needed to prove "the AI port serves the same app".
  *
  * Usage:
  *   php dual_port_server.php <port>
