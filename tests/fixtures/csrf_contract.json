@@ -1,0 +1,315 @@
+{
+  "_comment": [
+    "The CSRF contract: ONE answer key, four frameworks. Feature 37.",
+    "",
+    "CSRF protection uses a signed formToken (a JWT) delivered in the form body or",
+    "the X-Form-Token header and validated on state-changing writes by CsrfMiddleware.",
+    "This fixture pins the behaviour every framework must share after the CSRF-DEC-01",
+    "(secret fail-closed) and CSRF-DEC-02 (env auto-wire + session-bind + type=form)",
+    "owner decisions - see tina4-documentation/plan/v3/OWNER-DECISIONS.md (Batch 1) and",
+    "tina4-documentation/plan/v3/features/037-csrf-protection.md.",
+    "",
+    "Each invariant names a REAL suite file per framework and a list of case names.",
+    "The four suites carry the SAME case names in each language's own idiom (Python",
+    "snake_case method, PHP testPascalCase method, Ruby it-description, Node assert",
+    "label), which scripts/audit-contract-fixtures.py normalises and matches. Python",
+    "is the REFERENCE implementation; the shapes asserted here are the canonical ones",
+    "the other three move to. Real HS256, real Request pipeline, real Frond token",
+    "generation, real sessions - NO MOCKS.",
+    "",
+    "Version 3 (ADR-0119, accepted 2026-12-08 with the response-cache rule, ships in",
+    "3.13.171): a visitor with no session gets a form token bound to a signed CSRF",
+    "cookie instead of a stored session. csrf_cookie below is executable data: each",
+    "framework carries a byte-identical copy of this file in its own fixtures folder",
+    "and its runner reads the cookie name, the attributes and the known answer from it.",
+    "The csrf-anon-* and csrf-cookie-* cases run against a REAL HTTP server with real",
+    "cookies on real requests."
+  ],
+  "version": 3,
+  "decided": "2026-12-08",
+  "feature": "37 - CSRF protection",
+  "csrf_cookie": {
+    "adr": "ADR-0119",
+    "name": "tina4_csrf",
+    "attributes": ["Path=/", "HttpOnly", "SameSite=Lax"],
+    "secure": "Secure is added when the request is HTTPS (its own scheme, or X-Forwarded-Proto from a trusted proxy), and only then",
+    "lifetime": "the browser session: no Max-Age and no Expires",
+    "value": "32 bytes from the platform's secure random source, base64url without padding (43 characters)",
+    "cookie": "<value>.<signature>, signature = base64url without padding of HMAC-SHA256(TINA4_SECRET, \"tina4-csrf-cookie|\" + value)",
+    "binding_claim": "csrf_cookie",
+    "binding": "base64url without padding of HMAC-SHA256(TINA4_SECRET, \"tina4-csrf-binding|\" + value); the token never carries the value itself",
+    "cache_control": "no-store",
+    "known_answer": {
+      "secret": "csrf-cookie-known-answer-secret-0123456789",
+      "value": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "cookie": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8.WKUNH_Pyi10J98pX6Gr4SzFHv6W1Mg1o-iEqDy_1M-U",
+      "binding": "HuZZnEPCZW_NZNXhmKHim7_XEdUZJlIXylDlG7q0T44"
+    }
+  },
+  "invariants": [
+    {
+      "id": "csrf-no-default-secret",
+      "adr": "SEC-01 / CSRF-DEC-01",
+      "rule": "With TINA4_SECRET unset the CSRF middleware fails CLOSED: a formToken forged with the retired public 'tina4-default-secret', AND one forged with the blank '' key, are both REJECTED 403. There is no shipped named default, and a blank HMAC key is publicly reproducible, so no token can be trusted when the secret is blank.",
+      "why": "The formToken doubles as a write-route auth credential, so a forgeable token is a CSRF bypass AND an auth bypass. PHP shipped a live 'tina4-default-secret' fallback (plus an $_ENV mutation that poisoned the whole process JWT secret); Node's generator signed with 'tina4-default-secret' while its validator used '' - legit tokens rejected AND ''-forged tokens accepted. Both are closed here.",
+      "suites": {
+        "ruby": "spec/csrf_middleware_spec.rb",
+        "python": "tests/test_csrf_middleware.py",
+        "php": "tests/CsrfMiddlewareTest.php",
+        "nodejs": "test/csrfMiddleware.test.ts"
+      },
+      "cases": [
+        "forged default secret token is rejected",
+        "forged blank secret token is rejected"
+      ]
+    },
+    {
+      "id": "csrf-frond-token-validates",
+      "adr": "CSRF-DEC-01",
+      "rule": "A formToken produced by the REAL Frond generator ({{ form_token() }}) with TINA4_SECRET set validates and passes the middleware. Generator and validator resolve the SAME fail-closed secret, so a legitimately-rendered token is never self-rejected.",
+      "why": "Node's generator/validator secret split rejected legitimately-rendered tokens (a self-inflicted 403 for real users), and PHP's generator signed with the wrong value entirely. The positive case proves the generator and validator agree.",
+      "suites": {
+        "ruby": "spec/csrf_middleware_spec.rb",
+        "python": "tests/test_csrf_middleware.py",
+        "php": "tests/CsrfMiddlewareTest.php",
+        "nodejs": "test/csrfMiddleware.test.ts"
+      },
+      "cases": [
+        "a frond emitted form token passes csrf"
+      ]
+    },
+    {
+      "id": "csrf-type-must-be-form",
+      "adr": "CSRF-DEC-02",
+      "rule": "The token's type claim MUST be \"form\". A validly-signed but non-form JWT (e.g. an auth/session token) presented in the formToken slot is REJECTED 403 even though its signature verifies.",
+      "why": "Without the type check any valid JWT was accepted in the formToken slot, widening the credential that satisfies a write. Enforcing type==form scopes the formToken to its purpose.",
+      "suites": {
+        "ruby": "spec/csrf_middleware_spec.rb",
+        "python": "tests/test_csrf_middleware.py",
+        "php": "tests/CsrfMiddlewareTest.php",
+        "nodejs": "test/csrfMiddleware.test.ts"
+      },
+      "cases": [
+        "a non form jwt in the form token slot is rejected"
+      ]
+    },
+    {
+      "id": "csrf-session-binding",
+      "adr": "CSRF-DEC-02",
+      "rule": "When the token carries a session_id and the request session's id differs, the write is REJECTED 403. A token minted for one session cannot be replayed against another.",
+      "why": "A signed nonce with no session binding rests entirely on secret secrecy; binding the token to the session defeats cross-session replay.",
+      "suites": {
+        "ruby": "spec/csrf_middleware_spec.rb",
+        "python": "tests/test_csrf_middleware.py",
+        "php": "tests/CsrfMiddlewareTest.php",
+        "nodejs": "test/csrfMiddleware.test.ts"
+      },
+      "cases": [
+        "a token bound to a foreign session is rejected"
+      ]
+    },
+    {
+      "id": "csrf-safe-methods-skipped",
+      "adr": "CSRF-DEC-02",
+      "rule": "GET, HEAD and OPTIONS are safe methods and skip CSRF validation entirely - a GET with no token passes.",
+      "why": "CSRF gates state change; safe methods do not change state and must never be blocked for lacking a token.",
+      "suites": {
+        "ruby": "spec/csrf_middleware_spec.rb",
+        "python": "tests/test_csrf_middleware.py",
+        "php": "tests/CsrfMiddlewareTest.php",
+        "nodejs": "test/csrfMiddleware.test.ts"
+      },
+      "cases": [
+        "a safe get request skips csrf"
+      ]
+    },
+    {
+      "id": "csrf-write-methods-gated",
+      "adr": "CSRF-DEC-02",
+      "rule": "POST, PUT, PATCH and DELETE are gated: a write with no formToken is REJECTED 403.",
+      "why": "State-changing methods are exactly what CSRF must protect; a missing token is a failed check, not a pass.",
+      "suites": {
+        "ruby": "spec/csrf_middleware_spec.rb",
+        "python": "tests/test_csrf_middleware.py",
+        "php": "tests/CsrfMiddlewareTest.php",
+        "nodejs": "test/csrfMiddleware.test.ts"
+      },
+      "cases": [
+        "a post without a token is rejected"
+      ]
+    },
+    {
+      "id": "csrf-noauth-still-gated",
+      "adr": "CSRF-DEC-03",
+      "rule": "A public write route (@noauth / ->noAuth() / .no_auth / noAuth:true) is STILL CSRF-gated: a POST with no form token is rejected 403, and the same route carrying a valid form token passes. @noauth controls IDENTITY (who), CSRF controls ORIGIN (did our own form send it) - they are orthogonal.",
+      "why": "#265: @noauth also turned CSRF off, so a public form (contact, sign-up) could not be BOTH open to anonymous visitors AND protected against cross-site posts. A form token is session-bound, signed and nonce-unique, so an anonymous visitor's rendered form validates; @noauth no longer skips the check. Supersedes csrf-noauth-exempt.",
+      "supersedes": "csrf-noauth-exempt",
+      "suites": {
+        "ruby": "spec/csrf_middleware_spec.rb",
+        "python": "tests/test_csrf_middleware.py",
+        "php": "tests/CsrfMiddlewareTest.php",
+        "nodejs": "test/csrfMiddleware.test.ts"
+      },
+      "cases": [
+        "a noauth write route without a token is rejected",
+        "a noauth write route with a valid form token passes"
+      ]
+    },
+    {
+      "id": "csrf-no-csrf-exempt",
+      "adr": "CSRF-DEC-03",
+      "rule": "A route that explicitly opts out with @no_csrf() / ->noCsrf() / .no_csrf / noCsrf:true skips CSRF even with no token - the escape hatch for server-to-server endpoints (webhooks, callbacks) that carry no browser session and so have no cross-site-forgery surface.",
+      "why": "With @noauth no longer skipping CSRF (csrf-noauth-still-gated), a public webhook that legitimately carries no form token needs an explicit opt-out or it would regress to 403 when TINA4_CSRF=true. @no_csrf is that opt-out; pair it with @noauth for a public webhook.",
+      "suites": {
+        "ruby": "spec/csrf_middleware_spec.rb",
+        "python": "tests/test_csrf_middleware.py",
+        "php": "tests/CsrfMiddlewareTest.php",
+        "nodejs": "test/csrfMiddleware.test.ts"
+      },
+      "cases": [
+        "a no csrf write route skips csrf"
+      ]
+    },
+    {
+      "id": "csrf-bearer-exempt",
+      "adr": "CSRF-DEC-02",
+      "rule": "A request with a valid Authorization: Bearer JWT skips CSRF - an API client authenticating per-request is not subject to the cookie-replay attack CSRF defends against.",
+      "why": "CSRF is a browser/cookie attack; a Bearer-authenticated API client supplies its own credential each call and cannot be CSRF'd.",
+      "suites": {
+        "ruby": "spec/csrf_middleware_spec.rb",
+        "python": "tests/test_csrf_middleware.py",
+        "php": "tests/CsrfMiddlewareTest.php",
+        "nodejs": "test/csrfMiddleware.test.ts"
+      },
+      "cases": [
+        "a valid bearer token skips csrf"
+      ]
+    },
+    {
+      "id": "csrf-api-key-exempt",
+      "adr": "ADR-0115",
+      "rule": "A write authenticated by TINA4_API_KEY sent as Authorization: Bearer skips CSRF, as a valid Bearer JWT does: the caller presents its credential on every call and no cookie is involved. A Bearer value that is not the key (and not a valid token) earns no exemption, and the request never reaches the handler (ADR-0116). OWED (checked 2026-12-05): all four csrf-and-route-guards suites carry both checks, but the wrong-key test shares no wording across the four names (Python, PHP and Node: 'a wrong API key does not skip the form token check'; Ruby: 'does not skip the check with a wrong key'), and PHP and Node send the key to a public write only.",
+      "why": "CSRF guards browser writes that ride a cookie. A request carrying the deployment's API key in its own header is not a browser request.",
+      "proposed_cases": [
+        {"name": "the api key as bearer skips csrf", "given": "TINA4_CSRF=true, TINA4_API_KEY set and a secured POST route", "when": "the POST carries Authorization: Bearer <TINA4_API_KEY> and no form token", "then": "the write passes (not 403)"},
+        {"name": "a wrong api key earns no csrf exemption", "given": "TINA4_CSRF=true, TINA4_API_KEY set and a secured POST route", "when": "the POST carries Authorization: Bearer with a different value and no form token", "then": "the write is refused (401 or 403), never 200"}
+      ]
+    },
+    {
+      "id": "csrf-query-token-rejected",
+      "adr": "CSRF-DEC-02",
+      "rule": "A formToken presented in the URL query string is REJECTED 403 - a token in the URL leaks through logs, referers and history.",
+      "why": "A URL query is logged and shared; accepting a token there would leak the credential. The token must ride the body or the X-Form-Token header only.",
+      "suites": {
+        "ruby": "spec/csrf_middleware_spec.rb",
+        "python": "tests/test_csrf_middleware.py",
+        "php": "tests/CsrfMiddlewareTest.php",
+        "nodejs": "test/csrfMiddleware.test.ts"
+      },
+      "cases": [
+        "a form token in the query string is rejected"
+      ]
+    },
+    {
+      "id": "csrf-env-attach",
+      "adr": "CSRF-DEC-02",
+      "rule": "CSRF is OFF by default (the middleware is NOT attached, so a default app has no CSRF gate); setting TINA4_CSRF=true (or 1/yes/on) ATTACHES CsrfMiddleware at boot so every write is gated. The env flag is the switch - it is no longer inert.",
+      "why": "Before this the flag was read only AFTER a manual attach, so TINA4_CSRF=true alone did nothing and the docstrings claimed protection a default app did not have. Now the flag genuinely controls attachment.",
+      "suites": {
+        "ruby": "spec/csrf_middleware_spec.rb",
+        "python": "tests/test_csrf_middleware.py",
+        "php": "tests/CsrfMiddlewareTest.php",
+        "nodejs": "test/csrfMiddleware.test.ts"
+      },
+      "cases": [
+        "csrf is off by default",
+        "csrf true attaches the middleware"
+      ]
+    },
+    {
+      "id": "csrf-403-envelope",
+      "adr": "CSRF-DEC-02",
+      "rule": "Every CSRF rejection is an HTTP 403 whose JSON body carries the CSRF_INVALID code. The rejection envelope is identical across the four frameworks.",
+      "why": "A real client must be able to recognise a CSRF failure by one stable code and status regardless of the framework serving it.",
+      "suites": {
+        "ruby": "spec/csrf_middleware_spec.rb",
+        "python": "tests/test_csrf_middleware.py",
+        "php": "tests/CsrfMiddlewareTest.php",
+        "nodejs": "test/csrfMiddleware.test.ts"
+      },
+      "cases": [
+        "the rejection body is the csrf invalid envelope"
+      ]
+    },
+    {
+      "id": "csrf-anon-cookie-issued",
+      "adr": "ADR-0119 (1, 3)",
+      "rule": "When form_token() renders for a visitor with no session, the response sets the csrf_cookie: name tina4_csrf, value <value>.<signature> as csrf_cookie.cookie describes, Path=/, HttpOnly, SameSite=Lax, no Max-Age and no Expires, and Secure on an HTTPS request only. The token carries no session_id and a csrf_cookie claim holding the keyed binding, never the value. Nothing is written to the session store and no session cookie is sent. A request that already carries a valid tina4_csrf cookie keeps its value: the token binds to it and no new cookie is set, so a second tab does not break the first. The signature and the binding match csrf_cookie.known_answer.",
+      "why": "Before ADR-0119 an anonymous form page stored one session per new visitor so the token had something to bind to. The signed cookie gives the binding without a server-side write.",
+      "suites": {
+        "ruby": "spec/csrf_cookie_contract_spec.rb",
+        "python": "tests/test_csrf_cookie_contract.py",
+        "php": "tests/CsrfCookieContractTest.php",
+        "nodejs": "test/csrfCookieContract.test.ts"
+      },
+      "cases": [
+        "an anonymous form render sets the signed csrf cookie",
+        "the csrf cookie is secure on an https request",
+        "an anonymous form render stores no session",
+        "a valid csrf cookie is reused not reissued",
+        "the csrf cookie and binding match the known answer"
+      ]
+    },
+    {
+      "id": "csrf-anon-cookie-binding",
+      "adr": "ADR-0119 (2, 5)",
+      "rule": "A write carrying a cookie-bound form token passes only when the request also carries a tina4_csrf cookie whose signature verifies under TINA4_SECRET and whose value matches the token's csrf_cookie binding. A missing cookie, a cookie whose signature does not verify (tampered or unsigned), and another visitor's valid cookie are each refused with the 403 CSRF_INVALID envelope.",
+      "why": "The cookie is the anonymous visitor's half of the binding. An unsigned cookie could be planted by a sibling subdomain; a cookie from another visitor would let one visitor's token be replayed against another.",
+      "suites": {
+        "ruby": "spec/csrf_cookie_contract_spec.rb",
+        "python": "tests/test_csrf_cookie_contract.py",
+        "php": "tests/CsrfCookieContractTest.php",
+        "nodejs": "test/csrfCookieContract.test.ts"
+      },
+      "cases": [
+        "an anonymous form token with its csrf cookie passes",
+        "an anonymous form token without its csrf cookie is rejected",
+        "a tampered csrf cookie is rejected",
+        "an unsigned csrf cookie is rejected",
+        "a csrf cookie from another visitor is rejected"
+      ]
+    },
+    {
+      "id": "csrf-session-wins",
+      "adr": "ADR-0119 (4) / CSRF-DEC-02",
+      "rule": "When the visitor has a session, form_token() binds the token to the session id as before (csrf-session-binding) and the response sets no tina4_csrf cookie.",
+      "why": "A session already gives the token something to bind to; the cookie exists only for visitors without one.",
+      "suites": {
+        "ruby": "spec/csrf_cookie_contract_spec.rb",
+        "python": "tests/test_csrf_cookie_contract.py",
+        "php": "tests/CsrfCookieContractTest.php",
+        "nodejs": "test/csrfCookieContract.test.ts"
+      },
+      "cases": [
+        "a visitor with a session gets a session bound token and no csrf cookie"
+      ]
+    },
+    {
+      "id": "csrf-cookie-page-never-cached",
+      "adr": "ADR-0119 (6) / ADR-0020",
+      "rule": "A response that sets the tina4_csrf cookie or carries a cookie-bound form token is sent with Cache-Control: no-store, replacing any Cache-Control the route set, and the response cache never stores it, even on a route with the response cache attached. The next visitor to the same URL gets a fresh render with its own token.",
+      "why": "Owner amendment 2026-12-08: a stored page would replay one visitor's cookie-bound token to every later visitor, whose forms would then fail with 403.",
+      "suites": {
+        "ruby": "spec/csrf_cookie_contract_spec.rb",
+        "python": "tests/test_csrf_cookie_contract.py",
+        "php": "tests/CsrfCookieContractTest.php",
+        "nodejs": "test/csrfCookieContract.test.ts"
+      },
+      "cases": [
+        "a page that issues the csrf cookie is marked no store",
+        "a page that reuses the csrf cookie is still marked no store",
+        "a page that issues the csrf cookie is never stored by the response cache"
+      ]
+    }
+  ]
+}

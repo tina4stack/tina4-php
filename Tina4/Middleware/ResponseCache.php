@@ -242,9 +242,9 @@ class ResponseCache
         $cache = cache_instance();
         [$request, $out] = $cache->beforeCache($request, $response);
         // Returning the Response OBJECT is what short-circuits
-        // (Middleware::applyHookResult: `$result instanceof Response` wins).
-        // Returning the pair only rebinds and continues, so the handler would
-        // still run and the cache would never save a call. Identity is no help
+        // (Middleware::applyBeforeResult: `$result instanceof Response` wins).
+        // Returning the pair only continues, so the handler would still run
+        // and the cache would never save a call. Identity is no help
         // here -- Response::__invoke() returns $this, so the replayed response
         // IS the one passed in; the stamped X-Cache is the reliable signal.
         if ($out instanceof \Tina4\Response && $cache->headerOf($out, 'X-Cache') === 'HIT') {
@@ -256,13 +256,18 @@ class ResponseCache
     /**
      * Static after-hook counterpart to {@see beforeResponseCache()}.
      *
+     * Stores the response through the singleton and returns nothing, because
+     * an after* hook that keeps the response returns null (ADR-0045 after
+     * table; a returned pair would be a protocol error and a 500).
+     *
      * @param object $request  Tina4 request
      * @param object $response Tina4 response
-     * @return array{0: object, 1: object}
+     * @return null
      */
-    public static function afterResponseCache(object $request, object $response): array
+    public static function afterResponseCache(object $request, object $response): mixed
     {
-        return cache_instance()->afterCache($request, $response);
+        cache_instance()->afterCache($request, $response);
+        return null;
     }
 
     /**
@@ -903,6 +908,12 @@ class ResponseCache
      */
     private function mayStore(object $request, object $response): bool
     {
+        // A page carrying a form token bound to the visitor's CSRF cookie is
+        // never stored, whatever its headers say: every later visitor would be
+        // handed the first visitor's token and get 403 (ADR-0119 s6).
+        if (\Tina4\CsrfCookie::inUse()) {
+            return false;
+        }
         if (in_array('*', $this->varyFields($response), true)) {
             return false;
         }

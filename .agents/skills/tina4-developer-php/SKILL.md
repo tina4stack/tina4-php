@@ -791,6 +791,14 @@ When helping a developer build with Tina4 PHP, always follow these:
    }
    ```
 
+8. **Index every foreign key column yourself: PostgreSQL won't, and Tina4 doesn't.**
+   `$foreignKeys` wires the relationship accessors and stops there: Tina4 writes no
+   index, no `REFERENCES` and no `ON DELETE` clause on any engine. PostgreSQL never indexes a
+   referencing column, even when the constraint is there, so every join on that column and every
+   delete of a parent row scans the whole child table. Put the index in a migration beside the
+   table, and add the constraint there too when the database must refuse orphan rows. The example
+   is in `references/data-and-orm.md`.
+
 ### Authentication — Do It Right, Don't Reach for `->noAuth()`
 
 **Tina4 is secure by default. To protect a route you usually write NOTHING.** GET routes are

@@ -164,18 +164,19 @@ class Frond
     }
 
     /**
-     * The current request's session id, or '' outside a request.
+     * The id of the current request's session when the visitor has one, else ''.
      *
-     * A session that holds nothing is sent no cookie, so the form's own POST
-     * would arrive under a newly minted id and fail its own token. Rendering a
-     * bound token therefore stores a marker, which makes the session persist.
+     * A fresh session (only an id, nothing stored) is not the visitor's session:
+     * it is sent no cookie, so the form's own POST would arrive under another id.
+     * Such a visitor's token is bound to the signed CSRF cookie instead, and
+     * nothing is written to the session store (ADR-0119).
      */
     private static function requestSessionId(): string
     {
         $session = self::$requestSession;
         $sessionId = $session?->getSessionId() ?? '';
         if ($sessionId !== '' && $session->isFresh()) {
-            $session->set('_tina4_csrf', true);
+            return '';
         }
         return $sessionId;
     }
@@ -3931,11 +3932,18 @@ class Frond
                 }
             }
 
-            // Include session_id for CSRF session binding: the request's own
-            // Tina4 session first (the id CsrfMiddleware compares with), then
-            // an id the app set, then PHP's native session.
+            // Bind the token (CSRF-DEC-02, ADR-0119): to the visitor's Tina4
+            // session when it has one; otherwise, during a request, to the signed
+            // tina4_csrf cookie, so an anonymous form page stores no session;
+            // outside a request, to an id the app set, then PHP's native session.
             $sessionId = self::requestSessionId();
             if ($sessionId === '') {
+                $secret = Auth::resolveSecret();
+                $cookieValue = CsrfCookie::bindValue($secret);
+                if ($cookieValue !== null) {
+                    $payload[CsrfCookie::BINDING_CLAIM] = CsrfCookie::binding($cookieValue, $secret);
+                    return Auth::getToken($payload, null, Auth::tokenLifetimeMinutes());
+                }
                 $sessionId = self::$formTokenSessionId;
             }
             if ($sessionId === '' && session_status() === PHP_SESSION_ACTIVE) {
