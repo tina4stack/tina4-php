@@ -50,14 +50,14 @@ class App
      * Probes written against it must keep working when an operator configures a
      * different path, so this is an alias that is only ever added, never moved.
      */
-    public const HEALTH_LEGACY_PATH = Health::HEALTH_ALIAS;
+    public const HEALTH_LEGACY_PATH = '/health';
 
     /**
      * The health path used when TINA4_HEALTH_PATH is unset. Identical in all
      * four frameworks; the under-prefix keeps it clear of an application route
      * that happens to be called /health.
      */
-    public const HEALTH_DEFAULT_PATH = Health::HEALTH_DEFAULT;
+    public const HEALTH_DEFAULT_PATH = '/__health';
 
     /**
      * Legacy env var names that v3.12 retired. Each maps to its new

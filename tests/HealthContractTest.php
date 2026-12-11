@@ -349,6 +349,22 @@ class HealthContractTest extends TestCase
         $this->assertSame([], $this->ready($port, '/ready')[1]['checks']);
     }
 
+    /**
+     * The release job reads the version with a bare `require "Tina4/App.php"`
+     * and no autoloader, so App's class constants may not reach into Health.
+     */
+    public function testAppPhpLoadsWithoutTheAutoloader(): void
+    {
+        $this->assertSame(Health::HEALTH_ALIAS, \Tina4\App::HEALTH_LEGACY_PATH);
+        $this->assertSame(Health::HEALTH_DEFAULT, \Tina4\App::HEALTH_DEFAULT_PATH);
+        $code = 'require ' . var_export(dirname(__DIR__) . '/Tina4/App.php', true) . '; echo \Tina4\App::$VERSION;';
+        $process = proc_open([PHP_BINARY, '-n', '-r', $code], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $out = stream_get_contents($pipes[1]);
+        $err = stream_get_contents($pipes[2]);
+        $this->assertSame(0, proc_close($process), $out . $err);
+        $this->assertSame(\Tina4\App::$VERSION, $out);
+    }
+
     // ── strict-path-validation ──────────────────────────────────────────
 
     public function testEveryInvalidPathInTheFixtureIsRefused(): void
