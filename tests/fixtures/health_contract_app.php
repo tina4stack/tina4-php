@@ -54,26 +54,26 @@ class HealthContractBlockerPre
 {
     public static bool $preMatch = true;
 
-    public static function beforeBlock(Request $request, Response $response): array
+    public static function beforeBlock(Request $request, Response $response): Response
     {
         healthContractHit('pre ' . $request->path);
-        return [$request, $response->text('blocked by middleware', 503)];
+        return $response->text('blocked by middleware', 503);
     }
 
-    public static function afterBlock(Request $request, Response $response): array
+    public static function afterBlock(Request $request, Response $response): Response
     {
         healthContractHit('after ' . $request->path);
-        return [$request, $response];
+        return $response;
     }
 }
 
 /** The same, after route matching. */
 class HealthContractBlockerPost
 {
-    public static function beforeBlock(Request $request, Response $response): array
+    public static function beforeBlock(Request $request, Response $response): Response
     {
         healthContractHit('post ' . $request->path);
-        return [$request, $response->text('blocked by middleware', 503)];
+        return $response->text('blocked by middleware', 503);
     }
 }
 
