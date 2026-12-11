@@ -136,11 +136,11 @@ class RtOpaqueValue
 /** Route middleware whose after hook changes a response a helper already built (RT-B01). */
 class RtAfterStamp
 {
-    public static function afterStamp(Request \$request, Response \$response): array
+    public static function afterStamp(Request \$request, Response \$response): mixed
     {
         \$response->header('X-After', '1');
         \$response->status(202);
-        return [\$request, \$response];
+        return null;
     }
 }
 
