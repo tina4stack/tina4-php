@@ -903,6 +903,12 @@ class ResponseCache
      */
     private function mayStore(object $request, object $response): bool
     {
+        // A page carrying a form token bound to the visitor's CSRF cookie is
+        // never stored, whatever its headers say: every later visitor would be
+        // handed the first visitor's token and get 403 (ADR-0119 s6).
+        if (\Tina4\CsrfCookie::inUse()) {
+            return false;
+        }
         if (in_array('*', $this->varyFields($response), true)) {
             return false;
         }

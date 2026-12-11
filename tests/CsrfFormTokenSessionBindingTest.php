@@ -228,16 +228,16 @@ class CsrfFormTokenSessionBindingTest extends TestCase
         $this->assertSame(200, $victim->post('/bind/save', $own)->status);
     }
 
-    public function testAPageThatWritesNoSessionStillBindsAndKeepsTheSession(): void
+    public function testAPageThatWritesNoSessionBindsToTheCsrfCookie(): void
     {
-        // Nothing else stores the session on /bind/fresh, so without a marker it
-        // would send no cookie, and the visitor's own POST would arrive under a
-        // new id and be refused.
+        // Nothing stores a session on /bind/fresh, so the token is bound to the
+        // signed tina4_csrf cookie instead (ADR-0119): the visitor's own POST
+        // passes and nobody else's does, and no session is stored.
         $visitor = $this->browser();
         $other = $this->browser();
         $token = $this->renderedToken($visitor, '/bind/fresh');
-        $this->assertArrayHasKey('tina4_session', $visitor->cookies, 'rendering a bound token must leave a session cookie');
-        $this->assertSame($visitor->cookies['tina4_session'], $this->claims($token)['session_id'] ?? null);
+        $this->assertSame(['tina4_csrf'], array_keys($visitor->cookies), 'no session is stored for the form');
+        $this->assertArrayNotHasKey('session_id', $this->claims($token));
         $other->get('/bind/login');
 
         $this->assertSame(200, $visitor->post('/bind/save', $token)->status);

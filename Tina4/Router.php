@@ -1897,9 +1897,15 @@ class Router
     private static function dispatchWithFormTokenSession(Request $request, Response $response, ?Session $session): Response
     {
         $outer = Frond::setRequestSession($session);
+        $outerCsrfCookie = CsrfCookie::beginRequest($request);
         try {
-            return self::withSecurityHeaders($request, self::dispatchInner($request, $response));
+            $result = self::withSecurityHeaders($request, self::dispatchInner($request, $response));
+            // After every after-hook, so a Cache-Control a route or middleware
+            // set cannot reopen a page carrying a cookie-bound token (ADR-0119).
+            CsrfCookie::apply($request, $result, Auth::resolveSecret());
+            return $result;
         } finally {
+            CsrfCookie::endRequest($outerCsrfCookie);
             Frond::setRequestSession($outer);
         }
     }
