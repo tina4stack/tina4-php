@@ -396,6 +396,8 @@ class Middleware
     public static function reset(): void
     {
         self::$globalMiddleware = [];
+        // The CORS policy App::start() resolved goes with its registration.
+        Middleware\CorsMiddleware::forgetPolicy();
     }
 
     /**

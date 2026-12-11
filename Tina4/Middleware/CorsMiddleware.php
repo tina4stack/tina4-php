@@ -29,8 +29,16 @@ use Tina4\Response;
  *   TINA4_CORS_ORIGINS  — comma-separated allowed origins (default: EMPTY = deny)
  *   TINA4_CORS_METHODS  — comma-separated allowed methods (default: "GET,POST,PUT,PATCH,DELETE,OPTIONS")
  *   TINA4_CORS_HEADERS  — comma-separated allowed headers (default: "Content-Type,Authorization,X-Request-ID")
+ *   TINA4_CORS_EXPOSE_HEADERS — response headers browser code may read (default: "X-Request-ID")
  *   TINA4_CORS_MAX_AGE  — preflight cache duration in seconds (default: "86400")
- *   TINA4_CORS_CREDENTIALS — allow credentials (default: "false"); never sent with a wildcard origin
+ *   TINA4_CORS_CREDENTIALS — allow credentials (default: "false"); never with a wildcard origin
+ *
+ * ONE POLICY, RESOLVED AT STARTUP (ADR-0048). App::start() calls attachFromEnv():
+ * the six settings are validated once, after .env is loaded, and a value that
+ * cannot work throws CorsConfigError naming it - '*' with credentials names
+ * both settings. The middleware is registered then, as Python, Ruby and Node
+ * always have, so a default app needs no Router::use(). Every request uses that
+ * one policy; changing the environment afterwards changes nothing.
  *
  * DENY BY DEFAULT (ADR-0018). With TINA4_CORS_ORIGINS unset, NO
  * Access-Control-Allow-Origin is emitted and the browser's own CORS check
@@ -48,8 +56,9 @@ use Tina4\Response;
  * CORS check treats "*" as a literal (not a wildcard) once the request's
  * credentials mode is "include", so Access-Control-Allow-Origin: * together
  * with Access-Control-Allow-Credentials: true is rejected by every browser.
- * The wildcard wins and credentials are dropped with an actionable warning,
- * rather than shipping a pair no browser accepts.
+ * The resolved policy refuses the pair at startup; an instance built by hand
+ * with it still never emits it - the wildcard wins and credentials are dropped
+ * with an actionable warning.
  *
  * VARY: ORIGIN whenever the ACAO value is COMPUTED from the request's Origin,
  * i.e. whenever an allow-list is configured, on a MISS as well as a match.
@@ -78,9 +87,28 @@ class CorsMiddleware
      */
     private static array $warned = [];
 
+    /**
+     * The policy App::start() resolved (attachFromEnv), or null before any start.
+     * beforeCors() uses it for every request (ADR-0048).
+     */
+    private static ?self $resolved = null;
+
+    /**
+     * Under the forking socket server, the directory the serving process and its
+     * request children share the reason ledger through; null otherwise.
+     */
+    private static ?string $sharedLedger = null;
+    private static int $sharedLedgerOwner = 0;
+
+    private const TRUE_VALUES = ['true', '1', 'yes', 'on'];
+    private const FALSE_VALUES = ['false', '0', 'no', 'off'];
+    private const MAX_AGE_LIMIT = 9007199254740991; // the largest integer every runtime holds exactly
+    private const TOKEN = '/^[!#$%&\'*+.^_`|~0-9A-Za-z-]+$/';
+
     private readonly string $allowedOrigins;
     private readonly string $allowedMethods;
     private readonly string $allowedHeaders;
+    private readonly string $exposeHeaders;
     private readonly int $maxAge;
     private readonly bool $credentials;
 
@@ -90,15 +118,229 @@ class CorsMiddleware
         ?string $headers = null,
         ?int $maxAge = null,
         ?bool $credentials = null,
+        ?string $exposeHeaders = null,
     ) {
+        // Built by hand, or from the environment as it stands, unvalidated:
+        // the server's own policy comes from resolvePolicy() instead.
         // Default is EMPTY, not "*" — deny by default (ADR-0018).
         $this->allowedOrigins = $origins ?? DotEnv::getEnv('TINA4_CORS_ORIGINS', '');
         $this->allowedMethods = $methods ?? DotEnv::getEnv('TINA4_CORS_METHODS', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
         $this->allowedHeaders = $headers ?? DotEnv::getEnv('TINA4_CORS_HEADERS', 'Content-Type,Authorization,X-Request-ID');
+        $this->exposeHeaders = $exposeHeaders ?? implode(', ', array_values(array_filter(
+            array_map('trim', explode(',', (string) DotEnv::getEnv('TINA4_CORS_EXPOSE_HEADERS', 'X-Request-ID'))),
+            static fn($h) => $h !== ''
+        )));
         $this->maxAge = $maxAge ?? (int)DotEnv::getEnv('TINA4_CORS_MAX_AGE', '86400');
         $credentialsEnv = DotEnv::getEnv('TINA4_CORS_CREDENTIALS', 'false');
         $this->credentials = $credentials ?? in_array(strtolower((string)$credentialsEnv), ['true', '1', 'yes'], true);
     }
+
+    /**
+     * Read and validate the six TINA4_CORS_* settings into one policy (ADR-0048).
+     *
+     * An unset key, or one that is empty, takes its default. A list takes a
+     * comma-separated string or a JSON array of strings; an empty entry is an
+     * error, never dropped. Origins are stored as scheme://host[:port].
+     *
+     * @throws CorsConfigError naming the setting when a value cannot work
+     */
+    public static function resolvePolicy(): self
+    {
+        $raw = static function (string $key): ?string {
+            $value = DotEnv::getEnv($key);
+            return ($value === null || trim($value) === '') ? null : $value;
+        };
+
+        $origins = [];
+        if (($value = $raw('TINA4_CORS_ORIGINS')) !== null) {
+            foreach (self::settingList('TINA4_CORS_ORIGINS', $value) as $entry) {
+                $origin = self::configuredOrigin($entry);
+                if ($origin === null) {
+                    throw new CorsConfigError(
+                        "TINA4_CORS_ORIGINS entry '{$entry}' is not an origin: write it as scheme://host[:port] "
+                        . "(http or https, no path, query or wildcard host), or null, or '*' on its own."
+                    );
+                }
+                if (!in_array($origin, $origins, true)) {
+                    $origins[] = $origin;
+                }
+            }
+            if (in_array('*', $origins, true) && count($origins) > 1) {
+                throw new CorsConfigError(
+                    "TINA4_CORS_ORIGINS='{$value}' is not valid: '*' allows every origin and must be the only "
+                    . "entry. List the origins, or use '*' alone."
+                );
+            }
+        }
+
+        $tokens = static function (string $key, string $default, string $what) use ($raw): string {
+            $value = $raw($key);
+            if ($value === null) {
+                return $default;
+            }
+            $unique = [];
+            foreach (self::settingList($key, $value) as $item) {
+                if (!preg_match(self::TOKEN, $item) || ($key === 'TINA4_CORS_EXPOSE_HEADERS' && $item === '*')) {
+                    throw new CorsConfigError("{$key} entry '{$item}' is not {$what}.");
+                }
+                foreach ($unique as $seen) {
+                    if (strcasecmp($seen, $item) === 0) {
+                        continue 2;
+                    }
+                }
+                $unique[] = $item;
+            }
+            return implode($key === 'TINA4_CORS_EXPOSE_HEADERS' ? ', ' : ',', $unique);
+        };
+
+        $methods = $tokens('TINA4_CORS_METHODS', 'GET,POST,PUT,PATCH,DELETE,OPTIONS', 'an HTTP method name');
+        $headers = $tokens('TINA4_CORS_HEADERS', 'Content-Type,Authorization,X-Request-ID', 'a header name');
+        $expose = $tokens('TINA4_CORS_EXPOSE_HEADERS', 'X-Request-ID', "a header name ('*' is not accepted here)");
+
+        $credentials = false;
+        if (($value = $raw('TINA4_CORS_CREDENTIALS')) !== null) {
+            $flag = strtolower(trim($value));
+            if (!in_array($flag, [...self::TRUE_VALUES, ...self::FALSE_VALUES], true)) {
+                throw new CorsConfigError("TINA4_CORS_CREDENTIALS='{$value}' is not valid: set it to true or false.");
+            }
+            $credentials = in_array($flag, self::TRUE_VALUES, true);
+        }
+
+        $maxAge = 86400;
+        if (($value = $raw('TINA4_CORS_MAX_AGE')) !== null) {
+            $digits = trim($value);
+            if (!preg_match('/^[0-9]+$/', $digits) || strlen(ltrim($digits, '0')) > 16
+                || (int) $digits > self::MAX_AGE_LIMIT) {
+                throw new CorsConfigError(
+                    "TINA4_CORS_MAX_AGE='{$value}' is not valid: set it to a whole number of seconds, 0 or more."
+                );
+            }
+            $maxAge = (int) $digits;
+        }
+
+        if ($credentials && $origins === ['*']) {
+            throw new CorsConfigError(
+                "TINA4_CORS_ORIGINS='*' with TINA4_CORS_CREDENTIALS=true cannot work: the Fetch Standard refuses "
+                . 'Access-Control-Allow-Origin: * on a credentialed request. List the exact origins instead, e.g. '
+                . 'TINA4_CORS_ORIGINS=https://app.example.com, or set TINA4_CORS_CREDENTIALS=false.'
+            );
+        }
+
+        return new self(implode(',', $origins), $methods, $headers, $maxAge, $credentials, $expose);
+    }
+
+    /**
+     * Resolve the policy and register the middleware: called by App::start(), so
+     * a default app applies CORS with no Router::use() (ADR-0048). Idempotent.
+     *
+     * @throws CorsConfigError naming the setting when a value cannot work
+     */
+    public static function attachFromEnv(): void
+    {
+        self::$resolved = self::resolvePolicy();
+        \Tina4\Middleware::use(self::class);
+    }
+
+    /** Forget the resolved policy (Middleware::reset(), for tests). */
+    public static function forgetPolicy(): void
+    {
+        self::$resolved = null;
+    }
+
+    /**
+     * A list setting: a JSON array of strings, or a comma-separated string.
+     *
+     * @return list<string>
+     */
+    private static function settingList(string $key, string $value): array
+    {
+        $text = trim($value);
+        if (str_starts_with($text, '[')) {
+            $items = json_decode($text, true);
+            if (!is_array($items) || !array_is_list($items) || array_filter($items, static fn($i) => !is_string($i)) !== []) {
+                throw new CorsConfigError("{$key}='{$value}' is not valid: a list in [...] must be a JSON array of strings.");
+            }
+        } else {
+            $items = explode(',', $text);
+        }
+        $items = array_map('trim', $items);
+        if (in_array('', $items, true)) {
+            throw new CorsConfigError("{$key}='{$value}' is not valid: it has an empty entry. Remove the extra comma.");
+        }
+        return $items;
+    }
+
+    /** scheme://host[:port] for a configured origin, '*' or 'null', or null when it is not one. */
+    private static function configuredOrigin(string $entry): ?string
+    {
+        if ($entry === '*' || $entry === 'null') {
+            return $entry;
+        }
+        if (str_contains($entry, '*') || str_contains($entry, '?') || str_contains($entry, '#')) {
+            return null;
+        }
+        $parts = parse_url($entry);
+        if (!is_array($parts) || !isset($parts['scheme'], $parts['host'])) {
+            return null;
+        }
+        $scheme = strtolower($parts['scheme']);
+        if (!in_array($scheme, ['http', 'https'], true) || isset($parts['user']) || isset($parts['pass'])
+            || !in_array($parts['path'] ?? '', ['', '/'], true) || $parts['host'] === ''
+            || !str_starts_with(strtolower($entry), $scheme . '://')) {
+            return null;
+        }
+        $host = strtolower($parts['host']);
+        $port = $parts['port'] ?? null;
+        if ($port === null || ($scheme === 'http' && $port === 80) || ($scheme === 'https' && $port === 443)) {
+            return "{$scheme}://{$host}";
+        }
+        return "{$scheme}://{$host}:{$port}";
+    }
+
+    /**
+     * Share the reason ledger with forked request children (ADR-0066 s5).
+     *
+     * Tina4's socket server forks a child per request, and a child's memory dies
+     * with it, so an in-memory ledger warned once per REQUEST. The serving
+     * process makes one private directory before it forks; a child records a
+     * reason there by creating a file named after it, exclusively, so exactly
+     * one child logs each reason. It holds at most one file per reason and never
+     * an origin, and the serving process removes it when it stops.
+     */
+    public static function shareLedgerAcrossForks(): void
+    {
+        $dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'tina4-cors-ledger-' . getmypid() . '-' . bin2hex(random_bytes(6));
+        if (!@mkdir($dir, 0700)) {
+            return; // the in-memory ledger still bounds each child
+        }
+        foreach (array_keys(self::$warned) as $reason) {
+            @touch($dir . DIRECTORY_SEPARATOR . $reason);
+        }
+        self::$sharedLedger = $dir;
+        self::$sharedLedgerOwner = getmypid();
+    }
+
+    /** Remove the shared ledger; only the serving process that made it does. */
+    public static function releaseSharedLedger(): void
+    {
+        $dir = self::$sharedLedger;
+        if ($dir === null || getmypid() !== self::$sharedLedgerOwner) {
+            return;
+        }
+        foreach (self::REASON_KEYS as $reason) {
+            @unlink($dir . DIRECTORY_SEPARATOR . $reason);
+        }
+        @rmdir($dir);
+        self::$sharedLedger = null;
+    }
+
+    /** The shared ledger directory, or null when this process does not fork. */
+    public static function sharedLedgerPath(): ?string
+    {
+        return self::$sharedLedger;
+    }
+
+    private const REASON_KEYS = ['unconfigured', 'denied', 'wildcard-credentials'];
 
     /**
      * Reset the warn-once ledger. Test-only seam so one test's warning does not
@@ -109,6 +351,11 @@ class CorsMiddleware
     public static function resetWarnings(): void
     {
         self::$warned = [];
+        if (self::$sharedLedger !== null) {
+            foreach (self::REASON_KEYS as $reason) {
+                @unlink(self::$sharedLedger . DIRECTORY_SEPARATOR . $reason);
+            }
+        }
     }
 
     /**
@@ -119,7 +366,15 @@ class CorsMiddleware
      */
     public static function warnedReasons(): array
     {
-        return array_keys(self::$warned);
+        $reasons = array_keys(self::$warned);
+        if (self::$sharedLedger !== null) {
+            foreach (self::REASON_KEYS as $reason) {
+                if (!in_array($reason, $reasons, true) && is_file(self::$sharedLedger . DIRECTORY_SEPARATOR . $reason)) {
+                    $reasons[] = $reason;
+                }
+            }
+        }
+        return $reasons;
     }
 
     /**
@@ -138,6 +393,16 @@ class CorsMiddleware
             return;
         }
         self::$warned[$key] = true;
+        // A forked request child asks the serving process's shared ledger: the
+        // first child to create the reason's file logs it, every later one
+        // finds it there (ADR-0066 s5).
+        if (self::$sharedLedger !== null) {
+            $marker = @fopen(self::$sharedLedger . DIRECTORY_SEPARATOR . $key, 'x');
+            if ($marker === false) {
+                return;
+            }
+            fclose($marker);
+        }
         Log::warning($message);
     }
 
@@ -171,9 +436,11 @@ class CorsMiddleware
      * @param string|null $requestOrigin The Origin header from the request
      * @param bool $sameOrigin Whether the request is same-origin: its warnings
      *   are suppressed, the headers themselves are unchanged
+     * @param bool $preflight Whether this answers a preflight: Expose-Headers is
+     *   for the actual response only
      * @return array<string, string> Headers to set on the response
      */
-    public function getHeaders(?string $requestOrigin = null, bool $sameOrigin = false): array
+    public function getHeaders(?string $requestOrigin = null, bool $sameOrigin = false, bool $preflight = false): array
     {
         $allowed = $this->getAllowedOriginList();
 
@@ -215,6 +482,10 @@ class CorsMiddleware
         $headers['Access-Control-Allow-Methods'] = $this->allowedMethods;
         $headers['Access-Control-Allow-Headers'] = $this->allowedHeaders;
         $headers['Access-Control-Max-Age'] = (string)$this->maxAge;
+        // What browser code may read off the ACTUAL response (ADR-0048).
+        if ($this->exposeHeaders !== '' && !$preflight) {
+            $headers['Access-Control-Expose-Headers'] = $this->exposeHeaders;
+        }
 
         if ($this->credentials) {
             if ($origin === '*') {
@@ -301,6 +572,16 @@ class CorsMiddleware
     public function getAllowedMethods(): string
     {
         return $this->allowedMethods;
+    }
+
+    /**
+     * Get the configured exposed headers string.
+     *
+     * @return string
+     */
+    public function getExposeHeaders(): string
+    {
+        return $this->exposeHeaders;
     }
 
     /**
@@ -399,7 +680,11 @@ class CorsMiddleware
 
         $existingHeaders = $response->getHeaders();
         $sameOrigin = self::isSameOrigin($requestOrigin, $request);
-        foreach ((new self())->getHeaders($requestOrigin, $sameOrigin) as $name => $value) {
+        $preflight = strtoupper($request->method) === 'OPTIONS' && $requestOrigin !== null && $requestOrigin !== '';
+        // The one policy App::start() resolved; a registration with no start
+        // (an embedding, a test) reads the environment as it stands.
+        $policy = self::$resolved ?? new self();
+        foreach ($policy->getHeaders($requestOrigin, $sameOrigin, $preflight) as $name => $value) {
             // Response::header() overwrites by key, so Vary is MERGED rather
             // than clobbering a value another layer already set (gzip sets
             // Vary: Accept-Encoding).
@@ -419,7 +704,7 @@ class CorsMiddleware
         // The status is deliberately the SAME whether the origin was allowed
         // or denied — the browser does the blocking, and inventing a 403 here
         // would be a second behaviour change for no gain.
-        if (strtoupper($request->method) === 'OPTIONS' && $requestOrigin !== null && $requestOrigin !== '') {
+        if ($preflight) {
             // Carry the resource's REAL method set as Allow (RFC 9110 s9.3.7)
             // so a preflight answers the same question a bare OPTIONS does, on
             // top of the CORS policy headers. Allow and

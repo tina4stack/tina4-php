@@ -628,6 +628,13 @@ class App
         // framework check a request meets - before CSRF and the auth gate.
         \Tina4\Middleware\RateLimiter::attachFromEnv();
 
+        // CORS: registered for every app, as Python, Ruby and Node do - no
+        // Router::use() needed (ADR-0048). The six TINA4_CORS_* settings are
+        // read once, here, after .env: a value that cannot work, '*' with
+        // credentials included, throws CorsConfigError naming it. It runs before
+        // route matching so its headers survive a short-circuited 401/403.
+        \Tina4\Middleware\CorsMiddleware::attachFromEnv();
+
         // Auto-attach CSRF protection when TINA4_CSRF is truthy (true/1/yes/on).
         // OFF by default (unset → not attached); the env flag is the switch, and
         // once attached TINA4_CSRF=false is the kill switch. Idempotent. Done
