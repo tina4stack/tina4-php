@@ -651,7 +651,7 @@ jobs:
             tests/SchemaQualifiedTest.php tests/PdoFirebirdAdapterTest.php \
             tests/PdoFallbackFactoryTest.php tests/PdoFallbackParityTest.php \
             tests/SessionDatabaseFirebirdTest.php tests/FirebirdLinkReleaseTest.php \
-            tests/BinaryEngineRoundTripTest.php"
+            tests/FirebirdPrimaryKeyTest.php tests/BinaryEngineRoundTripTest.php"
           failed=""
           for f in $files; do
             echo "::group::$f"
