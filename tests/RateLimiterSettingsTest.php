@@ -14,11 +14,10 @@ use Tina4\App;
 use Tina4\Auth;
 use Tina4\Log;
 use Tina4\Middleware;
+use Tina4\Middleware\RateLimit;
 use Tina4\Middleware\RateLimitConfigError;
 use Tina4\Middleware\RateLimiter;
 use Tina4\Middleware\RateLimiterMiddleware;
-use Tina4\Middleware\RateLimitPolicy;
-use Tina4\Middleware\RateLimitStore;
 use Tina4\Request;
 use Tina4\Response;
 use Tina4\Router;
@@ -28,21 +27,24 @@ use Tina4\TestClient;
  * The rate limiter's switch, its settings, what it counts, and where its
  * counts live.
  *
- * The rules, the same in tina4-python, tina4-ruby and tina4-nodejs (where the
- * limiter is already on by default):
+ * The rules, the same in tina4-python, tina4-ruby and tina4-nodejs (ADR-0049,
+ * rate_limit_contract.json; RateLimitContractTest replays the shared vectors):
  *  - Setting TINA4_RATE_LIMIT alone switches the limiter on at boot; unset
  *    means off. `false`, `0`, `no` or `off` switches every limiter that reads it
  *    off, logged once (ADR-0101's off list).
- *  - A limit or window that is not a positive whole number stops startup with a
- *    message naming the setting; under a web server every request answers 500.
- *    The policy is read once, at startup.
+ *  - A value that cannot work stops startup with a message naming the setting;
+ *    under a web server every request answers 500. The policy is read once, at
+ *    startup.
  *  - Health and readiness probes are never counted; every other request is,
  *    before route matching (a 404 counts) and before the auth gate (a failed
- *    sign-in counts). A route's own limiter runs after the gate.
- *  - Addresses whose window has passed are swept once a window, and a flood of
- *    other addresses never resets a client's count.
- *  - Under a web server, a per-request fork or a worker pool the counts live
- *    where every process sees them.
+ *    sign-in counts). A limiter attached to a route shares the global buckets,
+ *    runs after the gate and never counts a request twice.
+ *  - Buckets that have refilled are swept once a window, and a flood of other
+ *    addresses never resets a client's count.
+ *  - One process counts in memory. Where more than one process serves (a web
+ *    server SAPI, the built-in server's worker pool) memory:// refuses to start
+ *    and a shared Redis/Valkey holds the quota; the built-in server's
+ *    per-request fork counts in its parent.
  *
  * Real dispatch (TestClient, App::start, a real `php -S`, the real built-in
  * server), no doubles.
@@ -50,7 +52,7 @@ use Tina4\TestClient;
 class RateLimiterSettingsTest extends TestCase
 {
     private const SECRET = 'rate-limiter-settings-secret-0123456789abcdef';
-    private const ENV_KEYS = ['TINA4_RATE_LIMIT', 'TINA4_RATE_WINDOW', 'TINA4_SECRET', 'TINA4_LOG_OUTPUT', 'TINA4_LOG_DIR', 'TINA4_DEBUG'];
+    private const ENV_KEYS = ['TINA4_RATE_LIMIT', 'TINA4_RATE_WINDOW', 'TINA4_RATE_LIMIT_URL', 'TINA4_SECRET', 'TINA4_LOG_OUTPUT', 'TINA4_LOG_DIR', 'TINA4_DEBUG'];
 
     /** @var array<string, string|false> */
     private array $savedEnv = [];
@@ -70,11 +72,11 @@ class RateLimiterSettingsTest extends TestCase
         chdir($this->tempDir);
         $this->setEnv('TINA4_RATE_LIMIT', null);
         $this->setEnv('TINA4_RATE_WINDOW', null);
+        $this->setEnv('TINA4_RATE_LIMIT_URL', null);
         $this->setEnv('TINA4_SECRET', self::SECRET);
         Router::clear();
         Middleware::reset();
-        RateLimitStore::reset();
-        RateLimitPolicy::reset();
+        RateLimiter::resetStatic();
         Log::reset();
         $this->setEnv('TINA4_LOG_OUTPUT', 'file');
         $this->setEnv('TINA4_LOG_DIR', $this->tempDir);
@@ -87,9 +89,14 @@ class RateLimiterSettingsTest extends TestCase
             proc_terminate($this->server);
             proc_close($this->server);
         }
+        foreach ($this->redisUrls as $url) {
+            $store = new \Tina4\Middleware\RedisRateLimitStore(\Tina4\Middleware\RateLimitPolicy::parseUrl($url));
+            $store->reset('ip:127.0.0.1');
+            $store->close();
+        }
         Router::clear();
         Middleware::reset();
-        RateLimitStore::reset();
+        RateLimiter::resetStatic();
         Log::reset();
         chdir($this->cwd);
         foreach ($this->savedEnv as $key => $value) {
@@ -294,15 +301,37 @@ class RateLimiterSettingsTest extends TestCase
     #[DataProvider('routeLimiters')]
     public function testARouteLimiterDoesNotCountARequestTheAuthGateRefused(string $limiter): void
     {
-        $this->setEnv('TINA4_RATE_LIMIT', '5');
+        // TINA4_RATE_LIMIT unset: the router's own stage is off, and the route's
+        // limiter (the global buckets, 240 per window) is the only counter.
         Router::post('/rl170/refused', fn(Request $request, Response $response) => $response->json(['ok' => true]))
             ->middleware([$limiter]);
 
-        // The route's limiter runs after the auth gate: eight wrong tokens are
-        // eight 401s, never a 429, and none of them uses up the allowance.
+        // It runs after the auth gate: eight wrong tokens are eight 401s, never a
+        // 429, and none of them takes a token.
         $this->assertSame([401 => 8], $this->statuses(8, '/rl170/refused', ['Authorization' => 'Bearer not-a-token']));
         $token = Auth::getToken(['user_id' => 1]);
-        $this->assertSame([200 => 5, 429 => 1], $this->statuses(6, '/rl170/refused', ['Authorization' => "Bearer {$token}"]));
+        $response = (new TestClient())->post('/rl170/refused', ['n' => 1], null, ['Authorization' => "Bearer {$token}"]);
+        $this->assertSame(200, $response->status);
+        $this->assertSame('240', $response->header('x-ratelimit-limit'));
+        $this->assertSame('239', $response->header('x-ratelimit-remaining'));
+    }
+
+    public function testALimiterInstanceGivesARouteALimitOfItsOwn(): void
+    {
+        // TINA4_RATE_LIMIT unset: no global limit, only the route's own three a minute.
+        Router::post('/rl170/own', fn(Request $request, Response $response) => $response->json(['ok' => true]))
+            ->middleware([new RateLimiter(3, 60)]);
+        Router::post('/rl170/other', fn(Request $request, Response $response) => $response->json(['ok' => true]));
+
+        // After the auth gate: refused tokens take nothing.
+        $this->assertSame([401 => 4], $this->statuses(4, '/rl170/own', ['Authorization' => 'Bearer not-a-token']));
+        $token = ['Authorization' => 'Bearer ' . Auth::getToken(['user_id' => 1])];
+        $this->assertSame([200 => 3, 429 => 2], $this->statuses(5, '/rl170/own', $token));
+        $refused = (new TestClient())->post('/rl170/own', ['n' => 1], null, $token);
+        $this->assertSame(429, $refused->status);
+        $this->assertSame('{"error":"Too Many Requests","status":429,"retry_after":' . $refused->header('retry-after') . '}', $refused->body);
+        // Its buckets are its own: another route is not limited.
+        $this->assertSame([200 => 5], $this->statuses(5, '/rl170/other', $token));
     }
 
     // ── the table of addresses ─────────────────────────────────────────
@@ -334,8 +363,7 @@ class RateLimiterSettingsTest extends TestCase
         }
         usleep(1_300_000);
         $limiter->check('203.0.113.9');
-        $property = new ReflectionProperty(RateLimiter::class, 'requests');
-        $this->assertCount(1, $property->getValue($limiter));
+        $this->assertSame(1, $limiter->size());
     }
 
     public function testAFloodOfOtherAddressesNeverResetsACount(): void
@@ -408,42 +436,58 @@ PHP;
         file_put_contents($this->tempDir . '/front.php', $front);
         $port = self::freePort();
         $null = ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'a'];
-        $this->server = proc_open([PHP_BINARY, '-S', "127.0.0.1:{$port}", 'front.php'], [1 => $null, 2 => $null], $pipes, $this->tempDir);
+        // display_errors on whatever the host's php.ini says: the bare-router case
+        // reads the uncaught RateLimitConfigError from the response body (CI's
+        // production ini turns it off, a developer's usually leaves it on).
+        $this->server = proc_open([PHP_BINARY, '-d', 'display_errors=1', '-S', "127.0.0.1:{$port}", 'front.php'],
+            [1 => $null, 2 => $null], $pipes, $this->tempDir);
         $this->waitForPort($port);
         return $port;
     }
 
-    /** @return array<string, array{array<string, string>, string}> env, where the counts must land */
-    public static function sharedStores(): array
+    /** @var array<int, string> Redis URLs whose bucket for 127.0.0.1 is deleted after the test. */
+    private array $redisUrls = [];
+
+    private function labRedis(): string
     {
-        return [
-            // No shared cache configured: one locked file per address under data/ratelimit/.
-            'file store' => [[], 'files'],
-            // The existing cache backend (SQLite here): no files.
-            'database cache' => [['TINA4_CACHE_BACKEND' => 'database', 'TINA4_CACHE_URL' => 'sqlite:///ratecache.db'], 'cache'],
-            // A configured cache that is unreachable falls back to the files, and says so.
-            'unreachable cache' => [['TINA4_CACHE_BACKEND' => 'redis', 'TINA4_CACHE_URL' => 'redis://127.0.0.1:1'], 'files'],
-        ];
+        $url = \ServiceEnv::redisUrl();
+        if (!\ServiceEnv::reachable($url)) {
+            $this->markTestSkipped('[needs:redis] redis not reachable at ' . \ServiceEnv::host($url) . ':'
+                . \ServiceEnv::port($url) . ' (TINA4_TEST_REDIS_URL)');
+        }
+        return $this->redisUrls[] = $url . '?prefix=t49-' . bin2hex(random_bytes(4));
     }
 
-    #[DataProvider('sharedStores')]
-    public function testCountsSurviveBetweenWebServerRequests(array $env, string $where): void
+    public function testMemoryRefusesToServeWhereEveryRequestIsAFreshProcess(): void
     {
-        $port = $this->phpS(['TINA4_RATE_LIMIT' => '5', 'TINA4_DEBUG' => 'false'] + $env);
-        // /boot is the global limiter App::start() attaches; /route is a per-route one.
-        foreach (['/boot', '/route'] as $path) {
+        // `php -S` (like php-fpm and Apache) starts every request with fresh PHP
+        // state, so a memory:// count could never reach the next request: limiting
+        // on with memory:// answers 500 naming the setting instead of never limiting.
+        $port = $this->phpS(['TINA4_RATE_LIMIT' => '5', 'TINA4_DEBUG' => 'true']);
+        // Through App (the shipped index.php): the boot refusal is a 500.
+        [$status, $body] = $this->httpGet($port, '/boot');
+        $this->assertSame(500, $status, 'php -S /boot served with a per-request memory store');
+        $this->assertStringContainsString('TINA4_RATE_LIMIT_URL', $body);
+        // A bare Router::dispatch() front controller: the limiter refuses before the
+        // route runs (RateLimitConfigError, uncaught there as nothing installed a handler).
+        [, $body] = $this->httpGet($port, '/route');
+        $this->assertStringContainsString('TINA4_RATE_LIMIT_URL', $body);
+        $this->assertStringNotContainsString('"ok":true', $body, 'php -S /route served with a per-request memory store');
+    }
+
+    public function testCountsSurviveBetweenWebServerRequestsInRedis(): void
+    {
+        $port = $this->phpS(['TINA4_RATE_LIMIT' => '5', 'TINA4_DEBUG' => 'false', 'TINA4_RATE_LIMIT_URL' => $this->labRedis()]);
+        // /boot is the router's stage after App::start(); /route is a limiter
+        // attached to a route with no App::start(). Both share the Redis quota.
+        foreach (['/boot', '/route'] as $n => $path) {
             $seen = [];
-            for ($i = 0; $i < 8; $i++) {
+            for ($i = 0; $i < ($n === 0 ? 8 : 1); $i++) {
                 [$status] = $this->httpGet($port, $path);
                 $seen[$status] = ($seen[$status] ?? 0) + 1;
             }
             ksort($seen);
-            $this->assertSame([200 => 5, 429 => 3], $seen, "php -S {$path}: the counts started empty on every request");
-        }
-        $files = glob($this->tempDir . '/data/ratelimit/*.json') ?: [];
-        $this->assertSame($where === 'files', count($files) > 0, 'counts stored in the wrong place');
-        if (isset($env['TINA4_CACHE_URL']) && $where === 'files') {
-            $this->assertGreaterThan(0, $this->logCount('Rate limiter: TINA4_CACHE_BACKEND=redis is unreachable'));
+            $this->assertSame($n === 0 ? [200 => 5, 429 => 3] : [429 => 1], $seen, "php -S {$path}: the counts started empty on every request");
         }
     }
 
@@ -463,14 +507,11 @@ PHP;
         return ['fork per request' => [[]], 'worker pool' => [['TINA4_SERVE_WORKERS' => '2']]];
     }
 
-    #[DataProvider('forkingServers')]
-    public function testTheBuiltInServerSharesCountsAcrossProcesses(array $env): void
+    /** Start the built-in server with $env; returns its port and log path. */
+    private function builtInServer(array $env): array
     {
-        if (!function_exists('pcntl_fork') || !function_exists('posix_kill')) {
-            $this->markTestSkipped('[needs:os=posix] the built-in server forks only where ext-pcntl and ext-posix exist');
-        }
         $port = self::freePort();
-        $log = $this->tempDir . '/server.log';
+        $log = $this->tempDir . '/server-' . $port . '.log';
         $environment = $env + [
             'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
             'HOME' => getenv('HOME') ?: sys_get_temp_dir(),
@@ -482,6 +523,10 @@ PHP;
             'TINA4_SECRET' => self::SECRET,
             'TINA4_RATE_LIMIT' => '5',
         ];
+        if (is_resource($this->server)) {
+            proc_terminate($this->server);
+            proc_close($this->server);
+        }
         $this->server = proc_open(
             [PHP_BINARY, __DIR__ . '/fixtures/rate_limit_server.php', (string)$port, $this->tempDir],
             [0 => ['file', '/dev/null', 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']],
@@ -490,13 +535,40 @@ PHP;
             $environment
         );
         $this->waitForPort($port);
+        return [$port, $log];
+    }
+
+    /** @return array<int, int> status => count for eight GET /ping */
+    private function eightPings(int $port): array
+    {
         $seen = [];
         for ($i = 0; $i < 8; $i++) {
             [$status] = $this->httpGet($port, '/ping');
             $seen[$status] = ($seen[$status] ?? 0) + 1;
         }
         ksort($seen);
-        $this->assertSame([200 => 5, 429 => 3], $seen, 'each process counted on its own; log: ' . @file_get_contents($log));
-        $this->assertNotEmpty(glob($this->tempDir . '/data/ratelimit/*.json') ?: [], 'the counts were not shared through the file store');
+        return $seen;
+    }
+
+    #[DataProvider('forkingServers')]
+    public function testTheBuiltInServerSharesCountsAcrossProcesses(array $env): void
+    {
+        if (!function_exists('pcntl_fork') || !function_exists('posix_kill')) {
+            $this->markTestSkipped('[needs:os=posix] the built-in server forks only where ext-pcntl and ext-posix exist');
+        }
+        if (isset($env['TINA4_SERVE_WORKERS'])) {
+            // A pool of long-lived workers cannot share memory: memory:// refuses to start...
+            [$port, $log] = $this->builtInServer($env);
+            for ($i = 0; $i < 100 && proc_get_status($this->server)['running']; $i++) {
+                usleep(50_000);
+            }
+            $this->assertFalse(proc_get_status($this->server)['running'], 'a worker pool started on memory://');
+            $this->assertStringContainsString('TINA4_RATE_LIMIT_URL', (string)file_get_contents($log));
+            // ...and a shared Redis holds one quota for the whole pool.
+            $env['TINA4_RATE_LIMIT_URL'] = $this->labRedis();
+        }
+        [$port, $log] = $this->builtInServer($env);
+        // The per-request fork takes the decision in the parent, so memory:// counts there.
+        $this->assertSame([200 => 5, 429 => 3], $this->eightPings($port), 'each process counted on its own; log: ' . @file_get_contents($log));
     }
 }

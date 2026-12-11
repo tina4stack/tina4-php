@@ -68,7 +68,13 @@ class Request
      */
     public readonly CaseInsensitiveArray $headers;
 
-    /** @var string Client IP address (supports X-Forwarded-For) */
+    /**
+     * The canonical client address (TrustedProxy::clientIp()): the socket peer,
+     * or the forwarded client when the peer is a proxy listed in
+     * TINA4_TRUSTED_PROXIES. "" when the peer is unknown.
+     *
+     * @var string
+     */
     public readonly string $ip;
 
     /**
@@ -792,44 +798,17 @@ class Request
     }
 
     /**
-     * Resolve the client IP, honouring forwarding headers ONLY behind a trusted proxy.
+     * Resolve the client IP through the one resolver, TrustedProxy::clientIp().
      *
-     * X-Forwarded-For is set by whoever sends it, so an unfiltered read lets
-     * any client choose its own rate-limit bucket - and, worse, choose SOMEONE
-     * ELSE'S. The header is therefore consulted only when the raw socket peer
-     * is listed in TINA4_TRUSTED_PROXIES; otherwise the peer IS the client.
-     * See ADR-0019.
-     *
-     * Within the chain the RIGHTMOST entry that is not itself a trusted proxy
-     * wins. Taking the leftmost would be no safer than trusting the header
-     * outright: a client can prepend its own hop, and the proxy appends rather
-     * than replaces. This is the algorithm Rack uses (Rack::Request#ip).
-     *
-     * Headers are read from the Request first and $_SERVER only as a fallback,
-     * so the value is visible to the in-process TestClient, the CLI and a
-     * hand-built Request - not just under a web SAPI. (Same fix ADR-0013 made
-     * for CorsMiddleware's Origin read.)
+     * Forwarding headers count only from a peer listed in
+     * TINA4_TRUSTED_PROXIES; a malformed forwarded chain is ignored as a whole
+     * and the peer is used; the result is canonical (ADR-0019, ADR-0049). The
+     * headers are this Request's own: under a web SAPI fromGlobals() has read
+     * them from the server already, and in a long-lived process $_SERVER may
+     * describe a different request. An unknown peer resolves to "".
      */
     private function resolveIp(string $peer = ''): string
     {
-        if ($peer === '' || !TrustedProxy::isTrusted($peer)) {
-            return $peer !== '' ? $peer : ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
-        }
-
-        $forwarded = (string)($this->headers['x-forwarded-for']
-            ?? $_SERVER['HTTP_X_FORWARDED_FOR'] ?? '');
-        if (trim($forwarded) !== '') {
-            $hops = array_values(array_filter(array_map('trim', explode(',', $forwarded)), 'strlen'));
-            foreach (array_reverse($hops) as $hop) {
-                if (!TrustedProxy::isTrusted($hop)) {
-                    return $hop;
-                }
-            }
-            // Every hop is itself a trusted proxy - the peer is the best we have.
-            return $peer;
-        }
-
-        $realIp = trim((string)($this->headers['x-real-ip'] ?? $_SERVER['HTTP_X_REAL_IP'] ?? ''));
-        return $realIp !== '' ? $realIp : $peer;
+        return TrustedProxy::clientIp($peer, $this->headers);
     }
 }
