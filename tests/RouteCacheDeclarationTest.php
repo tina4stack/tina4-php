@@ -87,6 +87,10 @@ Router::get('/route-cache/max-age', function ($request, $response) {
 Router::get('/route-cache/form', fn ($request, $response) => $response->render('form.twig', []))
     ->cache(__TTL__);
 Router::get('/route-cache/plain', fn ($request, $response) => $response->json(['calls' => route_cache_count('plain')]));
+Router::get('/route-cache/cache-then-listed', fn ($request, $response) => $response->json(['calls' => route_cache_count('cache-then-listed')]))
+    ->cache()->middleware(['ResponseCache:3']);
+Router::get('/route-cache/listed-then-cache', fn ($request, $response) => $response->json(['calls' => route_cache_count('listed-then-cache')]))
+    ->middleware(['ResponseCache:3'])->cache();
 Router::get('/route-cache/uncached', fn ($request, $response) => $response->json(['calls' => route_cache_count('uncached')]))
     ->cache(__TTL__)->noCache();
 PHP;
@@ -214,6 +218,27 @@ PHP;
         $this->assertSame('no-store', $firstHeaders['cache-control'] ?? null);
         $this->assertNotSame('HIT', $secondHeaders['x-cache'] ?? null);
         $this->assertNotSame(trim($first), trim($second), 'the next visitor must get its own token');
+    }
+
+    public function testARouteThatAlsoListsTheResponseCacheRunsItOnce(): void
+    {
+        // In either order there is one ResponseCache, the listed one (3s): the
+        // second request is a HIT with its TTL, and once it expires the handler
+        // runs again. A second, default-TTL (60s) cache would still answer HIT.
+        $paths = ['/route-cache/cache-then-listed', '/route-cache/listed-then-cache'];
+        foreach ($paths as $path) {
+            $this->get($path);
+            [, $headers, $body] = $this->get($path);
+            $this->assertSame('HIT', $headers['x-cache'] ?? null, $path);
+            $this->assertSame('3', $headers['x-cache-ttl'] ?? null, $path);
+            $this->assertSame(1, self::calls($body), $path);
+        }
+        sleep(4);
+        foreach ($paths as $path) {
+            [, $headers, $body] = $this->get($path);
+            $this->assertNotSame('HIT', $headers['x-cache'] ?? null, "{$path}: a second cache outlived the listed one");
+            $this->assertSame(2, self::calls($body), $path);
+        }
     }
 
     public function testNoCacheTakesTheRouteOffTheResponseCache(): void

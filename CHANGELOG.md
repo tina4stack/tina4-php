@@ -10,7 +10,7 @@ https://tina4.com/php/36-releases
 
 ### `->cache()` really caches
 
-- `Router::get(...)->cache()` set a flag nothing read, so the route was never cached unless `ResponseCache` was also listed as middleware. Now it puts the route behind the response cache with no middleware listed, on every method an `any()` registered. `->cache($ttl)` takes an optional TTL; with none it is `TINA4_CACHE_TTL` (default 60). It is the same `ResponseCache` with the same rules (no-store, RFC 9111 freshness, per-credential entries, never a page with a cookie-bound form token). A route that already lists `ResponseCache` keeps it, with the given TTL. `->noCache()` takes the route off the cache again.
+- `Router::get(...)->cache()` set a flag nothing read, so the route was never cached unless `ResponseCache` was also listed as middleware. Now it puts the route behind the response cache with no middleware listed, on every method an `any()` registered. `->cache($ttl)` takes an optional TTL; with none it is `TINA4_CACHE_TTL` (default 60). It is the same `ResponseCache` with the same rules (no-store, RFC 9111 freshness, per-credential entries, never a page with a cookie-bound form token). A route that also lists `ResponseCache` runs one cache, in either order: a `ResponseCache` listed before `->cache()` is kept (a TTL given to `->cache()` replaces its TTL), and one listed after `->cache()` replaces the one `->cache()` added. `->noCache()` takes the route off the cache again.
 - Upgrading: a route marked `->cache()` that relied on the declaration doing nothing will now serve cached responses for its TTL. Remove the declaration from any route whose GET response must be fresh on every request.
 
 ### A public form page stores no session (ADR-0119)

@@ -336,6 +336,15 @@ class Router
     {
         if (self::$lastRouteMethod !== null && self::$lastRouteIndex !== null) {
             $route = &self::$routes[self::$lastRouteMethod][self::$lastRouteIndex];
+            // A ResponseCache listed here replaces the one cache() added, so a
+            // cached route runs exactly one, the listed one.
+            if (isset($route['cacheSpec']) && self::responseCacheIndex($middleware) !== null) {
+                $at = array_search($route['cacheSpec'], $route['middleware'], true);
+                if ($at !== false) {
+                    array_splice($route['middleware'], (int)$at, 1);
+                }
+                unset($route['cacheSpec']);
+            }
             $route['middleware'] = array_merge($route['middleware'], $middleware);
 
             // Middleware is purely additive — it never opens up auth as a
@@ -353,6 +362,9 @@ class Router
                     $idx = $this->findMatchingRoute($method, $route['pattern']);
                     if ($idx !== null) {
                         self::$routes[$method][$idx]['middleware'] = $route['middleware'];
+                        if (!isset($route['cacheSpec'])) {
+                            unset(self::$routes[$method][$idx]['cacheSpec']);
+                        }
                     }
                 }
             }
