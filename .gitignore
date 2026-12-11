@@ -142,6 +142,7 @@ tmp/
 # boots tests/fixtures/*_app.php with `php -S` (cwd = tests/fixtures).
 /tests/fixtures/data/sessions/
 /tests/fixtures/data/sessions-php/
+/tests/fixtures/data/.tina4-serve-*.pid
 
 # Leaked container conf.d snapshots. A container build once staged copies of
 # this host's PHP conf.d as directories of ABSOLUTE symlinks to

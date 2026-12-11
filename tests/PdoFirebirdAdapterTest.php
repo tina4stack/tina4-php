@@ -71,7 +71,7 @@ class PdoFirebirdAdapterTest extends TestCase
             'PRICE_NUM NUMERIC(15,2), ' .   // decimal scale -> float
             'PRICE_DBL DOUBLE PRECISION, ' . // no scale -> stays string (documented)
             'NAME VARCHAR(50), ' .
-            'CODE CHAR(8), ' .              // space-padded -> trimmed
+            'CODE CHAR(8), ' .              // space-padded, returned padded
             'DATA BLOB SUB_TYPE 0)'         // raw bytes
         );
         $db->execute(
@@ -97,8 +97,9 @@ class PdoFirebirdAdapterTest extends TestCase
         // VARCHAR — verbatim.
         $this->assertSame('widget', $row['name']);
 
-        // CHAR(8) — trailing space padding trimmed, like native.
-        $this->assertSame('AB12', $row['code']);
+        // CHAR(8) — the engine's padding kept, like native and like
+        // tina4-python (BinaryEngineRoundTripTest pins the parity).
+        $this->assertSame('AB12    ', $row['code']);
 
         // BLOB — full byte fidelity, NUL and high bytes intact.
         $this->assertSame(self::BLOB, $row['data']);

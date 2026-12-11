@@ -377,4 +377,20 @@ trait SqlNormalizerTrait
         }
         return $params;
     }
+
+    /**
+     * Report whether a bound string holds bytes rather than text.
+     *
+     * PHP has one string type, so the bind boundary decides: a string with a
+     * NUL byte, or one that is not valid UTF-8, is binary and binds as a BLOB.
+     * Python makes the same split by type (bytes -> BLOB, str -> TEXT). Bound
+     * as TEXT, ext-sqlite3 reads the value back cut at its first NUL.
+     *
+     * @param string $value The bound parameter value.
+     * @return bool True when the value must bind as a BLOB.
+     */
+    protected static function isBinaryString(string $value): bool
+    {
+        return str_contains($value, "\0") || preg_match('//u', $value) !== 1;
+    }
 }

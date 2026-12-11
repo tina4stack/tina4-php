@@ -26,7 +26,7 @@ namespace Tina4\Database;
  * in 7.4 (PECL-only, broken on macOS), so FirebirdAdapter throws on most modern
  * builds. pdo_firebird ships with mainstream PHP distributions.
  *
- * Externally mirrors FirebirdAdapter: trims CHAR padding, reads BLOBs into raw
+ * Externally mirrors FirebirdAdapter: returns strings untrimmed, reads BLOBs into raw
  * byte strings, casts NUMERIC/DECIMAL to float, uses ROWS X TO Y pagination,
  * appends RETURNING * on insert (falling back to a plain INSERT), and preserves
  * the fail-loud contract.
@@ -194,7 +194,8 @@ class PdoFirebirdAdapter implements DatabaseAdapter
      * Coerce fetched rows to match the native FirebirdAdapter:
      *   - NUMERIC/DECIMAL (decimal scale in `precision` > 0) -> float
      *   - BLOB streams -> raw byte strings
-     *   - CHAR padding -> right-trimmed
+     *   - strings untouched: no trim, so BLOB/VARCHAR bytes and CHAR padding
+     *     read back as stored (what tina4-python returns)
      * DOUBLE/FLOAT are left as strings (see the class docblock — precision 0
      * makes them indistinguishable from CHAR/BLOB, so auto-casting would risk
      * corrupting a text column).
@@ -231,8 +232,6 @@ class PdoFirebirdAdapter implements DatabaseAdapter
                         $value = (float) $value;
                     } elseif (is_resource($value)) {
                         $value = stream_get_contents($value);
-                    } elseif (is_string($value)) {
-                        $value = rtrim($value);
                     }
                 }
                 $cleaned[FirebirdAdapter::columnName($key)] = $value;
