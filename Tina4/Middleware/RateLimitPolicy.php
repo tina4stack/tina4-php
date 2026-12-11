@@ -161,70 +161,89 @@ final class RateLimitPolicy
                 'password' => null, 'prefix' => self::DEFAULT_PREFIX, 'raw' => self::DEFAULT_URL];
         }
 
-        $fail = static fn(string $reason): RateLimitConfigError => new RateLimitConfigError(
-            "TINA4_RATE_LIMIT_URL='" . self::redactUrl($text) . "' is not valid: {$reason}. Use memory:// for "
-            . 'one process, or redis://[[user]:password@]host[:port][/db][?prefix=name] (valkey:// too).'
-        );
-
         if (preg_match('#^([A-Za-z][A-Za-z0-9+.\-]*)://(.*)$#sD', $text, $match) !== 1) {
-            throw $fail('it has no scheme');
+            throw self::urlError($text, 'it has no scheme');
         }
         $scheme = strtolower($match[1]);
         if (!in_array($scheme, ['redis', 'valkey'], true)) {
-            throw $fail("{$scheme}:// is not a rate-limit provider");
+            throw self::urlError($text, "{$scheme}:// is not a rate-limit provider");
         }
         [$rest, $query] = array_pad(explode('?', $match[2], 2), 2, '');
         [$authority, $path] = array_pad(explode('/', $rest, 2), 2, '');
         $at = strrpos($authority, '@');
-        $userinfo = $at === false ? '' : substr($authority, 0, $at);
-        $hostport = $at === false ? $authority : substr($authority, $at + 1);
+        [$username, $password] = self::splitUserinfo($at === false ? '' : substr($authority, 0, $at));
+        [$host, $portText] = self::splitHostPort($text, $at === false ? $authority : substr($authority, $at + 1));
+        $dbText = trim($path, '/');
+        self::checkUrlParts($text, $host, $portText, $dbText);
+        return ['scheme' => $scheme, 'host' => $host, 'port' => (int)($portText ?: 6379), 'db' => (int)$dbText,
+            'username' => $username, 'password' => $password, 'prefix' => self::prefixFrom($query), 'raw' => $text];
+    }
 
-        $username = $password = null;
-        if ($userinfo !== '') {
-            $colon = strpos($userinfo, ':');
-            if ($colon === false) {
-                // redis://secret@host is the password form many clients accept.
-                $password = rawurldecode($userinfo);
-            } else {
-                $user = rawurldecode(substr($userinfo, 0, $colon));
-                $username = $user !== '' ? $user : null;
-                $password = rawurldecode(substr($userinfo, $colon + 1));
-            }
+    /** The key prefix from the URL's query (?prefix=name), else tina4:rl. */
+    private static function prefixFrom(string $query): string
+    {
+        parse_str($query, $params);
+        $prefix = $params['prefix'] ?? null;
+        return is_string($prefix) && $prefix !== '' ? $prefix : self::DEFAULT_PREFIX;
+    }
+
+    /** The error for a URL that cannot work, its password redacted. */
+    private static function urlError(string $text, string $reason): RateLimitConfigError
+    {
+        return new RateLimitConfigError(
+            "TINA4_RATE_LIMIT_URL='" . self::redactUrl($text) . "' is not valid: {$reason}. Use memory:// for "
+            . 'one process, or redis://[[user]:password@]host[:port][/db][?prefix=name] (valkey:// too).'
+        );
+    }
+
+    /**
+     * [username, password] from "user:password", ":password" or a lone "password".
+     *
+     * @return array{0: ?string, 1: ?string}
+     */
+    private static function splitUserinfo(string $userinfo): array
+    {
+        if ($userinfo === '') {
+            return [null, null];
         }
+        $colon = strpos($userinfo, ':');
+        if ($colon === false) {
+            // redis://secret@host is the password form many clients accept.
+            return [null, rawurldecode($userinfo)];
+        }
+        $user = rawurldecode(substr($userinfo, 0, $colon));
+        return [$user !== '' ? $user : null, rawurldecode(substr($userinfo, $colon + 1))];
+    }
 
-        $host = $hostport;
-        $portText = '';
+    /**
+     * [host, port text] from "host", "host:port" or "[v6]:port".
+     *
+     * @return array{0: string, 1: string}
+     */
+    private static function splitHostPort(string $text, string $hostport): array
+    {
         if (str_starts_with($hostport, '[')) {
             $close = strpos($hostport, ']');
             if ($close === false) {
-                throw $fail('the host is malformed');
+                throw self::urlError($text, 'the host is malformed');
             }
-            $host = substr($hostport, 1, $close - 1);
-            $portText = ltrim(substr($hostport, $close + 1), ':');
-        } elseif (($colon = strrpos($hostport, ':')) !== false) {
-            $host = substr($hostport, 0, $colon);
-            $portText = substr($hostport, $colon + 1);
+            return [substr($hostport, 1, $close - 1), ltrim(substr($hostport, $close + 1), ':')];
         }
+        $colon = strrpos($hostport, ':');
+        return $colon === false ? [$hostport, ''] : [substr($hostport, 0, $colon), substr($hostport, $colon + 1)];
+    }
+
+    private static function checkUrlParts(string $text, string $host, string $portText, string $dbText): void
+    {
         if ($host === '') {
-            throw $fail('it has no host');
+            throw self::urlError($text, 'it has no host');
         }
         if ($portText !== '' && !(ctype_digit($portText) && (int)$portText > 0 && (int)$portText < 65536)) {
-            throw $fail("the port '{$portText}' is not a number from 1 to 65535");
+            throw self::urlError($text, "the port '{$portText}' is not a number from 1 to 65535");
         }
-        $dbText = trim($path, '/');
         if ($dbText !== '' && !ctype_digit($dbText)) {
-            throw $fail("the database '{$dbText}' is not a number");
+            throw self::urlError($text, "the database '{$dbText}' is not a number");
         }
-        $prefix = self::DEFAULT_PREFIX;
-        if ($query !== '') {
-            parse_str($query, $params);
-            if (isset($params['prefix']) && is_string($params['prefix']) && $params['prefix'] !== '') {
-                $prefix = $params['prefix'];
-            }
-        }
-        return ['scheme' => $scheme, 'host' => $host, 'port' => $portText !== '' ? (int)$portText : 6379,
-            'db' => $dbText !== '' ? (int)$dbText : 0, 'username' => $username, 'password' => $password,
-            'prefix' => $prefix, 'raw' => $text];
     }
 
     /**

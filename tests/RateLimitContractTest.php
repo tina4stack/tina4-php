@@ -15,6 +15,8 @@ use Tina4\Middleware\RateLimitConfigError;
 use Tina4\Middleware\RateLimitCoordinator;
 use Tina4\Middleware\RateLimitDecision;
 use Tina4\Middleware\RateLimitPolicy;
+use Tina4\Middleware\RateLimitProviderUnavailable;
+use Tina4\Middleware\RateLimitStore;
 use Tina4\Middleware\RedisRateLimitStore;
 use Tina4\TrustedProxy;
 use Tina4\TrustedProxyConfigError;
@@ -794,6 +796,13 @@ PHP;
         $this->assertStringContainsString('TINA4_RATE_LIMIT_URL', $output);
         $this->assertStringContainsString('unreachable', $output);
         $this->assertStringNotContainsString(self::SECRET, $output);
+
+        // The store itself reports the dead provider as RateLimitProviderUnavailable,
+        // the one error the coordinator turns into fail-open.
+        $store = RateLimitCoordinator::buildStore("redis://127.0.0.1:{$dead}/0");
+        $this->assertInstanceOf(RateLimitStore::class, $store);
+        $this->expectException(RateLimitProviderUnavailable::class);
+        $store->consume('ip:203.0.113.9', 5, 60);
     }
 
     public function testTheProviderPasswordNeverAppearsInErrors(): void

@@ -208,28 +208,36 @@ class TrustedProxy
 
         $forwarded = self::headerValue($headers, 'x-forwarded-for');
         if (trim($forwarded) !== '') {
-            $hops = [];
-            foreach (explode(',', $forwarded) as $member) {
-                $hop = self::strictPack(trim($member));
-                if ($hop === null) {
-                    return $peerIp;
-                }
-                $hops[] = $hop;
-            }
-            foreach (array_reverse($hops) as $hop) {
-                if (!self::covered($hop, $networks)) {
-                    return self::format($hop);
-                }
-            }
-            return self::format($hops[0]);
+            return self::forwardedClient($forwarded, $networks) ?? $peerIp;
         }
+        $realIp = self::strictPack(trim(self::headerValue($headers, 'x-real-ip')));
+        return $realIp !== null ? self::format($realIp) : $peerIp;
+    }
 
-        $realIp = trim(self::headerValue($headers, 'x-real-ip'));
-        if ($realIp !== '') {
-            $packed = self::strictPack($realIp);
-            return $packed !== null ? self::format($packed) : $peerIp;
+    /**
+     * The client an X-Forwarded-For chain names, or null when any member is
+     * malformed: the rightmost hop that is not a trusted proxy, else the leftmost.
+     *
+     * @param string $forwarded The header value
+     * @param array<int, array{0: string, 1: int, 2: string}> $networks The trusted networks
+     * @return string|null
+     */
+    private static function forwardedClient(string $forwarded, array $networks): ?string
+    {
+        $hops = [];
+        foreach (explode(',', $forwarded) as $member) {
+            $hop = self::strictPack(trim($member));
+            if ($hop === null) {
+                return null;
+            }
+            $hops[] = $hop;
         }
-        return $peerIp;
+        foreach (array_reverse($hops) as $hop) {
+            if (!self::covered($hop, $networks)) {
+                return self::format($hop);
+            }
+        }
+        return self::format($hops[0]);
     }
 
     /**
@@ -308,18 +316,10 @@ class TrustedProxy
         if ($value === '' || $value !== trim($value) || str_contains($value, '%')) {
             return null;
         }
+        // FILTER_VALIDATE_IP also refuses a zero-padded octet (ambiguous: octal
+        // in some parsers), in an IPv4 address and in an IPv6 one's dotted tail.
         if (filter_var($value, FILTER_VALIDATE_IP) === false) {
             return null;
-        }
-        if (str_contains($value, '.')) {
-            // The dotted quad (all of an IPv4 address, the tail of an IPv6 one):
-            // a zero-padded octet is ambiguous (octal in some parsers).
-            $quad = substr($value, (int)strrpos(':' . $value, ':'));
-            foreach (explode('.', $quad) as $octet) {
-                if (strlen($octet) > 1 && $octet[0] === '0') {
-                    return null;
-                }
-            }
         }
         $packed = @inet_pton($value);
         if ($packed === false) {
