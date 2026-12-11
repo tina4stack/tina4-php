@@ -91,6 +91,15 @@ Router::get('/route-cache/cache-then-listed', fn ($request, $response) => $respo
     ->cache()->middleware(['ResponseCache:3']);
 Router::get('/route-cache/listed-then-cache', fn ($request, $response) => $response->json(['calls' => route_cache_count('listed-then-cache')]))
     ->middleware(['ResponseCache:3'])->cache();
+Router::get('/route-cache/middleware-counts', function ($request, $response) {
+    $counts = [];
+    foreach (Router::getRoutes() as $route) {
+        if ($route['method'] === 'GET' && (str_ends_with($route['pattern'], '-then-cache') || str_ends_with($route['pattern'], '-then-listed'))) {
+            $counts[$route['pattern']] = $route['middleware'];
+        }
+    }
+    return $response->json($counts);
+});
 Router::get('/route-cache/uncached', fn ($request, $response) => $response->json(['calls' => route_cache_count('uncached')]))
     ->cache(__TTL__)->noCache();
 PHP;
@@ -226,6 +235,9 @@ PHP;
         // second request is a HIT with its TTL, and once it expires the handler
         // runs again. A second, default-TTL (60s) cache would still answer HIT.
         $paths = ['/route-cache/cache-then-listed', '/route-cache/listed-then-cache'];
+        // The route table the server dispatches from holds one middleware each.
+        [, , $counts] = $this->get('/route-cache/middleware-counts');
+        $this->assertSame(array_fill_keys($paths, 1), json_decode($counts, true));
         foreach ($paths as $path) {
             $this->get($path);
             [, $headers, $body] = $this->get($path);
