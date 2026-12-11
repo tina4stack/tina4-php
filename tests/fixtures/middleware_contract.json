@@ -1,0 +1,602 @@
+{
+  "_comment": [
+    "SHARED FIXTURE - identical bytes in all four frameworks.",
+    "  tina4-documentation/plan/v3/fixtures/middleware_contract.json (the source)",
+    "  tina4-python/tests/fixtures/middleware_contract.json",
+    "  tina4-php/tests/fixtures/middleware_contract.json",
+    "  tina4-ruby/spec/fixtures/middleware_contract.json",
+    "  tina4-nodejs/test/fixtures/middleware_contract.json",
+    "",
+    "Feature 33, ADR-0045 as amended by the owner on 2026-12-08: before hooks and",
+    "after hooks read a class hook's return value through DIFFERENT tables.",
+    "",
+    "  BEFORE  a Response      answers and stops descent, at any status",
+    "          false           stops; an untouched response becomes the canonical 403",
+    "          nothing         continues",
+    "          the pair        continues; it does NOT rebind (hooks mutate in place)",
+    "          then            a response at 400 or more stops the chain as it stands",
+    "          anything else   protocol error: logged, clean 500, descent stops",
+    "",
+    "  AFTER   a Response      replaces the current response; the after chain continues",
+    "          nothing         keeps it; the after chain continues",
+    "          anything else   (false and the pair included) protocol error: logged,",
+    "                          clean 500, the after chain continues",
+    "          no status rule: a 4xx must not stop the after chain",
+    "",
+    "HOW A RUNNER EXECUTES A CASE. The runner boots the REAL framework over a real",
+    "loopback socket. The app reads THIS file and, for every scope in `scopes` and",
+    "every case, registers GET /mw/<scope>/<case id lower-cased> (MW-B01 ->",
+    "/mw/route/mw-b01). Each scope wraps the probe between two witnesses, in",
+    "registration order [W1, probe, W2]:",
+    "  route      the route's own middleware is [RouteW1, RouteProbe, RouteW2]",
+    "  global     post-match global middleware [GlobalW1, GlobalProbe, GlobalW2]",
+    "  pre_match  pre-match global middleware  [PreW1, PreProbe, PreW2]",
+    "A global witness or probe acts only on its own scope's path prefix and",
+    "returns nothing everywhere else. A witness's before hook sets the header",
+    "X-W<n>-Before: 1 and its after hook sets X-W<n>-After: 1, both returning",
+    "nothing. The handler sets X-Handler: ran and answers JSON {\"handler\":\"ran\"}",
+    "with an explicit 200.",
+    "",
+    "The probe acts only in the case's `given.phase`; in the other phase it returns",
+    "nothing, except that `given.before_returns: false` makes the before hook of an",
+    "after-phase case refuse first. In its phase it first applies `given.sets` IN PLACE to the framework response",
+    "(status, a text/plain body, one header), then returns `given.returns`:",
+    "  nothing       null / None / nil / undefined",
+    "  pair          the framework's own [request, response]",
+    "  foreign_pair  [request, <a response-shaped object that is NOT the framework",
+    "                response>]: a fresh Response where the language can build one",
+    "  false / true  the boolean",
+    "  text          the string \"nope\"",
+    "  own_response  the framework response itself (after `sets`)",
+    "  response      a Response carrying `given.response` (status, text body,",
+    "                Location). A fresh Response object where the language can",
+    "                build one; Node has one builder per request and returns it.",
+    "",
+    "Every request sends Accept: application/json, so a canonical 403/500 is the",
+    "ERR-DEC-02 JSON envelope and `json_code` is its `code`. `logged` means the",
+    "framework log names the probe's middleware class and the hook method. The",
+    "witness headers prove where descent stopped and that the after chain went on.",
+    "After hooks unwind in registration order today, so W2 is the witness that runs",
+    "AFTER the probe: X-W2-After proves the chain continued. A replacement or a",
+    "canonical 500 may drop what earlier hooks set (frameworks differ there), so",
+    "those rows assert only X-W2-After. When Feature 33 reverses the unwind order,",
+    "that witness becomes W1 and this fixture changes with it.",
+    "",
+    "NOT IN THIS CONTRACT (Feature 33, later): reverse unwind order, after hooks",
+    "only for layers that entered, one-shot next(), removal of Ruby blocks and",
+    "two-argument filters. This fixture pins the hook-return handling only."
+  ],
+  "version": 1,
+  "feature": 33,
+  "adr": "ADR-0045",
+  "decided": "2026-12-08",
+  "takes_effect": "the next 3.13 release (3.13.171)",
+  "contract": "plan/v3/features/033-middleware-pipeline.md",
+  "scopes": [
+    "route",
+    "global",
+    "pre_match"
+  ],
+  "schema": {
+    "given": "phase (before|after), optional before_returns (false, after-phase only), optional sets {status, text, header:[name,value]} applied in place, returns (nothing|pair|foreign_pair|false|true|text|own_response|response), response {status, text, location} when returns is response",
+    "when": "one GET /mw/<scope>/<case id lower-cased> per scope, Accept: application/json, over a real socket",
+    "then": "status; body (exact text) or json_body (parsed, exact) or json_code (the canonical envelope's code); location; header_values; headers_present / headers_absent; logged"
+  },
+  "invariants": [
+    {
+      "id": "before-hook-result-table",
+      "adr": "ADR-0045",
+      "rule": "A before hook's return value: a Response answers and stops descent at any status; false stops and an untouched response becomes the canonical 403; nothing and the framework's own [request, response] pair continue without rebinding; after either continue, a response at 400 or more stops the chain and is sent as it stands; anything else is a protocol error that is logged and answered with a clean 500.",
+      "why": "Amended 2026-12-08 (owner): removing the pair or the status rule fails open - a before hook that sets 401 and returns nothing would reach the handler, and the pair is the shape our own docs and real apps use. Before ADR-0045 any unknown return (true, a string, a foreign pair that tried to rebind) silently continued.",
+      "suites": {
+        "python": "tests/test_middleware_contract.py",
+        "php": "tests/MiddlewareContractTest.php",
+        "ruby": "spec/middleware_contract_spec.rb",
+        "nodejs": "test/middlewareContract.test.ts"
+      },
+      "cases": [
+        {
+          "id": "MW-B01",
+          "name": "a before hook that returns a response answers with it and the handler never runs",
+          "given": {
+            "phase": "before",
+            "returns": "response",
+            "response": {
+              "status": 200,
+              "text": "from-before"
+            }
+          },
+          "then": {
+            "status": 200,
+            "body": "from-before",
+            "headers_absent": [
+              "X-W2-Before",
+              "X-Handler"
+            ]
+          }
+        },
+        {
+          "id": "MW-B02",
+          "name": "a before hook that returns a redirect response sends it with its location",
+          "given": {
+            "phase": "before",
+            "returns": "response",
+            "response": {
+              "status": 302,
+              "location": "/elsewhere",
+              "text": ""
+            }
+          },
+          "then": {
+            "status": 302,
+            "location": "/elsewhere",
+            "headers_absent": [
+              "X-W2-Before",
+              "X-Handler"
+            ]
+          },
+          "witness": "the only row that can express a redirect; a status rule never could. A fresh Response does not carry what W1 set on the old one, so only the absences are asserted"
+        },
+        {
+          "id": "MW-B03",
+          "name": "a before hook that returns false on an untouched response sends the canonical 403",
+          "given": {
+            "phase": "before",
+            "returns": "false"
+          },
+          "then": {
+            "status": 403,
+            "json_code": "FORBIDDEN",
+            "headers_present": [
+              "X-W1-Before"
+            ],
+            "headers_absent": [
+              "X-W2-Before",
+              "X-Handler"
+            ]
+          }
+        },
+        {
+          "id": "MW-B04",
+          "name": "a before hook that returns false keeps the response it set",
+          "given": {
+            "phase": "before",
+            "sets": {
+              "status": 401,
+              "text": "login first"
+            },
+            "returns": "false"
+          },
+          "then": {
+            "status": 401,
+            "body": "login first",
+            "headers_present": [
+              "X-W1-Before"
+            ],
+            "headers_absent": [
+              "X-W2-Before",
+              "X-Handler"
+            ]
+          }
+        },
+        {
+          "id": "MW-B05",
+          "name": "a before hook that returns nothing continues to the handler",
+          "given": {
+            "phase": "before",
+            "sets": {
+              "header": [
+                "X-Probe",
+                "before"
+              ]
+            },
+            "returns": "nothing"
+          },
+          "then": {
+            "status": 200,
+            "json_body": {
+              "handler": "ran"
+            },
+            "header_values": {
+              "X-Probe": "before"
+            },
+            "headers_present": [
+              "X-W1-Before",
+              "X-W2-Before",
+              "X-Handler"
+            ]
+          }
+        },
+        {
+          "id": "MW-B06",
+          "name": "a before hook that returns the request and response pair continues to the handler",
+          "given": {
+            "phase": "before",
+            "sets": {
+              "header": [
+                "X-Probe",
+                "before"
+              ]
+            },
+            "returns": "pair"
+          },
+          "then": {
+            "status": 200,
+            "json_body": {
+              "handler": "ran"
+            },
+            "header_values": {
+              "X-Probe": "before"
+            },
+            "headers_present": [
+              "X-W1-Before",
+              "X-W2-Before",
+              "X-Handler"
+            ]
+          },
+          "witness": "amended 2026-12-08: the pair is kept as a continue; it does not rebind"
+        },
+        {
+          "id": "MW-B07",
+          "name": "a before hook that leaves a 401 and returns nothing stops the chain",
+          "given": {
+            "phase": "before",
+            "sets": {
+              "status": 401,
+              "text": "denied"
+            },
+            "returns": "nothing"
+          },
+          "then": {
+            "status": 401,
+            "body": "denied",
+            "headers_present": [
+              "X-W1-Before"
+            ],
+            "headers_absent": [
+              "X-W2-Before",
+              "X-Handler"
+            ]
+          },
+          "witness": "fail closed: removing the status rule would let this request reach the handler"
+        },
+        {
+          "id": "MW-B08",
+          "name": "a before hook that leaves a 401 and returns the pair stops the chain",
+          "given": {
+            "phase": "before",
+            "sets": {
+              "status": 401,
+              "text": "denied"
+            },
+            "returns": "pair"
+          },
+          "then": {
+            "status": 401,
+            "body": "denied",
+            "headers_present": [
+              "X-W1-Before"
+            ],
+            "headers_absent": [
+              "X-W2-Before",
+              "X-Handler"
+            ]
+          }
+        },
+        {
+          "id": "MW-B09",
+          "name": "a before hook that leaves exactly 400 stops the chain",
+          "given": {
+            "phase": "before",
+            "sets": {
+              "status": 400,
+              "text": "bad"
+            },
+            "returns": "nothing"
+          },
+          "then": {
+            "status": 400,
+            "body": "bad",
+            "headers_present": [
+              "X-W1-Before"
+            ],
+            "headers_absent": [
+              "X-W2-Before",
+              "X-Handler"
+            ]
+          },
+          "witness": "the boundary of the status rule: 400 or more"
+        },
+        {
+          "id": "MW-B10",
+          "name": "a before hook that leaves a status below 400 continues to the handler",
+          "given": {
+            "phase": "before",
+            "sets": {
+              "status": 202
+            },
+            "returns": "nothing"
+          },
+          "then": {
+            "status": 200,
+            "json_body": {
+              "handler": "ran"
+            },
+            "headers_present": [
+              "X-W1-Before",
+              "X-W2-Before",
+              "X-Handler"
+            ]
+          },
+          "witness": "the handler answers with an explicit 200; only 400 or more stops"
+        },
+        {
+          "id": "MW-B11",
+          "name": "a before hook that returns true is a protocol error and a clean 500",
+          "given": {
+            "phase": "before",
+            "returns": "true"
+          },
+          "then": {
+            "status": 500,
+            "json_code": "INTERNAL_SERVER_ERROR",
+            "logged": true,
+            "headers_present": [
+              "X-W1-Before"
+            ],
+            "headers_absent": [
+              "X-W2-Before",
+              "X-Handler"
+            ]
+          },
+          "witness": "true used to continue silently; it is not a row of the table"
+        },
+        {
+          "id": "MW-B12",
+          "name": "a before hook that returns a string is a protocol error and a clean 500",
+          "given": {
+            "phase": "before",
+            "returns": "text"
+          },
+          "then": {
+            "status": 500,
+            "json_code": "INTERNAL_SERVER_ERROR",
+            "logged": true,
+            "headers_present": [
+              "X-W1-Before"
+            ],
+            "headers_absent": [
+              "X-W2-Before",
+              "X-Handler"
+            ]
+          }
+        },
+        {
+          "id": "MW-B13",
+          "name": "a before hook that returns a pair of other objects is a protocol error and a clean 500",
+          "given": {
+            "phase": "before",
+            "returns": "foreign_pair"
+          },
+          "then": {
+            "status": 500,
+            "json_code": "INTERNAL_SERVER_ERROR",
+            "logged": true,
+            "headers_present": [
+              "X-W1-Before"
+            ],
+            "headers_absent": [
+              "X-W2-Before",
+              "X-Handler"
+            ]
+          },
+          "witness": "a pair no longer rebinds; ignoring one that carries a different response would fail open, so it fails closed"
+        },
+        {
+          "id": "MW-B14",
+          "name": "a before hook that leaves a bare 401 with no body stops the chain",
+          "given": {
+            "phase": "before",
+            "sets": {
+              "status": 401
+            },
+            "returns": "nothing"
+          },
+          "then": {
+            "status": 401,
+            "body": "",
+            "headers_present": [
+              "X-W1-Before"
+            ],
+            "headers_absent": [
+              "X-W2-Before",
+              "X-Handler"
+            ]
+          },
+          "witness": "the status alone stops it: no body was written, so nothing else marks the response as answered"
+        }
+      ]
+    },
+    {
+      "id": "after-hook-result-table",
+      "adr": "ADR-0045",
+      "rule": "An after hook's return value: a Response replaces the current response; nothing keeps it; false, the pair or anything else is a protocol error that is logged and turns the response into a clean 500. In every row the remaining after hooks still run, and there is no status rule.",
+      "why": "An after hook runs while cleanup is still owed to the other layers and must not be able to cancel it. Before ADR-0045, Python, PHP and Node ended the after chain on a returned Response or false, Ruby ignored false, and all four let the pair rebind.",
+      "suites": {
+        "python": "tests/test_middleware_contract.py",
+        "php": "tests/MiddlewareContractTest.php",
+        "ruby": "spec/middleware_contract_spec.rb",
+        "nodejs": "test/middlewareContract.test.ts"
+      },
+      "cases": [
+        {
+          "id": "MW-A01",
+          "name": "an after hook that returns a response replaces it and the after chain continues",
+          "given": {
+            "phase": "after",
+            "returns": "response",
+            "response": {
+              "status": 201,
+              "text": "from-after"
+            }
+          },
+          "then": {
+            "status": 201,
+            "body": "from-after",
+            "headers_present": [
+              "X-W2-After"
+            ]
+          },
+          "witness": "W2 unwinds after the probe, so its header proves the chain went on; before ADR-0045 a returned response ended the after chain in Python, PHP and Node"
+        },
+        {
+          "id": "MW-A02",
+          "name": "an after hook that returns nothing keeps the response and the after chain continues",
+          "given": {
+            "phase": "after",
+            "sets": {
+              "header": [
+                "X-Probe",
+                "after"
+              ]
+            },
+            "returns": "nothing"
+          },
+          "then": {
+            "status": 200,
+            "json_body": {
+              "handler": "ran"
+            },
+            "header_values": {
+              "X-Probe": "after"
+            },
+            "headers_present": [
+              "X-Handler",
+              "X-W1-After",
+              "X-W2-After"
+            ]
+          }
+        },
+        {
+          "id": "MW-A03",
+          "name": "an after hook that returns false is a protocol error, a clean 500, and the after chain continues",
+          "given": {
+            "phase": "after",
+            "returns": "false"
+          },
+          "then": {
+            "status": 500,
+            "json_code": "INTERNAL_SERVER_ERROR",
+            "logged": true,
+            "headers_present": [
+              "X-W2-After"
+            ]
+          },
+          "witness": "false cannot cancel cleanup owed to the other layers"
+        },
+        {
+          "id": "MW-A04",
+          "name": "an after hook that returns the request and response pair is a protocol error, a clean 500, and the after chain continues",
+          "given": {
+            "phase": "after",
+            "returns": "pair"
+          },
+          "then": {
+            "status": 500,
+            "json_code": "INTERNAL_SERVER_ERROR",
+            "logged": true,
+            "headers_present": [
+              "X-W2-After"
+            ]
+          },
+          "witness": "the pair is a before-table row only"
+        },
+        {
+          "id": "MW-A05",
+          "name": "an after hook that returns true is a protocol error, a clean 500, and the after chain continues",
+          "given": {
+            "phase": "after",
+            "returns": "true"
+          },
+          "then": {
+            "status": 500,
+            "json_code": "INTERNAL_SERVER_ERROR",
+            "logged": true,
+            "headers_present": [
+              "X-W2-After"
+            ]
+          }
+        },
+        {
+          "id": "MW-A06",
+          "name": "an after hook that leaves a 401 does not stop the after chain",
+          "given": {
+            "phase": "after",
+            "sets": {
+              "status": 401,
+              "text": "after-denied"
+            },
+            "returns": "nothing"
+          },
+          "then": {
+            "status": 401,
+            "body": "after-denied",
+            "headers_present": [
+              "X-Handler",
+              "X-W1-After",
+              "X-W2-After"
+            ]
+          },
+          "witness": "there is no status rule in the after table"
+        },
+        {
+          "id": "MW-A07",
+          "name": "an after hook that returns the response it was given keeps the after chain going",
+          "given": {
+            "phase": "after",
+            "sets": {
+              "header": [
+                "X-Probe",
+                "after"
+              ]
+            },
+            "returns": "own_response"
+          },
+          "then": {
+            "status": 200,
+            "json_body": {
+              "handler": "ran"
+            },
+            "header_values": {
+              "X-Probe": "after"
+            },
+            "headers_present": [
+              "X-Handler",
+              "X-W1-After",
+              "X-W2-After"
+            ]
+          },
+          "witness": "the same object comes back, so both witnesses' headers survive; before ADR-0045 Python, PHP and Node ended the after chain here and the witness after the probe never ran"
+        },
+        {
+          "id": "MW-A08",
+          "name": "an after hook replaces the response after its own before hook refused",
+          "given": {
+            "phase": "after",
+            "before_returns": "false",
+            "returns": "response",
+            "response": {
+              "status": 201,
+              "text": "from-after"
+            }
+          },
+          "then": {
+            "status": 201,
+            "body": "from-after"
+          },
+          "witness": "the after pass that runs on a short-circuit must send what it returns; Python's pre-match path ran it and dropped the result"
+        }
+      ]
+    }
+  ]
+}

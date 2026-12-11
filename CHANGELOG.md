@@ -22,6 +22,12 @@ The limiter stays off by default, as it was in PHP: it ran only once `TINA4_RATE
 - **`RateLimiterMiddleware` and `new RateLimiter()` use the global buckets** and never count one request twice; attached to a route, `RateLimiterMiddleware` no longer keeps a count of its own. `new RateLimiter($limit, $window)` is a limiter with its own buckets, and is now route middleware too. Migrate: for a route's own count write `->middleware([new \Tina4\Middleware\RateLimiter(5, 60)])`. `RateLimiterMiddleware::check($ip)` takes a token (it only looked) and returns the decision with the absolute reset.
 - **The internal API changed.** `RateLimitStore` is an interface (`MemoryRateLimitStore`, `RedisRateLimitStore`); its static `hit()`, `cacheHit()`, `memoryHit()`, `countInMemory()`, `tracked()` and `directory()` are gone. `RateLimitPolicy::parsePolicy()`, `loadPolicy()`, `policy()`, `isProbe()` and `reset()` became `RateLimitPolicy::parse()` (a value object) and `RateLimit::loadPolicy()`, `RateLimit::policy()`, `RateLimit::reset()`. `RateLimiter::enforce()` is gone, and `RateLimiter::attachFromEnv()` reads the policy and registers nothing. Migrate: call `RateLimit::loadPolicy()` where you called `RateLimitPolicy::loadPolicy()`, and `RateLimiter::resetStatic()` in tests.
 
+### A public form page stores no session (ADR-0119)
+
+- `{{ form_token() }}` rendered for a visitor without a session binds the token to a signed `tina4_csrf` cookie (HttpOnly, SameSite=Lax, Path=/, Secure on HTTPS, browser-session lifetime) instead of storing a session. A visitor with a session keeps the session binding. The CSRF middleware refuses a cookie-bound token without its cookie, with a cookie whose signature does not verify, or with another visitor's cookie (403 `CSRF_INVALID`).
+- A response carrying a cookie-bound token is sent `Cache-Control: no-store`, replacing any `Cache-Control` the route set, and `ResponseCache` never stores it.
+- Upgrading: forms rendered before the upgrade keep working (their session was stored and lives until it expires). During a rolling upgrade, an anonymous form rendered by 3.13.171 and posted to an older instance is refused with 403.
+
 ### Breaking: one buffered response, strict JSON, explicit types (ADR-0050)
 
 Every response helper now only changes the request's response; the server commits it once, after the after-hooks. What a handler returns picks the representation by its type, and nothing is guessed from the content.

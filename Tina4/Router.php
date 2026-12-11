@@ -1391,9 +1391,9 @@ class Router
     /**
      * Interpret what a callable middleware returned.
      *
-     * The same return-value table the class-style hooks obey, so a closure and
-     * a middleware class attached to the same route cannot mean different
-     * things by the same return value.
+     * A callable is the two-argument FILTER form, not a class hook, so it keeps
+     * its own table ({@see Middleware::applyFilterResult()}): `true` still
+     * continues, as filters have always been written.
      *
      * @param mixed    $mwResult What the middleware returned
      * @param Request  $request  Rebound when the middleware returns a new pair
@@ -1405,7 +1405,7 @@ class Router
         Request &$request,
         Response &$response
     ): ?Response {
-        return Middleware::applyHookResult(
+        return Middleware::applyFilterResult(
             $mwResult,
             $request,
             $response,
@@ -1902,9 +1902,15 @@ class Router
     private static function dispatchWithFormTokenSession(Request $request, Response $response, ?Session $session): Response
     {
         $outer = Frond::setRequestSession($session);
+        $outerCsrfCookie = CsrfCookie::beginRequest($request);
         try {
-            return self::withSecurityHeaders($request, self::dispatchInner($request, $response));
+            $result = self::withSecurityHeaders($request, self::dispatchInner($request, $response));
+            // After every after-hook, so a Cache-Control a route or middleware
+            // set cannot reopen a page carrying a cookie-bound token (ADR-0119).
+            CsrfCookie::apply($request, $result, Auth::resolveSecret());
+            return $result;
         } finally {
+            CsrfCookie::endRequest($outerCsrfCookie);
             Frond::setRequestSession($outer);
         }
     }
@@ -2287,8 +2293,9 @@ class Router
      * Discovery and return-value handling both come from {@see Middleware},
      * so a class attached to a route behaves exactly as the same class
      * registered globally: base-class hooks first, definition order within a
-     * class, and the one return-value table (Response ends it at any status,
-     * a pair rebinds, `false` ends it, null continues).
+     * class, and the before table of ADR-0045 ({@see Middleware::applyBeforeResult()}:
+     * a Response ends it at any status, `false` ends it, null and the framework's
+     * own pair continue, then 400 or more ends it; anything else is a logged 500).
      *
      * Each invocation is wrapped (M2): a throwing before* is logged and
      * converted to a clean 500 rather than an unhandled crash.
@@ -2310,20 +2317,16 @@ class Router
                 return Middleware::middleware500($response, $className, $method, $error, $request);
             }
 
-            $shortCircuit = Middleware::applyHookResult(
+            $stop = Middleware::applyBeforeResult(
                 $mwResult,
                 $request,
                 $response,
+                $className,
+                $method,
                 self::renderForbidden(...)
             );
-            if ($shortCircuit !== null) {
-                return $shortCircuit;
-            }
-
-            // LEGACY COMPATIBILITY PATH, not the main mechanism: a hook that
-            // returned null but left an error status still ends the chain.
-            if ($response->getStatusCode() >= 400) {
-                return $response;
+            if ($stop !== null) {
+                return $stop;
             }
         }
 
@@ -2875,6 +2878,13 @@ class Router
         // an error (4xx/5xx) or a CORS preflight (204).
         $shortCircuit = self::runGlobalMiddlewarePass(Middleware::getPreMatch(), $request, $response);
         if ($shortCircuit !== null) {
+            // The pre-match before hooks ran, so their after hooks are owed on
+            // the refusal too, and what they return is what is sent (ADR-0045:
+            // an after hook's Response replaces the current one). Python, Ruby
+            // and Node already ran this pass; PHP returned without it.
+            [, $shortCircuit] = Middleware::runAfter(
+                Middleware::getPreMatch(), $request, $shortCircuit, self::renderForbidden(...)
+            );
             return $shortCircuit;
         }
 
