@@ -1,0 +1,245 @@
+{
+  "_comment": [
+    "ORM read queries return a ModelCollection that carries the query total. ADR-0064.",
+    "Shipped in all four in 3.13.132; this fixture is the executable proof the ADR",
+    "named and owed. It went in at 3.13.171.",
+    "",
+    "Each framework copies this file byte-for-byte into its own test fixtures",
+    "directory and its runner reads the seed and the calls below from it:",
+    "  tina4-python/tests/fixtures/ormcollection_contract.json",
+    "  tina4-php/tests/fixtures/ormcollection_contract.json",
+    "  tina4-ruby/spec/fixtures/ormcollection_contract.json",
+    "  tina4-nodejs/test/fixtures/ormcollection_contract.json",
+    "A call added here is a call all four must answer identically.",
+    "",
+    "THE DATA. One table, created with the ddl below and filled from the seed with",
+    "plain INSERTs (never through the ORM under test). Each seed block writes ids",
+    "from..to, name = name_prefix + id. 250 live books, 7 live music, 3 books",
+    "soft-deleted (is_deleted = 1): 257 live rows, 260 in the raw table.",
+    "",
+    "THE MODEL. Every runner declares one soft-delete model on that table with the",
+    "four columns as fields (id is the primary key), so a model's dict and a",
+    "db.fetch() row carry the same keys.",
+    "",
+    "THE ENGINES. Every call runs on every engine listed. sqlite is a FILE in a",
+    "temp directory, never :memory:. postgres is the server named by",
+    "TINA4_TEST_PG_URL (ADR-0038); when it is unset the postgres cases skip with a",
+    "[needs:postgres] tag, which the ADR-0069 gate excuses only while that",
+    "variable is unset. CI and the lab both set it, so there the cases run.",
+    "",
+    "THE METHODS. A call's method maps to each framework's own spelling:",
+    "  where        python where()        php where()        ruby where()        node where()",
+    "  select       python select()       php select()       ruby select()       node select()",
+    "  find_filter  python find({...})    php find([...])    ruby find({...})    node find({...})",
+    "  all          python all()          php all()          ruby all()          node all()",
+    "  with_trashed python with_trashed() php withTrashed()  ruby with_trashed() node withTrashed()",
+    "  find_pk      python find(pk)       php find(pk)       ruby find(pk)       node find(pk)",
+    "",
+    "WHAT EVERY COLLECTION CALL ASSERTS, on every engine:",
+    "  * the result is the framework's ModelCollection and still a list/array;",
+    "  * its length is expect.length and get_total_records()/getTotalRecords()",
+    "    is expect.total;",
+    "  * to_paginate()/toPaginate() has exactly envelope_keys, and its page,",
+    "    per_page, total_pages, limit and offset equal expect;",
+    "  * its records are plain dicts (not models) with exactly model_keys, one per",
+    "    model on the page;",
+    "  * the same query through db.fetch(fetch_sql, params, limit, offset)",
+    "    .to_paginate() gives the same total, page, per_page, total_pages, limit,",
+    "    offset and record count (ADR-0064: identical to DatabaseResult).",
+    "",
+    "total_pages is never below 1, including for a zero total: that is what",
+    "DatabaseResult.to_paginate() has always reported in all four (ADR-0043), and",
+    "ADR-0064 requires the collection to agree with it.",
+    "",
+    "Mutation proof (each framework): make the collection's total the page length",
+    "instead of the fetch COUNT probe, and 'where total is outside pagination' goes",
+    "red. Drop the soft-delete filter from the live finders, and 'the live total",
+    "excludes soft deleted rows' goes red."
+  ],
+  "version": 1,
+  "decided": "2026-09-04",
+  "feature": "ORM ModelCollection - read queries carry the total (ADR-0064)",
+  "table": "ormcoll_item",
+  "ddl": "CREATE TABLE ormcoll_item (id INTEGER NOT NULL PRIMARY KEY, name VARCHAR(40) NOT NULL, category VARCHAR(20) NOT NULL, is_deleted INTEGER DEFAULT 0 NOT NULL)",
+  "seed": [
+    {"from": 1, "to": 250, "name_prefix": "book", "category": "books", "is_deleted": 0},
+    {"from": 251, "to": 257, "name_prefix": "song", "category": "music", "is_deleted": 0},
+    {"from": 258, "to": 260, "name_prefix": "gone", "category": "books", "is_deleted": 1}
+  ],
+  "model_keys": ["id", "name", "category", "is_deleted"],
+  "envelope_keys": ["records", "total", "page", "per_page", "total_pages", "limit", "offset"],
+  "engines": ["sqlite", "postgres"],
+  "calls": [
+    {
+      "name": "where total is outside pagination",
+      "method": "where", "filter": "category = ?", "params": ["books"], "limit": 20, "offset": 40,
+      "fetch_sql": "SELECT * FROM ormcoll_item WHERE category = ? AND is_deleted = 0",
+      "expect": {"length": 20, "total": 250, "page": 3, "per_page": 20, "total_pages": 13, "limit": 20, "offset": 40}
+    },
+    {
+      "name": "the last partial page",
+      "method": "where", "filter": "category = ?", "params": ["books"], "limit": 20, "offset": 240,
+      "fetch_sql": "SELECT * FROM ormcoll_item WHERE category = ? AND is_deleted = 0",
+      "expect": {"length": 10, "total": 250, "page": 13, "per_page": 20, "total_pages": 13, "limit": 20, "offset": 240}
+    },
+    {
+      "name": "an empty page still reports the total",
+      "method": "where", "filter": "category = ?", "params": ["books"], "limit": 20, "offset": 300,
+      "fetch_sql": "SELECT * FROM ormcoll_item WHERE category = ? AND is_deleted = 0",
+      "expect": {"length": 0, "total": 250, "page": 16, "per_page": 20, "total_pages": 13, "limit": 20, "offset": 300}
+    },
+    {
+      "name": "zero matches report a zero total",
+      "method": "where", "filter": "category = ?", "params": ["nothing"], "limit": 20, "offset": 0,
+      "fetch_sql": "SELECT * FROM ormcoll_item WHERE category = ? AND is_deleted = 0",
+      "expect": {"length": 0, "total": 0, "page": 1, "per_page": 20, "total_pages": 1, "limit": 20, "offset": 0}
+    },
+    {
+      "name": "select carries the total",
+      "method": "select", "sql": "SELECT * FROM ormcoll_item WHERE category = ?", "params": ["music"], "limit": 5, "offset": 0,
+      "fetch_sql": "SELECT * FROM ormcoll_item WHERE category = ?",
+      "expect": {"length": 5, "total": 7, "page": 1, "per_page": 5, "total_pages": 2, "limit": 5, "offset": 0}
+    },
+    {
+      "name": "find with a filter carries the total",
+      "method": "find_filter", "filter_map": {"category": "books"}, "limit": 10, "offset": 0,
+      "fetch_sql": "SELECT * FROM ormcoll_item WHERE category = ? AND is_deleted = 0", "params": ["books"],
+      "expect": {"length": 10, "total": 250, "page": 1, "per_page": 10, "total_pages": 25, "limit": 10, "offset": 0}
+    },
+    {
+      "name": "all carries the live table total",
+      "method": "all", "limit": 10, "offset": 20,
+      "fetch_sql": "SELECT * FROM ormcoll_item WHERE is_deleted = 0", "params": [],
+      "expect": {"length": 10, "total": 257, "page": 3, "per_page": 10, "total_pages": 26, "limit": 10, "offset": 20}
+    },
+    {
+      "name": "the live total excludes soft deleted rows",
+      "method": "where", "filter": "category = ?", "params": ["books"], "limit": 300, "offset": 0,
+      "fetch_sql": "SELECT * FROM ormcoll_item WHERE category = ? AND is_deleted = 0",
+      "expect": {"length": 250, "total": 250, "page": 1, "per_page": 300, "total_pages": 1, "limit": 300, "offset": 0}
+    },
+    {
+      "name": "with trashed counts soft deleted rows",
+      "method": "with_trashed", "filter": "category = ?", "params": ["books"], "limit": 10, "offset": 0,
+      "fetch_sql": "SELECT * FROM ormcoll_item WHERE category = ?",
+      "expect": {"length": 10, "total": 253, "page": 1, "per_page": 10, "total_pages": 26, "limit": 10, "offset": 0}
+    }
+  ],
+  "pk_calls": [
+    {"name": "find by primary key returns one model", "pk": 42, "expect": {"name": "book42", "category": "books"}},
+    {"name": "find by a missing primary key returns null", "pk": 9999, "expect": null},
+    {"name": "find by a soft deleted primary key returns null", "pk": 259, "expect": null}
+  ],
+  "invariants": [
+    {
+      "id": "ormcollection-total-outside-pagination",
+      "adr": "ADR-0064",
+      "rule": "A ModelCollection's get_total_records()/getTotalRecords() is the total rows matching the query's filter, from the fetch COUNT probe, independent of limit and offset. A page past the end is empty and still reports the total; a filter matching nothing reports 0 (with total_pages 1).",
+      "why": "The ORM used to hydrate the page and throw the fetch total away, so a caller reading 20 rows could not learn that 250 matched without a second, drifting COUNT query.",
+      "suites": {
+        "python": "tests/test_ormcollection_contract.py",
+        "php": "tests/OrmCollectionContractTest.php",
+        "ruby": "spec/ormcollection_contract_spec.rb",
+        "nodejs": "test/ormCollectionContract.test.ts"
+      },
+      "cases": [
+        "where total is outside pagination",
+        "the last partial page",
+        "an empty page still reports the total",
+        "zero matches report a zero total"
+      ]
+    },
+    {
+      "id": "ormcollection-every-reader-carries-total",
+      "adr": "ADR-0064",
+      "rule": "where, select, find with a filter map, all and with_trashed each return a ModelCollection carrying the total for their own query.",
+      "why": "A total on where() alone (Python's old with_count) leaves every other reader with the same gap, and the four frameworks disagreeing on which readers have it.",
+      "suites": {
+        "python": "tests/test_ormcollection_contract.py",
+        "php": "tests/OrmCollectionContractTest.php",
+        "ruby": "spec/ormcollection_contract_spec.rb",
+        "nodejs": "test/ormCollectionContract.test.ts"
+      },
+      "cases": [
+        "select carries the total",
+        "find with a filter carries the total",
+        "all carries the live table total"
+      ]
+    },
+    {
+      "id": "ormcollection-soft-delete-total",
+      "adr": "ADR-0064",
+      "rule": "On a soft-delete model the live readers' total excludes soft-deleted rows; with_trashed()/withTrashed() counts them.",
+      "why": "The total comes from the same fetch as the page, so it must apply the same soft-delete filter, or a pager reports pages of rows the finder will never return.",
+      "suites": {
+        "python": "tests/test_ormcollection_contract.py",
+        "php": "tests/OrmCollectionContractTest.php",
+        "ruby": "spec/ormcollection_contract_spec.rb",
+        "nodejs": "test/ormCollectionContract.test.ts"
+      },
+      "cases": [
+        "the live total excludes soft deleted rows",
+        "with trashed counts soft deleted rows"
+      ]
+    },
+    {
+      "id": "ormcollection-envelope-matches-fetch",
+      "adr": "ADR-0064, ADR-0043",
+      "rule": "to_paginate()/toPaginate() on a ModelCollection is exactly the seven envelope_keys, its records are plain dicts with the model's keys, and every scalar (total, page, per_page, total_pages, limit, offset) equals db.fetch(...).to_paginate() for the same query.",
+      "why": "A client must see the same JSON whether a route returned a raw fetch envelope or an ORM collection's.",
+      "suites": {
+        "python": "tests/test_ormcollection_contract.py",
+        "php": "tests/OrmCollectionContractTest.php",
+        "ruby": "spec/ormcollection_contract_spec.rb",
+        "nodejs": "test/ormCollectionContract.test.ts"
+      },
+      "cases": [
+        "the envelope matches db fetch to paginate"
+      ]
+    },
+    {
+      "id": "ormcollection-list-compatible",
+      "adr": "ADR-0064",
+      "rule": "The collection IS the page of models: it iterates, indexes, slices and counts like the language's list/array, the framework's list check holds (Python list, Ruby Array, Node Array.isArray; PHP foreach + count() + json_encode + toArray()), and it serialises to JSON as a plain list of model dicts.",
+      "why": "Existing callers that treat the result as a list must keep working; PHP is the one framework whose return type became an object and keeps compatibility through its interfaces.",
+      "suites": {
+        "python": "tests/test_ormcollection_contract.py",
+        "php": "tests/OrmCollectionContractTest.php",
+        "ruby": "spec/ormcollection_contract_spec.rb",
+        "nodejs": "test/ormCollectionContract.test.ts"
+      },
+      "cases": [
+        "the collection is list compatible"
+      ]
+    },
+    {
+      "id": "ormcollection-find-pk-is-single",
+      "adr": "ADR-0064",
+      "rule": "find(pk) returns one model, never a collection; a missing or soft-deleted primary key returns null/None/nil.",
+      "why": "Only the filter and all forms of find() became collections. A single-record lookup that started returning a list would break every caller that reads a field off it.",
+      "suites": {
+        "python": "tests/test_ormcollection_contract.py",
+        "php": "tests/OrmCollectionContractTest.php",
+        "ruby": "spec/ormcollection_contract_spec.rb",
+        "nodejs": "test/ormCollectionContract.test.ts"
+      },
+      "cases": [
+        "find by primary key returns one model",
+        "find by a missing primary key returns null",
+        "find by a soft deleted primary key returns null"
+      ]
+    },
+    {
+      "id": "ormcollection-python-with-count-removed",
+      "adr": "ADR-0064",
+      "rule": "Python only: where(..., with_count=True) raises TypeError. The tuple form is gone; the total is on the collection.",
+      "why": "with_count fired a second, redundant COUNT and existed in no other framework. A removed keyword that was silently accepted would hide the migration.",
+      "suites": {
+        "python": "tests/test_ormcollection_contract.py"
+      },
+      "cases": [
+        "where with count is rejected"
+      ]
+    }
+  ]
+}
