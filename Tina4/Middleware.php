@@ -397,7 +397,7 @@ class Middleware
     {
         self::$globalMiddleware = [];
         // The CORS policy App::start() resolved goes with its registration.
-        Middleware\CorsMiddleware::forgetPolicy();
+        Middleware\CorsPolicy::forget();
     }
 
     /**

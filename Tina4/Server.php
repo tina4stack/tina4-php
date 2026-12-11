@@ -636,7 +636,7 @@ class Server
         // warn-once ledger through the serving process, so one reason still
         // logs one line per serving process (ADR-0066 s5).
         if ($this->forkPerRequest) {
-            Middleware\CorsMiddleware::shareLedgerAcrossForks();
+            Middleware\CorsReasonLedger::share();
         }
 
         $this->acceptLoop();
@@ -3534,7 +3534,7 @@ class Server
         // to close.
         $this->killRequestChildren();
         $this->killPoolWorkers();
-        Middleware\CorsMiddleware::releaseSharedLedger();
+        Middleware\CorsReasonLedger::release();
 
         // Tell every live WebSocket it is going away (RFC 6455 close code 1001)
         // before its socket disappears. A half-closed socket can throw mid-send

@@ -81,8 +81,8 @@ class CorsContractTest extends TestCase
 \Tina4\Router::get('/cors-contract/ledger', function ($request, $response) {
     return $response->json([
         'keys' => \Tina4\Middleware\CorsMiddleware::warnedReasons(),
-        'shared' => method_exists(\Tina4\Middleware\CorsMiddleware::class, 'sharedLedgerPath')
-            ? \Tina4\Middleware\CorsMiddleware::sharedLedgerPath() : null,
+        'shared' => class_exists(\Tina4\Middleware\CorsReasonLedger::class)
+            ? \Tina4\Middleware\CorsReasonLedger::path() : null,
         'pid' => getmypid(),
     ]);
 });
