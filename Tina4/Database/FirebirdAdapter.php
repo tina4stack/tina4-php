@@ -600,50 +600,70 @@ class FirebirdAdapter implements DatabaseAdapter
 
     public function getColumns(string $table): array
     {
-        $sql = "SELECT RF.RDB\$FIELD_NAME AS field_name,
-                       F.RDB\$FIELD_TYPE AS field_type,
-                       RF.RDB\$NULL_FLAG AS null_flag,
-                       RF.RDB\$DEFAULT_SOURCE AS default_source
-                FROM RDB\$RELATION_FIELDS RF
-                JOIN RDB\$FIELDS F ON RF.RDB\$FIELD_SOURCE = F.RDB\$FIELD_NAME
-                WHERE RF.RDB\$RELATION_NAME = ?
-                ORDER BY RF.RDB\$FIELD_POSITION";
+        return self::catalogueColumns(fn(string $sql, array $params): array => $this->query($sql, $params), $table);
+    }
 
-        $rows = $this->query($sql, [strtoupper($table)]);
-        $columns = [];
+    /**
+     * Describe a table's columns from the Firebird system catalogue.
+     *
+     * Shared by both Firebird adapters. Each row from $query has its keys
+     * folded by columnName(), so an all-caps alias such as FIELD_NAME arrives
+     * as field_name and is read under that key. A key column carries its
+     * 1-based position in the declared primary key (primaryKeyPosition), so a
+     * composite PRIMARY KEY (b, a) sorts as b, a; every other column has null.
+     *
+     * @internal
+     * @param callable(string, array): array<int, array<string, mixed>> $query runs a catalogue query on the adapter's connection
+     * @param string $table Table name (unquoted names are matched upper-cased)
+     * @return array<int, array{name: string, type: string, nullable: bool, default: mixed, primaryKey: bool, primaryKeyPosition: ?int}>
+     */
+    public static function catalogueColumns(callable $query, string $table): array
+    {
+        $rows = $query(
+            "SELECT TRIM(RF.RDB\$FIELD_NAME) AS field_name,
+                    F.RDB\$FIELD_TYPE AS field_type,
+                    RF.RDB\$NULL_FLAG AS null_flag,
+                    RF.RDB\$DEFAULT_SOURCE AS default_source
+             FROM RDB\$RELATION_FIELDS RF
+             JOIN RDB\$FIELDS F ON RF.RDB\$FIELD_SOURCE = F.RDB\$FIELD_NAME
+             WHERE RF.RDB\$RELATION_NAME = ?
+             ORDER BY RF.RDB\$FIELD_POSITION",
+            [strtoupper($table)]
+        );
 
-        // Firebird field type codes
+        // RDB$FIELD_POSITION in an index segment counts from 0.
+        $pkRows = $query(
+            "SELECT TRIM(ISG.RDB\$FIELD_NAME) AS pk_field, ISG.RDB\$FIELD_POSITION AS pk_position
+             FROM RDB\$RELATION_CONSTRAINTS RC
+             JOIN RDB\$INDEX_SEGMENTS ISG ON RC.RDB\$INDEX_NAME = ISG.RDB\$INDEX_NAME
+             WHERE RC.RDB\$CONSTRAINT_TYPE = 'PRIMARY KEY' AND RC.RDB\$RELATION_NAME = ?",
+            [strtoupper($table)]
+        );
+        $pkPositions = [];
+        foreach ($pkRows as $pkRow) {
+            $pkPositions[trim((string) $pkRow['pk_field'])] = (int) $pkRow['pk_position'] + 1;
+        }
+
         $typeMap = [
             7 => 'SMALLINT', 8 => 'INTEGER', 10 => 'FLOAT', 12 => 'DATE',
             13 => 'TIME', 14 => 'CHAR', 16 => 'BIGINT', 27 => 'DOUBLE PRECISION',
             35 => 'TIMESTAMP', 37 => 'VARCHAR', 261 => 'BLOB',
         ];
 
-        // Get primary key columns
-        $pkRows = $this->query(
-            "SELECT TRIM(ISG.RDB\$FIELD_NAME) AS pk_field
-             FROM RDB\$RELATION_CONSTRAINTS RC
-             JOIN RDB\$INDEX_SEGMENTS ISG ON RC.RDB\$INDEX_NAME = ISG.RDB\$INDEX_NAME
-             WHERE RC.RDB\$CONSTRAINT_TYPE = 'PRIMARY KEY' AND RC.RDB\$RELATION_NAME = ?",
-            [strtoupper($table)]
-        );
-        $pkFields = array_column($pkRows, 'PK_FIELD');
-        // Trim all PK field names
-        $pkFields = array_map('trim', $pkFields);
-
+        $columns = [];
         foreach ($rows as $row) {
-            $fieldName = trim($row['FIELD_NAME'] ?? $row['field_name'] ?? '');
-            $fieldType = (int)($row['FIELD_TYPE'] ?? $row['field_type'] ?? 0);
-
+            $fieldName = trim((string) $row['field_name']);
+            $fieldType = (int) $row['field_type'];
+            $position = $pkPositions[$fieldName] ?? null;
             $columns[] = [
                 'name' => $fieldName,
                 'type' => $typeMap[$fieldType] ?? "TYPE_{$fieldType}",
-                'nullable' => ($row['NULL_FLAG'] ?? $row['null_flag'] ?? null) === null,
-                'default' => $row['DEFAULT_SOURCE'] ?? $row['default_source'] ?? null,
-                'primaryKey' => in_array($fieldName, $pkFields, true),
+                'nullable' => $row['null_flag'] === null,
+                'default' => $row['default_source'],
+                'primaryKey' => $position !== null,
+                'primaryKeyPosition' => $position,
             ];
         }
-
         return $columns;
     }
 
