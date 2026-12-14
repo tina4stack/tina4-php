@@ -68,7 +68,7 @@ function renderTemplate($fileNameString, $data = [], $location = ""): string
                 TwigUtility::initTwig();
             }
 
-            $internalTwig = clone $twig;
+            $internalTwig = $twig;
 
             //No need to check for files either if we have the template
             if ($internalTwig->getLoader()->exists($fileName)) {
