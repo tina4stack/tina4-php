@@ -53,7 +53,7 @@
         "ext-curl": "*",
         "ext-fileinfo": "*",
         "ext-zip": "*",
-        "tina4stack/tina4php-core": "^2.0"
+        "tina4stack/tina4php-core": "^2.0.23"
     },
     "scripts": {
         "tina4": "@php bin/tina4",
