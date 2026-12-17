@@ -383,4 +383,91 @@ class NextIdContractTest extends TestCase
             $cleanup->close();
         }
     }
+
+    // ── nextid-seeds-from-existing-rows: every real engine ────────────────────
+    // A table that already holds rows (loaded by raw SQL, a migration, an
+    // import) must not hand out an id it already has: the first getNextId() on
+    // it returns MAX(pk) + 1. Firebird used to create its generator at 0, so the
+    // first id was 1 and the insert collided with an existing row. Parity with
+    // the Python master's test_first_next_id_on_a_table_with_rows_continues_after_the_max_id.
+
+    /** @return array<string, array{0: string}> */
+    public static function seedEngines(): array
+    {
+        return [
+            'sqlite' => ['sqlite'], 'postgres' => ['postgres'], 'mysql' => ['mysql'],
+            'mssql' => ['mssql'], 'firebird' => ['firebird'],
+        ];
+    }
+
+    private function openSeedEngine(string $engine): Database
+    {
+        $url = match ($engine) {
+            'sqlite' => 'sqlite:///' . str_replace('\\', '/', sys_get_temp_dir()) . '/php_nid_seed_' . getmypid() . '.db',
+            'postgres' => (static function (): string {
+                $pg = \PgTestEnv::resolve();
+                return $pg->reachable() ? "postgres://{$pg->user}:{$pg->pass}@{$pg->host}:{$pg->port}/tina4_php" : '';
+            })(),
+            'mysql' => getenv('TINA4_TEST_MYSQL_URL') ?: '',
+            'mssql' => getenv('TINA4_TEST_MSSQL_URL') ? \MssqlTestEnv::urlWithCredentials() : '',
+            'firebird' => getenv('TINA4_TEST_FIREBIRD_URL') ?: '',
+        };
+        if ($url === '') {
+            $this->markTestSkipped("[needs:{$engine}] {$engine} not reachable here - set its TINA4_TEST_*_URL");
+        }
+        return Database::create($url);
+    }
+
+    /** Drop the table and whatever counter getNextId() made for it. */
+    private static function dropSeedArtifacts(Database $db, string $engine, string $table): void
+    {
+        $statements = ["DROP TABLE {$table}"];
+        if ($engine === 'firebird') {
+            $statements[] = 'DROP SEQUENCE GEN_' . strtoupper($table) . '_ID';
+        } elseif ($engine === 'postgres') {
+            $statements[] = "DROP SEQUENCE IF EXISTS {$table}_id_seq";
+        } else {
+            $statements[] = "DELETE FROM tina4_sequences WHERE seq_name = '{$table}.id'";
+        }
+        foreach ($statements as $sql) {
+            try {
+                $db->execute($sql);
+                $db->commit();
+            } catch (\Throwable) {
+                try {
+                    $db->rollback();
+                } catch (\Throwable) {
+                    // nothing open
+                }
+            }
+        }
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('seedEngines')]
+    public function testFirstNextIdOnATableWithRowsContinuesAfterTheMaxId(string $engine): void
+    {
+        $db = $this->openSeedEngine($engine);
+        $table = 'nid_seed_' . bin2hex(random_bytes(4));
+        try {
+            $db->execute("CREATE TABLE {$table} (id INTEGER NOT NULL PRIMARY KEY, name VARCHAR(20))");
+            $db->commit();
+            for ($i = 1; $i <= 5; $i++) {
+                $db->execute("INSERT INTO {$table} (id, name) VALUES (?, ?)", [$i, "row{$i}"]);
+            }
+            $db->commit();
+
+            $first = $db->getNextId($table);
+            $second = $db->getNextId($table);
+            $this->assertSame([6, 7], [$first, $second], "{$engine}: first next id {$first}, then {$second}");
+
+            // The id really is free: inserting it succeeds and there are now six rows.
+            $db->execute("INSERT INTO {$table} (id, name) VALUES (?, ?)", [$first, 'new']);
+            $db->commit();
+            $row = $db->fetchOne("SELECT COUNT(*) AS n FROM {$table}");
+            $this->assertSame(6, (int) reset($row), "{$engine}: the new row did not land");
+        } finally {
+            self::dropSeedArtifacts($db, $engine, $table);
+            $db->close();
+        }
+    }
 }

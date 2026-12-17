@@ -285,7 +285,7 @@ $db->getNextId(string $table, string $pkColumn = 'id', ?string $generatorName = 
     // Race-safe ID generation using atomic sequence table (tina4_sequences).
     // SQLite/MySQL/MSSQL: uses tina4_sequences table with atomic UPDATE+SELECT.
     // PostgreSQL: auto-creates a sequence if missing, uses nextval().
-    // Firebird: uses existing generator (unchanged).
+    // Firebird: creates GEN_<TABLE>_ID on first use seeded from MAX(pk), then GEN_ID(); an existing generator is left alone.
 $db->error()
 ```
 
@@ -1539,7 +1539,7 @@ is authorised on the raw socket peer.
 - SameSite=Lax default on session cookies (`TINA4_SESSION_SAMESITE`)
 - `tina4 deploy docker` generates Dockerfile and .dockerignore
 - Demos: none ship with the framework. They live in tina4stack/tina4-demos (`php/` folder), and the welcome page links to them (see `demos/README.md`). There is no gallery exemption in the auth gate: every route takes the normal rules
-- Race-safe `getNextId()` with atomic sequence table (`tina4_sequences`) for SQLite/MySQL/MSSQL; PostgreSQL auto-creates sequences
+- Race-safe `getNextId()` with atomic sequence table (`tina4_sequences`) for SQLite/MySQL/MSSQL; PostgreSQL auto-creates sequences; Firebird creates `GEN_<TABLE>_ID` on first use seeded from `MAX(pk)`, so a table that already holds rows never gets back an id it has
 - Frond template engine optimizations: pre-compiled regexes, lazy loop context (copy-on-write), filter chain caching, path split caching, inline common filters (11-15% speedup)
 - SSE/Streaming via `$response->stream()` — Server-Sent Events support for real-time data push. Pass a generator callable; framework handles chunked transfer encoding, `text/event-stream` content type, and connection keep-alive. Hardened: the stream stops cleanly on client disconnect (`connection_aborted()`) and a generator that raises mid-stream is logged via `Log::error` and ends cleanly — the request worker never crashes
 - Tests: **5,008 executed, 16,428 assertions, 0 failures, 0 skipped** - measured

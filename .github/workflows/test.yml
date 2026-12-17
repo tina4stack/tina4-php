@@ -668,6 +668,21 @@ jobs:
           if [ -n "$failed" ]; then echo "Firebird test files failed/hung:$failed"; exit 1; fi
           echo "All Firebird test files passed (native ext-interbase)."
 
+      # The getNextId seed case on Firebird: rows 1..5 exist, the first id must be
+      # 6. Filtered to the Firebird data set because the rest of
+      # NextIdContractTest needs MongoDB/PostgreSQL/MySQL, which this job does not
+      # provide. Run once per driver, and FAIL unless exactly one test ran.
+      - name: Run Firebird next-id seed case (both drivers, no-silent-skip guard)
+        run: |
+          for driver in interbase pdo; do
+            out=$(TINA4_FIREBIRD_DRIVER=$driver timeout 120 vendor/bin/phpunit --colors=never \
+              --filter 'testFirstNextIdOnATableWithRowsContinuesAfterTheMaxId@firebird' \
+              tests/NextIdContractTest.php 2>&1) || { printf '%s\n' "$out"; exit 1; }
+            printf '%s\n' "$out"
+            printf '%s\n' "$out" | grep -q '^OK (1 test' || {
+              echo "::error::the Firebird next-id seed case did not run on $driver."; exit 1; }
+          done
+
   # The redis/valkey CACHE DRIVER path runs in its OWN job, because it is the one
   # transport nothing else in this pipeline exercises.
   #
