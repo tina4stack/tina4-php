@@ -1205,7 +1205,7 @@ A response to a request carrying `Authorization` is still stored only with `publ
 | `TINA4_CACHE_MAX_ENTRIES` | 1000 | Maximum cache entries |
 | `TINA4_CACHE_DIR` | data/cache | Directory for the `file` backend |
 
-The response/KV cache supports seven backends, selected by `TINA4_CACHE_BACKEND`. **Graceful fallback**: if a configured backend's driver is missing or the service/credentials are unreachable or wrong, the cache logs a warning and falls back to the **file** backend — a real persistent cache, never a silent no-op.
+The response/KV cache supports seven backends, selected by `TINA4_CACHE_BACKEND`. **Graceful fallback**: if a configured backend's driver is missing or the service/credentials are unreachable or wrong, the cache logs a warning and falls back to the **file** backend — a real persistent cache, never a silent no-op. Once running, a Redis/Valkey operation (get, set, delete, clear, stats) that meets a backend error stays fail-open and logs `Cache <op> failed; serving fail-open (backend error swallowed)`, at most once per operation per 60 seconds, the next line counting the ones held back.
 
 ```php
 use Tina4\Middleware\ResponseCache;

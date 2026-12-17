@@ -803,6 +803,7 @@ jobs:
             tests/CacheClearPersistentLayerTest.php \
             tests/CacheProviderSelectionTest.php \
             tests/CacheMemcachedExptimeTest.php \
+            tests/CacheSwallowedErrorWarningTest.php \
             tests/RateLimitSharedCacheTest.php
 
   # The graph layer (Tina4\Graph) runs against REAL Neo4j, Memgraph and ArangoDB

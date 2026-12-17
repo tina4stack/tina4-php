@@ -118,31 +118,46 @@ abstract class CacheBackend
     }
 
     /**
-     * Log a warning for a live backend error this cache swallowed to stay
-     * fail-open.
+     * At most one swallowed-error warning per operation per this many seconds;
+     * the next one carries how many were held back (tina4: ADR-0024 amendment
+     * 2026-12-17, per-operation warning, throttled). Per instance, not an env
+     * var.
+     */
+    public float $warnInterval = 60.0;
+
+    /** @var array<string, array{0: float, 1: int}> op => [logged at, held back] */
+    private array $warnState = [];
+
+    /**
+     * Log a backend error this cache swallowed to stay fail-open.
      *
-     * A cache operation that hides a backend/service error to keep serving
-     * (get -> miss, set -> no-op, delete -> false, clear -> partial) must still
-     * leave a trace, so a silently-degrading cache is VISIBLE in the logs
-     * (idea 07 - the per-operation twin of ADR-0024's construction-time
-     * fallback). Fail-open itself is unchanged; this only adds the line. A
-     * genuine miss (no error) never reaches here. Never lets logging break the
-     * cache path.
+     * The cache never raises a backend failure to the caller - a failed get is
+     * a miss, a failed set a no-op, a failed delete a false - but a silent
+     * swallow hides a degrading backend. So the first failure of an operation
+     * logs one warning naming it (get, set, delete, clear or stats) and the
+     * error, and further failures of that operation within $warnInterval
+     * seconds are counted instead of logged: an outage costs one line per
+     * operation per minute, not one per request. The next warning says how many
+     * were held back. A genuine miss raises nothing and never gets here.
+     * Logging never breaks the operation.
      *
-     * @param string     $op  The operation whose error was swallowed (get/set/delete/clear).
-     * @param \Throwable $exc The swallowed backend error.
-     * @return void
+     * @param string     $op  get, set, delete, clear or stats - never a wire command
+     * @param \Throwable $exc The swallowed backend error
      */
     protected function warnSwallowed(string $op, \Throwable $exc): void
     {
-        if (!class_exists('\Tina4\Log')) {
+        $now = hrtime(true) / 1e9;
+        [$loggedAt, $held] = $this->warnState[$op] ?? [null, 0];
+        if ($loggedAt !== null && $now - $loggedAt < $this->warnInterval) {
+            $this->warnState[$op] = [$loggedAt, $held + 1];
             return;
         }
+        $this->warnState[$op] = [$now, 0];
+        $message = $held > 0
+            ? "Cache {$op} failed; serving fail-open (backend error swallowed; {$held} more not logged since the last warning)"
+            : "Cache {$op} failed; serving fail-open (backend error swallowed)";
         try {
-            \Tina4\Log::warning(
-                "Cache {$op} failed; serving fail-open (backend error swallowed)",
-                ['error' => $exc->getMessage()]
-            );
+            \Tina4\Log::warning($message, ['error' => $exc->getMessage()]);
         } catch (\Throwable) {
             // never let logging break the cache path
         }
