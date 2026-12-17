@@ -21,18 +21,17 @@ use Tina4\Request;
 use Tina4\Response;
 
 /**
- * Static rate limiter middleware — tracks requests per IP using a sliding window.
- * Config via env, read once at startup: TINA4_RATE_LIMIT (default 100; `false`,
- * `0`, `no` or `off` switches it off), TINA4_RATE_WINDOW (default 60s). A value
- * that cannot work throws a RateLimitConfigError.
+ * The global rate limit as middleware (ADR-0049).
  *
- * App::start() attaches the global limiter (RateLimiter) once TINA4_RATE_LIMIT
- * is set; that one counts failed sign-ins. Use this one for a separate count on
- * chosen routes; on a route it runs after the auth gate:
- *   Router::get("/api/data", ...)->middleware([RateLimiterMiddleware::class]);
+ * Delegates to the process's one coordinator: attached to a route, or
+ * registered globally, it uses the global buckets and never takes a second
+ * token for a request the router already counted; it keeps no store of its
+ * own. Config via env, read once at startup: TINA4_RATE_LIMIT (off by
+ * default; true is 240 per window, a positive number is the limit; false, 0,
+ * no or off stands it down too), TINA4_RATE_WINDOW (default 60s, decimals
+ * allowed). A value that cannot work throws a RateLimitConfigError.
  *
- * Its counts live in RateLimitStore, so they survive between requests under
- * php-fpm, Apache and `php -S`.
+ * A route that wants a limit of its own uses `new RateLimiter($limit, $window)`.
  */
 class RateLimiterMiddleware
 {
@@ -40,7 +39,7 @@ class RateLimiterMiddleware
     public static bool $preMatch = true;
 
     /**
-     * Middleware hook — enforces rate limiting before the route handler.
+     * Middleware hook: enforces the global rate limit before the route handler.
      *
      * @param Request $request
      * @param Response $response
@@ -48,39 +47,42 @@ class RateLimiterMiddleware
      */
     public static function beforeRateLimit(Request $request, Response $response): array
     {
-        return RateLimiter::enforce('route', $request, $response);
+        return RateLimiter::beforeRateLimit($request, $response);
     }
 
     /**
-     * Check if an IP is within rate limits without recording a request
-     * (reads the in-memory table).
+     * Take one token for an address from the global buckets.
      *
-     * @param string $ip
-     * @return array{0: bool, 1: array{limit: int, remaining: int, reset: int, window: int}}
+     * @param string $ip The canonical client address
+     * @return array{0: bool, 1: array{allowed?: bool, limit?: int, remaining?: int, reset?: int, retry_after?: int, window?: int|float}}
+     *         Allowed, and the decision (empty while the shared provider is down)
      */
     public static function check(string $ip): array
     {
-        $settings = RateLimitPolicy::policy();
-        $maxRequests = $settings['limit'];
-        $windowSeconds = $settings['window'];
-        $count = RateLimitStore::countInMemory('route', $ip, $windowSeconds);
-        if ($count >= $maxRequests) {
-            return [false, ['limit' => $maxRequests, 'remaining' => 0, 'reset' => $windowSeconds, 'window' => $windowSeconds]];
+        $decision = RateLimit::coordinator()->consume(RateLimit::clientKey($ip));
+        if ($decision === null) {
+            return [true, []];
         }
-        return [true, ['limit' => $maxRequests, 'remaining' => $maxRequests - $count - 1, 'reset' => $windowSeconds, 'window' => $windowSeconds]];
-    }
-
-    /** How many client addresses this middleware is holding in memory. */
-    public static function trackedAddresses(): int
-    {
-        return RateLimitStore::tracked('route');
+        return [$decision->allowed, $decision->toArray() + ['window' => RateLimit::policy()->window]];
     }
 
     /**
-     * Reset tracking (for testing).
+     * How many client addresses the global limiter holds a bucket for in memory.
+     *
+     * @return int
+     */
+    public static function trackedAddresses(): int
+    {
+        return RateLimiter::trackedAddresses();
+    }
+
+    /**
+     * Clear the global buckets (for testing).
+     *
+     * @return void
      */
     public static function reset(): void
     {
-        RateLimitStore::reset('route');
+        RateLimit::coordinator()->store->reset();
     }
 }
