@@ -288,6 +288,39 @@ class PaginationClampContractTest extends TestCase
         }
     }
 
+    private function assertHugeOffsetWithLimitOneReportsARepresentablePage(string $engine): void
+    {
+        // With the offset at 2^53-1 and a one-row page, floor(offset / limit) + 1
+        // is 2^53, which the strict JSON encoder refuses. PAGE-DEC-01 (clamp,
+        // never refuse): the reported page is capped at 2^53-1 too.
+        foreach ([['offset' => '99999999999999999999', 'limit' => '1'], ['page' => '99999999999999999999', 'limit' => '1']] as $query) {
+            $label = http_build_query($query);
+            [$status, $body] = $this->list($query);
+            $this->assertSame(200, $status, "[{$engine}] {$label} must not error");
+            $this->assertSame(self::MAX_OFFSET, $body['offset'], "[{$engine}] {$label} -> offset {$body['offset']}");
+            $this->assertSame(1, $body['limit'], "[{$engine}] {$label} -> limit {$body['limit']}");
+            $this->assertSame(self::MAX_OFFSET, $body['page'], "[{$engine}] {$label} -> page {$body['page']}");
+            $this->assertSame([], $body['records'], "[{$engine}] {$label}");
+            $this->assertSame(5, $body['total'], "[{$engine}] {$label} -> total {$body['total']}");
+        }
+    }
+
+    private function assertToPaginateCapsAHugePage(string $engine): void
+    {
+        // Both envelope producers - DatabaseResult (fetch) and ModelCollection
+        // (the ORM reads) - cap the page for a direct caller too.
+        // Only the Database facade returns a DatabaseResult (a bare SQLite3Adapter
+        // returns rows), so the SQLite leg takes one over an in-memory database.
+        $facade = $this->db instanceof Database ? $this->db : Database::create('sqlite::memory:');
+        $fetched = $facade->fetch('SELECT 1 AS one', [], 1, self::MAX_OFFSET)->toPaginate();
+        $this->assertSame(self::MAX_OFFSET, $fetched['page'], "[{$engine}] DatabaseResult page {$fetched['page']}");
+        $this->assertSame(self::MAX_OFFSET, $fetched['offset'], "[{$engine}] DatabaseResult offset");
+
+        $collected = (new PageClampWidget($this->db))->all(1, self::MAX_OFFSET)->toPaginate();
+        $this->assertSame(self::MAX_OFFSET, $collected['page'], "[{$engine}] ModelCollection page {$collected['page']}");
+        $this->assertSame(self::MAX_OFFSET, $collected['offset'], "[{$engine}] ModelCollection offset");
+    }
+
     public function testPageZeroClampsToPageOneSqlite(): void
     {
         $this->db = $this->seedSqlite();
@@ -398,5 +431,33 @@ class PaginationClampContractTest extends TestCase
         $this->db = $this->seedPostgres();
         $this->registerCrud($this->db);
         $this->assertHugeOffsetClamps('postgres');
+    }
+
+    public function testHugeOffsetWithLimitOneReportsARepresentablePageSqlite(): void
+    {
+        $this->db = $this->seedSqlite();
+        $this->registerCrud($this->db);
+        $this->assertHugeOffsetWithLimitOneReportsARepresentablePage('sqlite');
+    }
+
+    public function testHugeOffsetWithLimitOneReportsARepresentablePagePostgres(): void
+    {
+        $this->db = $this->seedPostgres();
+        $this->registerCrud($this->db);
+        $this->assertHugeOffsetWithLimitOneReportsARepresentablePage('postgres');
+    }
+
+    public function testToPaginateCapsAHugePageSqlite(): void
+    {
+        $this->db = $this->seedSqlite();
+        $this->registerCrud($this->db);
+        $this->assertToPaginateCapsAHugePage('sqlite');
+    }
+
+    public function testToPaginateCapsAHugePagePostgres(): void
+    {
+        $this->db = $this->seedPostgres();
+        $this->registerCrud($this->db);
+        $this->assertToPaginateCapsAHugePage('postgres');
     }
 }

@@ -98,6 +98,7 @@ Every response helper now only changes the request's response; the server commit
 ### AutoCrud pagination bounds (PAGE-DEC-01)
 
 - The list endpoint now clamps the low end the way it already capped the high end. `?limit=0`, a negative `?limit=` or a zero or negative `?per_page=` gives a one-row page (it used to read the whole table, past the 100-row cap), a negative `?offset=` becomes 0, and an offset past 9007199254740991 (2^53-1), sent directly or worked out from a huge `?page=`, is clamped to it instead of answering 500. A non-numeric `?limit=` (`?limit=abc`) now falls back to the default page of 10, as in Python; it used to become a one-row page. Thanks to Schalk (SAB13711), who wrote the clamp.
+- The reported `page` is capped at 9007199254740991 as well. With the offset at that ceiling and `?limit=1`, the page worked out to 2^53, which the strict JSON encoder refuses, so `?offset=<huge>&limit=1` answered 500; it now answers 200 with `page` 9007199254740991. `DatabaseResult::toPaginate()` and `ModelCollection::toPaginate()` cap the page the same way for a direct caller.
 
 ## 3.13.170 - 2026-12-05
 
