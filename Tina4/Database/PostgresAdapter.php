@@ -44,9 +44,7 @@ class PostgresAdapter implements DatabaseAdapter
 
     use ConnectAliasTrait;
 
-    use SupportsAtomicBatchTrait;
-    use ConnectTimeoutTrait;
-    use PostgresReadinessTrait;
+    use SupportsAtomicBatchTrait, ConnectTimeoutTrait, PostgresReadinessTrait;
 
     /**
      * The SQL dialect this adapter speaks.
