@@ -185,11 +185,21 @@ class UltipaGraphAdapter extends GraphAdapter
             $params['p_' . $key] = $value;
         }
         $params['id'] = $nodeId;
-        $gql = 'MATCH (n) WHERE id(n) = $id SET ' . implode(', ', $sets) . ' '
-            . 'RETURN id(n) AS id, labels(n) AS labels, properties(n) AS props';
+        // RETURN n, not properties(n): Ultipa 6.3 refuses a SET of two or more keys
+        // the node lacks when the same statement returns properties(n) - a "write
+        // conflict" with no other writer.
+        $gql = 'MATCH (n) WHERE id(n) = $id SET ' . implode(', ', $sets) . ' RETURN n';
         $rows = $this->run($gql, $params, false)->dicts();
+        $node = $rows[0]['n'] ?? null;
+        if (!is_array($node)) {
+            return null;
+        }
 
-        return isset($rows[0]) ? $this->nodeFromRow($rows[0]) : null;
+        return $this->nodeFromRow([
+            'id' => $node['id'] ?? null,
+            'labels' => $node['labels'] ?? [],
+            'props' => $node['properties'] ?? [],
+        ]);
     }
 
     public function deleteNode(mixed $nodeId): bool
