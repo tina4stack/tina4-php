@@ -52,5 +52,7 @@ Central plan and contract: `tina4-documentation/plan/v3/decisions/ADR-0046.md`,
 - 4262631c  merge origin/v3 (ADR-0047 graceful shutdown; App.php conflict resolved: both boot errors caught, both constructor lines kept)
 
 - e5600292  merge origin/v3 (ADR-0049 rate limiter)
+- d29a19e6  health: withdraw readiness while draining and when the rate limiter degrades
+- ea905eb5  merge origin/v3 (ADR-0048 CORS)
 
 ## Status: In Progress
