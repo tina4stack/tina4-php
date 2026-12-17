@@ -202,7 +202,9 @@ class ResponseCacheRfc9111Test extends TestCase
         });
         $this->assertTrue($ran, 'a cookie-bearing request without a shared directive must miss');
         $this->assertStringNotContainsString('alice-dashboard', $bobRes->getBody());
-        $this->assertSame('MISS', $bobRes->getHeader('X-Cache'));
+        // Not stored, so not stamped: X-Cache: MISS means "stored for X-Cache-TTL".
+        $this->assertNull($bobRes->getHeader('X-Cache'));
+        $this->assertNull($bobRes->getHeader('X-Cache-TTL'));
     }
 
     public function testPrivateNoStoreNoCacheResponsesAreNotCached(): void

@@ -182,8 +182,8 @@ Router::any(string $routePath, $function): Router
 
 // Modifiers (chained)
 ->middleware(array $functionNames): Router
-->cache(): Router
-->noCache(): Router
+->cache(?int $ttl = null): Router   // serve through ResponseCache (no middleware needed); TTL default TINA4_CACHE_TTL
+->noCache(): Router                 // take the route off the cache cache() put it behind
 ->secure(): Router
 ->noAuth(): Router
 ->maxBodySize(int $bytes): Router   // this route's body cap, in place of TINA4_MAX_UPLOAD_SIZE

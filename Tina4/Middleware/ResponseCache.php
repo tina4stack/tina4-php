@@ -151,15 +151,15 @@ class ResponseCache
             if (is_callable($response)) {
                 $response = $response($hit['body'], $hit['statusCode'], $hit['contentType'] ?: null);
             }
-            $this->markCacheHeaders($response, 'HIT');
+            $this->markCacheHeaders($response, 'HIT', $hit['left']);
             return [$request, $response];
         }
 
-        // Stamp a provisional MISS header. afterCache RECOMPUTES the key from
-        // the request rather than reading a tag written here: writing
-        // `$request->_cacheKey` created a dynamic property on Tina4\Request,
-        // which PHP 8.2 deprecates and PHP 9 makes an Error.
-        $this->markCacheHeaders($response, 'MISS');
+        // No provisional MISS: afterCache stamps MISS only when it stores the
+        // response. It RECOMPUTES the key from the request rather than reading
+        // a tag written here: writing `$request->_cacheKey` created a dynamic
+        // property on Tina4\Request, which PHP 8.2 deprecates and PHP 9 makes
+        // an Error.
         return [$request, $response];
     }
 
@@ -216,9 +216,9 @@ class ResponseCache
         ] + $this->varyEntry($request, $response);
         $this->backendImpl->set($cacheKey, $entry, $ttl);
 
-        // This response was produced by the handler (not served from cache),
-        // so it is a MISS — stamp the X-Cache headers the dispatcher returns.
-        $this->markCacheHeaders($response, 'MISS');
+        // This response was produced by the handler (not served from cache)
+        // and stored, so it is a MISS with the lifetime it was stored for.
+        $this->markCacheHeaders($response, 'MISS', $ttl);
 
         return [$request, $response];
     }
@@ -300,7 +300,7 @@ class ResponseCache
             if (is_callable($response)) {
                 $response = $response($hit['body'], $hit['statusCode'], $hit['contentType'] ?: null);
             }
-            $this->markCacheHeaders($response, 'HIT');
+            $this->markCacheHeaders($response, 'HIT', $hit['left']);
             return $response;
         }
 
@@ -316,8 +316,8 @@ class ResponseCache
                 'statusCode' => $statusCode,
                 'expiresAt' => microtime(true) + $ttl,
             ] + $this->varyEntry($request, $finalResponse), $ttl);
+            $this->markCacheHeaders($finalResponse, 'MISS', $ttl); // only when stored
         }
-        $this->markCacheHeaders($finalResponse, 'MISS');
         return $finalResponse;
     }
 
@@ -338,17 +338,27 @@ class ResponseCache
      * Stamp X-Cache / X-Cache-TTL headers on a response. Best-effort: uses
      * Response::header() when available, else writes a public `$headers`
      * array. No Cache-Control header is set (parity with Python/Ruby).
+     *
+     * Only a response the cache stored (MISS) or served (HIT) is stamped, and
+     * X-Cache-TTL is the entry's own lifetime: the seconds it was stored for
+     * on a MISS, the seconds it has left on a HIT (ADR-0020, cache_contract
+     * x-cache-ttl-reports-the-entry-lifetime).
+     *
+     * @param object $response The response to stamp
+     * @param string $state    "HIT" or "MISS"
+     * @param int    $ttl      Seconds the entry was stored for, or has left
+     * @return void
      */
-    private function markCacheHeaders(object $response, string $state): void
+    private function markCacheHeaders(object $response, string $state, int $ttl): void
     {
         if (method_exists($response, 'header')) {
             $response->header('X-Cache', $state);
-            $response->header('X-Cache-TTL', (string)$this->ttl);
+            $response->header('X-Cache-TTL', (string)$ttl);
             return;
         }
         if (isset($response->headers) && is_array($response->headers)) {
             $response->headers['X-Cache'] = $state;
-            $response->headers['X-Cache-TTL'] = (string)$this->ttl;
+            $response->headers['X-Cache-TTL'] = (string)$ttl;
         }
     }
 
@@ -428,6 +438,8 @@ class ResponseCache
             'body' => $entry['body'] ?? '',
             'contentType' => $entry['contentType'] ?? 'application/json',
             'statusCode' => $entry['statusCode'] ?? 200,
+            // The whole seconds the entry has left, never below 0 (X-Cache-TTL on a HIT).
+            'left' => isset($entry['expiresAt']) ? max(0, (int)round((float)$entry['expiresAt'] - microtime(true))) : $this->ttl,
         ];
     }
 

@@ -62,7 +62,8 @@ class ResponseCacheTest extends TestCase
         $req2 = Request::create(method: 'GET', path: '/api/cached');
         $hit = $cache->handle($req2, new Response(testing: true), $hitHandler);
         $this->assertSame('HIT', $hit->getHeader('X-Cache'));
-        $this->assertSame('60', $hit->getHeader('X-Cache-TTL'));
+        // A HIT reports the seconds the entry has left: just stored, so 60 (or 59).
+        $this->assertContains($hit->getHeader('X-Cache-TTL'), ['60', '59']);
         $this->assertFalse($ran, 'handler must not run on a cache HIT');
         // HIT replays the originally cached body, not the new handler body
         // (compact JSON, ADR-0050).
