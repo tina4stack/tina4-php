@@ -145,7 +145,9 @@ class ModelCollection implements \ArrayAccess, \Countable, \IteratorAggregate, \
     public function toPaginate(): array
     {
         $perPage    = $this->limit > 0 ? $this->limit : count($this->models);
-        $page       = $perPage > 0 ? (int) floor($this->offset / $perPage) + 1 : 1;
+        // Capped at 2^53-1 so the envelope always serialises: an offset at that
+        // ceiling with a one-row page would derive 2^53 (PAGE-DEC-01).
+        $page       = min($perPage > 0 ? (int) floor($this->offset / $perPage) + 1 : 1, \Tina4\ResponseJson::SAFE_INTEGER_MAX);
         $totalPages = $perPage > 0 ? max(1, (int) ceil($this->total / $perPage)) : 1;
 
         $records = array_map(
