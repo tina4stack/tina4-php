@@ -932,6 +932,160 @@ class HealthContractTest extends TestCase
         $this->assertSame('ok', $checks['database']['status']);
     }
 
+    // ── readiness-during-shutdown ───────────────────────────────────────
+
+    /**
+     * Send one keep-alive request on an open connection and read exactly its answer.
+     *
+     * @param resource $socket
+     * @return array{status: int, body: string} An empty body and status 0 when the connection closed unanswered
+     */
+    private function exchange($socket, string $path): array
+    {
+        fwrite($socket, "GET {$path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\nAccept: application/json\r\n\r\n");
+        $raw = '';
+        while (!str_contains($raw, "\r\n\r\n")) {
+            $chunk = fread($socket, 65536);
+            if ($chunk === false || $chunk === '') {
+                return ['status' => 0, 'body' => $raw];
+            }
+            $raw .= $chunk;
+        }
+        [$head, $body] = explode("\r\n\r\n", $raw, 2);
+        $this->assertSame(1, preg_match('/^content-length:\s*(\d+)/mi', $head, $length), "no Content-Length: {$head}");
+        while (strlen($body) < (int)$length[1]) {
+            $chunk = fread($socket, 65536);
+            if ($chunk === false || $chunk === '') {
+                break;
+            }
+            $body .= $chunk;
+        }
+        return ['status' => (int)substr($head, 9, 3), 'body' => $body];
+    }
+
+    /**
+     * ADR-0047 x ADR-0046: from the moment a graceful shutdown starts, readiness
+     * answers 503 with no checks run while an in-flight request still drains, and
+     * liveness stays 200.
+     *
+     * The listener closes at QUIESCING, so the probe rides a connection the
+     * server accepted BEFORE the signal - how a load balancer's pooled
+     * health-check connection meets a draining instance. Only the fork-per-request
+     * server can show it: there the in-flight request runs in a child while the
+     * server process answers the probe. A serial server is busy inside the very
+     * request it drains, and PHP has no second thread to answer on, so its
+     * listener's refusal is what withdraws it (readiness.draining allows both).
+     */
+    public function testReadinessIsNotReadyWhileShutdownDrains(): void
+    {
+        if (!function_exists('posix_kill') || !function_exists('pcntl_fork')) {
+            $this->markTestSkipped('[needs:os=posix] only the fork-per-request server can answer a probe while a request '
+                . 'drains, and it needs pcntl_fork() and a real SIGTERM, which Windows does not have');
+        }
+        $port = $this->serve(['TEST_READY_MODES' => 'pass', 'TINA4_SHUTDOWN_TIMEOUT' => '20', 'TINA4_SERVE_FORK' => 'true']);
+        $process = end($this->processes);
+        [$status, $body] = $this->ready($port);
+        $this->assertSame(200, $status, 'the control: a running instance with a passing check is ready');
+        $this->assertSame(['alpha'], array_keys($body['checks']));
+
+        // Two connections the server accepts before the signal, idle until after it.
+        $probe = stream_socket_client("tcp://127.0.0.1:{$port}", $errorNumber, $errorString, 5);
+        $live = stream_socket_client("tcp://127.0.0.1:{$port}", $errorNumber, $errorString, 5);
+        $this->assertNotFalse($probe, $errorString);
+        $this->assertNotFalse($live, $errorString);
+        stream_set_timeout($probe, 10);
+        stream_set_timeout($live, 10);
+
+        $slow = stream_socket_client("tcp://127.0.0.1:{$port}", $errorNumber, $errorString, 5);
+        $this->assertNotFalse($slow, $errorString);
+        fwrite($slow, "GET /slow HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        $deadline = microtime(true) + 10;
+        while (!in_array('slow started', $this->hits(), true) && microtime(true) < $deadline) {
+            usleep(20000);
+        }
+        $this->assertContains('slow started', $this->hits(), 'the slow request never reached its handler');
+
+        $pid = (int)proc_get_status($process)['pid'];
+        $this->assertTrue(posix_kill($pid, \PosixSignal::TERM), "could not SIGTERM pid {$pid}");
+        usleep(500000);
+        $this->assertFalse(
+            @stream_socket_client("tcp://127.0.0.1:{$port}", $errorNumber, $errorString, 1),
+            'the listener must stop accepting at the signal'
+        );
+
+        $during = $this->exchange($probe, '/__ready');
+        $this->assertSame(503, $during['status'], 'a draining instance must not be ready: ' . $during['body']);
+        $this->assertSame(self::$fixture['readiness_body']['keys'], array_keys(json_decode($during['body'], true)));
+        $this->assertStringContainsString('"status":"error"', $during['body']);
+        $this->assertStringContainsString('"checks":{}', $during['body'], 'the checks must not run while draining');
+        $this->assertSame(503, $this->exchange($probe, '/ready')['status'], 'the same connection answers the next probe');
+        $this->assertSame(200, $this->exchange($live, '/health')['status'], 'a draining process is still alive');
+
+        stream_set_blocking($slow, false);
+        $this->assertSame('', (string)fread($slow, 65536), 'the probe must be answered while the request is still in flight');
+        $this->assertFalse(feof($slow));
+        stream_set_blocking($slow, true);
+        stream_set_timeout($slow, 30);
+        $answer = stream_get_contents($slow);
+        $this->assertStringStartsWith('HTTP/1.1 200', (string)$answer);
+        $this->assertStringEndsWith('drained', (string)$answer, 'the in-flight request must drain');
+        fclose($slow);
+        fclose($probe);
+        fclose($live);
+
+        $deadline = microtime(true) + 30;
+        while (($state = proc_get_status($process))['running'] && microtime(true) < $deadline) {
+            usleep(50000);
+        }
+        $this->assertFalse($state['running'], 'the server did not exit after the drain');
+        $this->assertSame(0, $state['exitcode']);
+    }
+
+    // ── readiness-rate-limit ────────────────────────────────────────────
+
+    /**
+     * ADR-0046 decision D x ADR-0049: a shared rate-limit provider is an activated
+     * dependency. While it is unreachable the limiter fails open and reports
+     * degraded, and readiness withdraws the instance. The outage is REAL: the lab
+     * Redis sits behind a real TCP relay process, and the relay is terminated. The
+     * check reads the flag only, so the probe answers at once.
+     */
+    public function testADegradedRateLimitProviderIsNotReady(): void
+    {
+        $lab = \ServiceEnv::redisUrl();
+        if (!\ServiceEnv::reachable($lab)) {
+            $this->markTestSkipped('[needs:redis] redis not reachable at ' . \ServiceEnv::host($lab) . ':'
+                . \ServiceEnv::port($lab) . ' (TINA4_TEST_REDIS_URL)');
+        }
+        $parts = parse_url($lab);
+        $db = trim($parts['path'] ?? '', '/') ?: '0';
+        $relayPort = self::freePort();
+        [$relay, $up] = \TcpRelay::start($parts['host'], (int)$parts['port'], $relayPort, $this->tempDir . '/relay.log');
+        $this->assertIsResource($relay, 'the relay did not start');
+        $this->processes[] = $relay;
+        $this->assertSame("up\n", $up, 'the relay did not start: ' . @file_get_contents($this->tempDir . '/relay.log'));
+
+        $port = $this->serve(['TINA4_RATE_LIMIT' => '1000', 'TINA4_RATE_WINDOW' => '60',
+            'TINA4_RATE_LIMIT_URL' => "redis://127.0.0.1:{$relayPort}/{$db}?prefix=t46-" . bin2hex(random_bytes(4))]);
+        [$status, $body] = $this->ready($port);
+        $this->assertSame(200, $status, json_encode($body));
+        $this->assertSame('ok', $body['checks']['rate_limit']['status'] ?? null, json_encode($body));
+        $this->assertSame(200, $this->request($port, 'GET', '/a-page')['status']);
+
+        proc_terminate($relay);
+        proc_close($relay);
+        usleep(200000);
+        $this->assertSame(200, $this->request($port, 'GET', '/a-page')['status'], 'the limiter fails open');
+        $started = microtime(true);
+        [$status, $body, $raw] = $this->ready($port);
+        $elapsed = microtime(true) - $started;
+        $this->assertSame(503, $status, $raw);
+        $this->assertSame('error', $body['checks']['rate_limit']['status'] ?? null, $raw);
+        $this->assertLessThan(1.0, $elapsed, 'the rate_limit check made a network call');
+        $this->assertStringNotContainsString((string)$relayPort, $raw);
+        $this->assertSame(200, $this->request($port, 'GET', '/health')['status'], 'a degraded limiter never restarts the pod');
+    }
+
     // ── dockerfile-healthcheck ──────────────────────────────────────────
 
     /**

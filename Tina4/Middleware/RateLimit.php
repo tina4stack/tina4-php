@@ -76,6 +76,12 @@ final class RateLimit
         if ($old !== null && $old !== $coordinator) {
             $old->close();
         }
+        if ($policy->enabled && RateLimitPolicy::parseUrl($policy->url)['scheme'] !== 'memory') {
+            // A shared provider is an ACTIVATED dependency, so it gates readiness
+            // (ADR-0046 decision D). The check reads the degraded flag only: no
+            // network call, so it can never be the slow part of a probe.
+            \Tina4\Readiness::registerFramework('rate_limit', [self::class, 'readinessCheck']);
+        }
 
         if ($policy->off) {
             self::logOnce('off', 'warning', 'TINA4_RATE_LIMIT=' . DotEnv::getEnv('TINA4_RATE_LIMIT') . ': rate limiting disabled.');
@@ -134,6 +140,16 @@ final class RateLimit
     public static function isDegraded(): bool
     {
         return self::$coordinator !== null && self::$coordinator->isDegraded();
+    }
+
+    /**
+     * The framework `rate_limit` readiness check: ready unless the shared provider is degraded.
+     *
+     * @return bool True while the provider answers
+     */
+    public static function readinessCheck(): bool
+    {
+        return !self::isDegraded();
     }
 
     /**

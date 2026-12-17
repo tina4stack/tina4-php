@@ -62,6 +62,9 @@ final class Health
     /** The App was constructed with development: true. */
     private static bool $development = false;
 
+    /** The process's shutdown coordinator, once an App or a Server has one (ADR-0047). */
+    private static ?ShutdownLifecycle $shutdown = null;
+
     /**
      * Return $value when it is a valid literal system path, else throw.
      *
@@ -283,13 +286,17 @@ final class Health
     }
 
     /**
-     * Capture this server instance's monotonic start point.
+     * Capture this server instance's monotonic start point and, when given, the
+     * process's shutdown coordinator: from the moment its graceful shutdown
+     * begins (ADR-0047), readiness answers 503 without running its checks.
      *
+     * @param ShutdownLifecycle|null $shutdown The process's shutdown coordinator, or null to keep the current one
      * @return void
      */
-    public static function markStarted(): void
+    public static function markStarted(?ShutdownLifecycle $shutdown = null): void
     {
         self::$startedAt = hrtime(true);
+        self::$shutdown = $shutdown ?? self::$shutdown;
     }
 
     /**
@@ -337,12 +344,16 @@ final class Health
      * Run the readiness checks and build `{status, uptime, framework, checks}`,
      * plus `version` in debug only.
      *
+     * A draining instance is not ready, whatever its checks would say: the
+     * orchestrator must stop sending it traffic the moment shutdown starts,
+     * while in-flight requests finish (ADR-0047). Its checks are not run.
+     *
      * @return array{0: int, 1: array<string, mixed>} The HTTP status (200 or 503) and the body
      * @throws SystemRouteError When the environment holds an invalid timeout and none was configured
      */
     public static function readinessBody(): array
     {
-        [$ready, $checks] = Readiness::run();
+        [$ready, $checks] = self::$shutdown?->shuttingDown() === true ? [false, []] : Readiness::run();
         $body = [
             'status' => $ready ? 'ok' : 'error',
             'uptime' => self::uptime(),

@@ -230,9 +230,10 @@ class App
         $this->startTime = microtime(true);
         // Uptime runs on the monotonic clock from this instant (ADR-0046); the
         // wall-clock start above is only what getStartTime() reports.
-        Health::markStarted();
-        Health::setDevelopment($development);
         $this->shutdownCoordinator = new ShutdownCoordinator();
+        // Readiness answers 503 from the moment this coordinator's shutdown begins.
+        Health::markStarted($this->shutdownCoordinator);
+        Health::setDevelopment($development);
 
         $this->errorHandlerSet = true;
 

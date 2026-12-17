@@ -22,7 +22,7 @@
   ],
   "version": 3,
   "decided": "2026-07-31",
-  "amended": "2026-12-11",
+  "amended": "2026-12-17",
   "adr": "ADR-0046",
   "body": {
     "keys": [
@@ -73,7 +73,7 @@
       "ok",
       "error"
     ],
-    "note": "status is ok only when every registered check passed; HTTP 200 then, otherwise 503. checks is an object whose keys are the check names in ascending byte order; each value carries exactly status and latency_ms (a non-negative integer). No exception text, host, credential, query or stack trace is ever exposed. An empty registry is ready: 200 with checks {}."
+    "note": "status is ok only when every registered check passed; HTTP 200 then, otherwise 503. checks is an object whose keys are the check names in ascending byte order; each value carries exactly status and latency_ms (a non-negative integer). No exception text, host, credential, query or stack trace is ever exposed. An empty registry is ready: 200 with checks {}. A draining instance answers 503 with checks {} (readiness.draining)."
   },
   "paths": {
     "default": "/__health",
@@ -211,8 +211,10 @@
     },
     "execution": "All checks start together and share ONE deadline of TINA4_READINESS_TIMEOUT seconds. Work still running at the deadline is reported as error with its latency. Consecutive requests share no result cache. PHP has no concurrency primitive, so it runs checks in name order against the same single deadline and a check that starts after the deadline is reported as error without running.",
     "framework_checks": {
-      "database": "registered when a database connection is configured and opened by the application or the framework; probes every open connection with the engine's cheapest non-mutating statement (SELECT 1; Firebird SELECT 1 FROM RDB$DATABASE; MongoDB ping), bounded by the readiness deadline"
-    }
+      "database": "registered when a database connection is configured and opened by the application or the framework; probes every open connection with the engine's cheapest non-mutating statement (SELECT 1; Firebird SELECT 1 FROM RDB$DATABASE; MongoDB ping), bounded by the readiness deadline",
+      "rate_limit": "registered when rate limiting is on with a SHARED provider (TINA4_RATE_LIMIT_URL not memory://, ADR-0049); reads the limiter's degraded flag only - no network call - so it is error while the provider is unreachable and ok once it answers again"
+    },
+    "draining": "From the moment a graceful shutdown begins (ADR-0047: shutting_down / shuttingDown / shutting_down? / isShuttingDown) readiness answers 503 with status error and checks {} - the checks are not run - while liveness stays 200 and in-flight requests drain. The listener stops accepting at the same moment, so a probe sees either this 503 on an open keep-alive connection or a refused connection; both withdraw traffic."
   },
   "invariants": [
     {
@@ -448,6 +450,36 @@
         "an open database registers a database check",
         "a reachable database is ready",
         "an unreachable database is not ready"
+      ]
+    },
+    {
+      "id": "readiness-during-shutdown",
+      "adr": "ADR-0046, ADR-0047",
+      "rule": "From the moment a graceful shutdown begins (ADR-0047: shutting_down / shuttingDown / shutting_down? / isShuttingDown) readiness answers 503 with status error and checks {} - the checks are not run - while liveness stays 200 and in-flight requests drain. The listener stops accepting at the same moment, so a probe sees either this 503 on an open keep-alive connection or a refused connection; both withdraw traffic.",
+      "why": "Readiness exists to withdraw traffic without a restart. A draining instance that still reports ready keeps receiving requests it is about to refuse.",
+      "suites": {
+        "python": "tests/test_health_contract.py",
+        "php": "tests/HealthContractTest.php",
+        "ruby": "spec/health_contract_spec.rb",
+        "nodejs": "test/healthContract.test.ts"
+      },
+      "cases": [
+        "readiness is not ready while shutdown drains"
+      ]
+    },
+    {
+      "id": "readiness-rate-limit",
+      "adr": "ADR-0046, ADR-0049",
+      "rule": "A shared rate-limit provider is an activated dependency: the framework rate_limit check is error while the limiter reports degraded, read from the flag without a network call.",
+      "why": "ADR-0046 decision D: a configured dependency gates readiness. A degraded limiter fails open, so the instance serves unthrottled until it is withdrawn.",
+      "suites": {
+        "python": "tests/test_health_contract.py",
+        "php": "tests/HealthContractTest.php",
+        "ruby": "spec/health_contract_spec.rb",
+        "nodejs": "test/healthContract.test.ts"
+      },
+      "cases": [
+        "a degraded rate limit provider is not ready"
       ]
     },
     {

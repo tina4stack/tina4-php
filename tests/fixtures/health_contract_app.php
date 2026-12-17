@@ -19,8 +19,9 @@
  *   TEST_READY_MODES=a,b   readiness checks to register (see below)
  *
  * It always serves an ANY catch-all /{slug} ("cms page <slug>"),
- * GET /register-more, which registers five more routes at runtime, and
- * GET /etag/no-store + GET /etag/stored, one JSON body with and without no-store.
+ * GET /register-more, which registers five more routes at runtime,
+ * GET /etag/no-store + GET /etag/stored, one JSON body with and without no-store,
+ * and GET /slow, which records "slow started" and answers "drained" after 4s.
  *
  * usage: php health_contract_app.php <port> <basePath>
  */
@@ -94,6 +95,13 @@ Router::get('/register-more', static function (Request $request, Response $respo
 // The same JSON with and without no-store: the auto-ETag must skip the first only.
 Router::get('/etag/no-store', static fn(Request $request, Response $response) => $response->json(['same' => 'body'])->header('Cache-Control', 'no-store'))->noAuth();
 Router::get('/etag/stored', static fn(Request $request, Response $response) => $response->json(['same' => 'body']))->noAuth();
+
+// An in-flight request for the drain case: it is still running when shutdown begins.
+Router::get('/slow', static function (Request $request, Response $response) {
+    healthContractHit('slow started');
+    sleep(4);
+    return $response->text('drained');
+})->noAuth();
 
 // Registered after the literal routes: the router matches in registration order.
 Router::any('/{slug}', static fn(Request $request, Response $response, $slug) => $response->text('cms page ' . $slug))->noAuth();

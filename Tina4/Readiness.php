@@ -32,8 +32,9 @@ namespace Tina4;
  * to {@see remainingSeconds()}, and an application check should do the same.
  *
  * Activated framework dependencies register themselves (owner "framework"):
- * opening a Database registers "database". The graceful-shutdown path may
- * register a check of its own to flip readiness during a drain.
+ * opening a Database registers "database", and rate limiting on with a shared
+ * provider registers "rate_limit". A draining process (ADR-0047) is not ready
+ * whatever its checks say: Health answers 503 without running them.
  */
 final class Readiness
 {
