@@ -100,6 +100,10 @@ Every response helper now only changes the request's response; the server commit
 - **`levelsBack` on every `Log` event method** (`debug`, `info`, `warning`, `error`, `critical`; third argument, or `levelsBack:` by name). A logging helper passes `levelsBack: 1` and the `function` field (`TINA4_LOG_FUNC=true`) names the helper's caller instead of the helper. The default of 0 stamps exactly as before, a negative value counts as 0, and a depth past the top of the stack leaves `function` out. A closure counts as a frame. The value must be an `int`: `'1'`, `1.5`, `true`, `null` or `'abc'` throws `LogArgumentError` naming `levels_back`, and nothing is written. The parameter is typed `mixed` and checked inside so every non-integer fails the same way, as in the other three frameworks. A context key called `levels_back` is still ordinary data. Started by Schalk in #488.
 - **The logger finds its own frames by class, not by function name.** An app function or facade method called `info` or `error` used to be skipped as if it were the logger: it was never stamped, and a facade that passed `levelsBack: 1` named one frame too high. Both are fixed.
 
+### AutoCrud pagination bounds (PAGE-DEC-01)
+
+- The list endpoint now clamps the low end the way it already capped the high end. `?limit=0`, a negative `?limit=` or a zero or negative `?per_page=` gives a one-row page (it used to read the whole table, past the 100-row cap), a negative `?offset=` becomes 0, and an offset past 9007199254740991 (2^53-1), sent directly or worked out from a huge `?page=`, is clamped to it instead of answering 500. A non-numeric `?limit=` (`?limit=abc`) now falls back to the default page of 10, as in Python; it used to become a one-row page. Thanks to Schalk (SAB13711), who wrote the clamp.
+
 ## 3.13.170 - 2026-12-05
 
 ### Hardening and behaviour changes
