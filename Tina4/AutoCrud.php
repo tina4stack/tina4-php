@@ -270,10 +270,14 @@ class AutoCrud
         // oversized ?limit=/?per_page= BEFORE it derives $offset, so the offset
         // lines up with the size actually used (a client can no longer request
         // the whole table in one query).
-        $limit = min((int)($request->query['limit'] ?? $request->query['per_page'] ?? 10), self::MAX_PER_PAGE);
+        // Point 06 (PAGE-DEC-02): lower-bound as well as upper-cap. limit/per_page
+        // is clamped to [1, MAX_PER_PAGE] so a direct ?limit=0 can never produce a
+        // degenerate zero-limit page; offset is clamped to >= 0 so a direct
+        // ?offset=-5 can never reach SQL as a negative offset.
+        $limit = max(1, min((int)($request->query['limit'] ?? $request->query['per_page'] ?? 10), self::MAX_PER_PAGE));
         $page = (int)($request->query['page'] ?? 1);
         // A page <= 1 forces offset 0 - the reference behaviour Python/Ruby/Node match.
-        $offset = (int)($request->query['offset'] ?? ($page > 1 ? ($page - 1) * $limit : 0));
+        $offset = max(0, (int)($request->query['offset'] ?? ($page > 1 ? ($page - 1) * $limit : 0)));
 
         return [$limit, $offset];
     }

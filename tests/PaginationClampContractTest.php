@@ -173,6 +173,48 @@ class PaginationClampContractTest extends TestCase
         $this->assertSame(100, $body2['limit'], "[{$engine}] got limit={$body2['limit']}");
         $this->assertSame(100, $body2['per_page'], "[{$engine}] got per_page={$body2['per_page']}");
     }
+    private function assertNegativeOffsetClampsToZero(string $engine): void
+    {
+        // Point 06 (PAGE-DEC-02): a direct ?offset=-5 on the limit/offset path is
+        // clamped to 0 before it reaches SQL - a hard "OFFSET must not be negative"
+        // on PostgreSQL, a silent-wrong page on SQLite, before the fix.
+        foreach (['-5', '-100'] as $badOffset) {
+            $request = Request::create(method: 'GET', path: '/api/page_clamp_widget', query: ['offset' => $badOffset, 'limit' => '10']);
+            $response = new Response(testing: true);
+            $result = Router::dispatch($request, $response);
+
+            $this->assertSame(
+                200,
+                $result->getStatusCode(),
+                "[{$engine}] offset={$badOffset} must not error (got {$result->getStatusCode()})"
+            );
+            $body = $result->getJsonBody();
+            $this->assertSame(0, $body['offset'], "[{$engine}] offset={$badOffset} -> envelope offset {$body['offset']}, want 0");
+            $this->assertSame(1, $body['page'], "[{$engine}] offset={$badOffset} -> envelope page {$body['page']}, want 1");
+            $this->assertCount(5, $body['records'], "[{$engine}] offset={$badOffset} -> expected all 5 rows");
+        }
+    }
+    private function assertZeroOrNegativeLimitClampsToOne(string $engine): void
+    {
+        // Point 06 (PAGE-DEC-02): a direct ?limit=0 (or negative) is clamped to 1 -
+        // a sane one-row page, never a degenerate zero-limit read.
+        foreach (['0', '-5'] as $badLimit) {
+            $request = Request::create(method: 'GET', path: '/api/page_clamp_widget', query: ['limit' => $badLimit]);
+            $response = new Response(testing: true);
+            $result = Router::dispatch($request, $response);
+
+            $this->assertSame(
+                200,
+                $result->getStatusCode(),
+                "[{$engine}] limit={$badLimit} must not error (got {$result->getStatusCode()})"
+            );
+            $body = $result->getJsonBody();
+            $this->assertSame(1, $body['limit'], "[{$engine}] limit={$badLimit} -> envelope limit {$body['limit']}, want 1");
+            $this->assertSame(1, $body['per_page'], "[{$engine}] limit={$badLimit} -> envelope per_page {$body['per_page']}, want 1");
+            $this->assertCount(1, $body['records'], "[{$engine}] limit={$badLimit} -> expected 1 row");
+            $this->assertSame(5, $body['total'], "[{$engine}] limit={$badLimit} -> total must stay the true count, got {$body['total']}");
+        }
+    }
 
     public function testPageZeroClampsToPageOneSqlite(): void
     {
@@ -200,5 +242,29 @@ class PaginationClampContractTest extends TestCase
         $this->db = $this->seedPostgres();
         $this->registerCrud($this->db);
         $this->assertOversizedPerPageIsCapped('postgres');
+    }
+    public function testNegativeOffsetClampsToZeroSqlite(): void
+    {
+        $this->db = $this->seedSqlite();
+        $this->registerCrud($this->db);
+        $this->assertNegativeOffsetClampsToZero('sqlite');
+    }
+    public function testNegativeOffsetClampsToZeroPostgres(): void
+    {
+        $this->db = $this->seedPostgres();
+        $this->registerCrud($this->db);
+        $this->assertNegativeOffsetClampsToZero('postgres');
+    }
+    public function testZeroOrNegativeLimitClampsToOneSqlite(): void
+    {
+        $this->db = $this->seedSqlite();
+        $this->registerCrud($this->db);
+        $this->assertZeroOrNegativeLimitClampsToOne('sqlite');
+    }
+    public function testZeroOrNegativeLimitClampsToOnePostgres(): void
+    {
+        $this->db = $this->seedPostgres();
+        $this->registerCrud($this->db);
+        $this->assertZeroOrNegativeLimitClampsToOne('postgres');
     }
 }
