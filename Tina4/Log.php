@@ -539,7 +539,14 @@ class Log
      */
     public static function critical(mixed $message, array $context = [], mixed $levelsBack = 0): void { self::emit('CRITICAL', $message, $context, $levelsBack); }
 
-    private static function emit(string $level, mixed $message, array &$context, mixed $levelsBack = 0): void
+    /**
+     * Rejects a non-integer levelsBack before anything is written (Decision 25).
+     *
+     * @param mixed $levelsBack The caller-depth override to check.
+     * @return void
+     * @throws LogArgumentError When $levelsBack is not an int.
+     */
+    private static function checkLevelsBack(mixed $levelsBack): void
     {
         if (!is_int($levelsBack)) {
             throw new LogArgumentError(
@@ -548,6 +555,11 @@ class Log
                 ['integer'],
             );
         }
+    }
+
+    private static function emit(string $level, mixed $message, array &$context, mixed $levelsBack = 0): void
+    {
+        self::checkLevelsBack($levelsBack);
         $snap = self::ensure();
         $consoleOk = $snap['stdout_enabled'] && self::LEVELS[$level] >= self::LEVELS[$snap['level']];
         $fileOk = $snap['file_enabled'] && self::LEVELS[$level] >= self::LEVELS[$snap['file_level']];
