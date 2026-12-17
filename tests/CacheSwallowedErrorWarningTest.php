@@ -400,4 +400,50 @@ class CacheSwallowedErrorWarningTest extends TestCase
         $this->assertSame('file', $backend->name(), 'a rejected SELECT must not leave the cache on database 0');
         $this->assertStringNotContainsString('fail-open', $this->logged());
     }
+
+    /**
+     * PHP-only: increment() (an atomic counter the other three frameworks do
+     * not have) fails open like every other operation and logs under its own
+     * name. A real WRONGTYPE: INCR on a list planted at the key, on each
+     * transport. A plain count on a healthy key logs nothing.
+     */
+    public function testASwallowedIncrementIsLogged(): void
+    {
+        $this->requireRedis();
+        foreach ($this->transports() as $transport) {
+            $backend = $this->backend($transport);
+            $key = 'p07_incr_' . $transport;
+            $this->admin('DEL', self::PREFIX . $key);
+            $this->logged();
+
+            $this->assertSame(1, $backend->increment($key, 60), "{$transport}: a healthy count");
+            $this->assertSame(2, $backend->increment($key, 60), "{$transport}: a healthy count");
+            $this->assertStringNotContainsString('fail-open', $this->logged(), "{$transport}: a healthy count logs nothing");
+
+            $this->admin('DEL', self::PREFIX . $key);
+            $this->admin('RPUSH', self::PREFIX . $key, 'a', 'b');
+            try {
+                $this->assertNull($backend->increment($key, 60), "{$transport}: a failed count is null (fail-open)");
+                $text = $this->logged();
+                $this->assertCount(1, $this->lines($text, 'increment'), "{$transport}: one increment warning; logged: {$text}");
+                $this->assertStringContainsString('WRONGTYPE', $text, "{$transport}: the server's own error is logged");
+            } finally {
+                $this->admin('DEL', self::PREFIX . $key);
+            }
+        }
+    }
+
+    /** PHP-only: increment() at a closed port is a real connection error, logged once under its own name. */
+    public function testAnUnreachableIncrementIsLogged(): void
+    {
+        $backend = new RedisBackend('redis://127.0.0.1:' . $this->closedPort());
+        $this->logged();
+
+        $this->assertNull($backend->increment('outage', 60));
+        $this->assertNull($backend->increment('outage', 60));
+
+        $text = $this->logged();
+        $this->assertCount(1, $this->lines($text, 'increment'), "two failures inside the window log once; logged: {$text}");
+        $this->assertStringNotContainsString('Cache incr ', $text, 'the wire command never names the op');
+    }
 }
