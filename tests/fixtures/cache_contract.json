@@ -24,13 +24,16 @@
     "HOW THIS IS CHECKED: see scripts/audit-contract-fixtures.py. An empty 'cases'",
     "list means OWED - declared, not yet proven.",
     "",
+    "Version 4 (3.13.171): a-swallowed-backend-error-is-logged, the ADR-0024 amendment",
+    "of 2026-12-17 (idea 07): a swallowed Redis/Valkey error is logged, throttled to one",
+    "line per operation per 60 seconds. OWED until the four framework PRs merge.",
     "Version 3 (3.13.171): x-cache-ttl-reports-the-entry-lifetime, Python's rule for",
     "X-Cache / X-Cache-TTL in all four (owner decision 2026-12-17).",
     "Version 2 (3.13.171): a-route-declared-cached-is-response-cached. Each framework",
     "carries a byte-identical copy of this file in its fixtures folder, and the route",
     "cache runner reads route_cache_declaration from it."
   ],
-  "version": 3,
+  "version": 4,
   "decided": "2026-08-03",
   "adr": "ADR-0024",
   "invariants": [
@@ -254,6 +257,75 @@
         "a hit reports the seconds the entry has left",
         "a response the cache does not store carries no x cache header"
       ]
+    },
+    {
+      "id": "a-swallowed-backend-error-is-logged",
+      "adr": "ADR-0024 (amendment 2026-12-17, owner decision; idea 07 approved 2026-12-07)",
+      "rule": "A Redis/Valkey cache operation that swallows a backend error to stay fail-open (get -> miss, set -> no-op, delete -> false, clear -> partial, stats -> size 0) logs a warning through the framework's logger naming the operation and the error: 'Cache <op> failed; serving fail-open (backend error swallowed)', where <op> is get, set, delete, clear or stats on every transport, never the wire command. THROTTLE: at most one warning per operation per 60 seconds, per backend instance; failures inside the window are counted and the next warning for that operation ends '; <n> more not logged since the last warning)'. Fail-open itself is unchanged: the operation never raises. A genuine miss logs nothing. The start-up probe never logs the fail-open line: a backend that cannot be reached when it is built logs the factory's fallback warning only. A RESP error reply is an error: it is logged on a command, and a rejected SELECT makes the backend unavailable so the factory falls back instead of serving database 0. Scoped to the Redis/Valkey backend; Memcached, MongoDB and File adopt the same helper in a tested follow-up, the memory backend has nothing to fail, and the database backend does not swallow per operation. PHP's MongoDB cache propagates per operation instead of failing open: a separate parity question for the owner, not part of this rule.",
+      "why": "Owner-approved (idea 07): fail-open is already the behaviour; what was added is a warning for each swallowed error, so a silently-degrading cache no longer passes without a word. This is the per-operation twin of 'an-unreachable-backend-degrades-visibly' (ADR-0024, construction-time): the same principle - a cache that silently stops caching looks identical to a working one - applied to a backend that was live at construction and then errors mid-request. Matches the session layer's log-loud-and-degrade precedent.",
+      "suites": {
+        "python": "tests/test_cache_swallowed_error_warning.py",
+        "php": "tests/CacheSwallowedErrorWarningTest.php",
+        "ruby": "spec/cache_swallowed_error_warning_spec.rb",
+        "nodejs": "test/cacheSwallowedErrorWarning.test.ts"
+      },
+      "proposed_cases": [
+        {
+          "name": "a swallowed backend error is logged",
+          "given": "a list planted at the cache's own key, on each transport",
+          "when": "get draws a real WRONGTYPE",
+          "then": "get returns a miss and logs one 'Cache get failed' line with the server's error"
+        },
+        {
+          "name": "a genuine miss logs nothing",
+          "given": "a healthy backend, the key absent",
+          "when": "get, set, delete and stats run",
+          "then": "no fail-open line"
+        },
+        {
+          "name": "a swallowed op never raises",
+          "given": "a list planted at the cache's own key",
+          "when": "get draws WRONGTYPE",
+          "then": "get returns a miss and nothing is raised"
+        },
+        {
+          "name": "every operation logs its own swallowed error",
+          "given": "the backend signed in as its own ACL user, live, on each transport",
+          "when": "ACL SETUSER <user> -@all +select, then get, set, delete, clear and stats",
+          "then": "each returns its fail-open value and logs exactly one line under its own name; no wire command name appears"
+        },
+        {
+          "name": "a dropped connection is logged",
+          "given": "the backend live as its own ACL user, on each transport",
+          "when": "ACL DELUSER <user> closes its connections and refuses the reconnect, then get",
+          "then": "a miss and one 'Cache get failed' line"
+        },
+        {
+          "name": "building an unreachable backend logs no fail open line",
+          "given": "a closed port",
+          "when": "the backend is built and the factory falls back",
+          "then": "the 'falling back to file' warning, and no fail-open line"
+        },
+        {
+          "name": "an unreachable backend logs each operation",
+          "given": "a backend built at a closed port",
+          "when": "get, set, delete, clear and stats",
+          "then": "each returns its fail-open value and logs exactly one line under its own name"
+        },
+        {
+          "name": "the warning is throttled per operation",
+          "given": "a backend built at a closed port",
+          "when": "five gets and one set inside the window, then one get after the window (shortened on the instance and waited out for real), then two more gets",
+          "then": "one get line and one set line; then one get line ending '4 more not logged since the last warning'; then none"
+        },
+        {
+          "name": "a rejected select falls back to file",
+          "given": "the cache URL names a database index the server does not have",
+          "when": "the factory builds the backend",
+          "then": "the file backend, not redis on database 0"
+        }
+      ],
+      "status": "OWED (2026-12-17). The four framework PRs carry all nine cases on every transport the backend has, against real errors only (a planted WRONGTYPE, a real NOPERM from an ACL user stripped mid-life, ACL DELUSER dropping the connection, a closed port, a rejected SELECT), each mutation-proved: tina4-python#428 (finished in its successor PR), tina4-php#493, tina4-ruby#260, tina4-nodejs#304. This moves to PROVEN, with cases in place of proposed_cases, when those four merge into v3 and CI runs every case. The first proof (2026-12-13) covered get only: removing the set or delete warning left it green."
     }
   ],
   "route_cache_declaration": {

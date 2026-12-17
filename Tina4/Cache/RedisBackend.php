@@ -59,14 +59,12 @@ class RedisBackend extends CacheBackend
                 $client = new \Redis();
                 $client->connect($this->host, $this->port, 5.0);
                 if ($this->password !== null) {
-                    if ($this->username !== null) {
-                        $client->auth([$this->username, $this->password]);
-                    } else {
-                        $client->auth($this->password);
-                    }
+                    $client->auth($this->username !== null ? [$this->username, $this->password] : $this->password);
                 }
-                if ($this->db !== 0) {
-                    $client->select($this->db);
+                // phpredis answers a refused SELECT with false, not an
+                // exception; carrying on would serve database 0.
+                if ($this->db !== 0 && $client->select($this->db) !== true) {
+                    throw new \RuntimeException("redis SELECT {$this->db} rejected");
                 }
                 $client->ping();
                 $this->client = $client;
@@ -115,11 +113,15 @@ class RedisBackend extends CacheBackend
 
     /**
      * Real AUTH+PING handshake so wrong credentials also fall back to file.
+     *
+     * It talks to the socket directly, not through respCommand(): a probe that
+     * fails is the factory's to report ("falling back to 'file'"), not a
+     * swallowed operation, so it must not log "serving fail-open".
      */
     private function probe(): bool
     {
         try {
-            return $this->respCommand('PING') === 'PONG';
+            return $this->respExchange('PING') === 'PONG';
         } catch (\Throwable) {
             return false;
         }
@@ -184,11 +186,18 @@ class RedisBackend extends CacheBackend
      *
      * Shared with the rate limiter's Redis/Valkey provider.
      *
+     * A RESP error reply (the `-` prefix, e.g. WRONGTYPE) still returns null -
+     * the caller stays fail-open - but its message is written to the optional
+     * by-reference `$errorReply`, so the caller can log the swallowed backend
+     * error instead of losing it silently. The callers that do not care (the
+     * AUTH/SELECT handshake, the recursive multi-bulk read) omit it.
+     *
      * @internal
      * @param  resource $stream
+     * @param  string|null $errorReply Receives a RESP error reply's text (by ref)
      * @return string|array|null The reply; null for nil, an error reply or a closed stream
      */
-    public static function respRead($stream): string|array|null
+    public static function respRead($stream, ?string &$errorReply = null): string|array|null
     {
         $line = fgets($stream);
         if ($line === false || $line === '') {
@@ -201,6 +210,7 @@ class RedisBackend extends CacheBackend
             return $body;
         }
         if ($prefix === '-') {
+            $errorReply = $body;
             return null;
         }
         if ($prefix === '$') {
@@ -230,61 +240,105 @@ class RedisBackend extends CacheBackend
      *
      * Kept separate from respCommand() so a multi-step conversation (the SCAN
      * cursor loop) runs over ONE connection instead of reconnecting per
-     * command. Returns null when the server is unreachable or rejects AUTH.
+     * command. Throws, with a message that says which step failed: the server
+     * is unreachable, it refused AUTH, or it refused SELECT (carrying on after
+     * a refused SELECT would serve database 0).
      *
-     * @return resource|null
+     * @return resource
      */
     private function respSession()
     {
         $sock = @fsockopen($this->host, $this->port, $errno, $errstr, 5);
         if (!$sock) {
-            return null;
+            throw new \RuntimeException("cache backend unreachable: {$errstr}");
         }
         stream_set_timeout($sock, 5);
-
-        if ($this->password !== null) {
-            if ($this->username !== null) {
-                fwrite($sock, self::respEncode('AUTH', $this->username, $this->password));
-            } else {
-                fwrite($sock, self::respEncode('AUTH', $this->password));
+        try {
+            if ($this->password !== null) {
+                $auth = $this->username !== null
+                    ? ['AUTH', $this->username, $this->password]
+                    : ['AUTH', $this->password];
+                fwrite($sock, self::respEncode(...$auth));
+                if (self::respRead($sock) !== 'OK') {
+                    throw new \RuntimeException('redis AUTH rejected');
+                }
             }
-            if (self::respRead($sock) !== 'OK') {
-                fclose($sock);
-                return null;
+            if ($this->db !== 0) {
+                self::respCall($sock, 'SELECT', (string)$this->db);
             }
+        } catch (\Throwable $exc) {
+            fclose($sock);
+            throw $exc;
         }
-
-        if ($this->db !== 0) {
-            fwrite($sock, self::respEncode('SELECT', (string)$this->db));
-            self::respRead($sock);
-        }
-
         return $sock;
     }
 
     /**
-     * Send one command using the raw RESP protocol over TCP.
+     * Send one command on an open session and return its reply. A RESP error
+     * reply (WRONGTYPE, NOPERM, ...) throws with the server's text, so a caller
+     * cannot mistake it for a nil and swallow it without a trace.
      *
-     * @return string|array|null string for simple/bulk/integer replies, null
-     *                           for a nil or an error, array for multi-bulk.
+     * @param  resource $sock
+     * @return string|array|null
      */
-    protected function respCommand(string ...$args): string|array|null
+    private static function respCall($sock, string ...$args): string|array|null
     {
-        $sock = null;
+        fwrite($sock, self::respEncode(...$args));
+        $errorReply = null;
+        $reply = self::respRead($sock, $errorReply);
+        if ($errorReply !== null) {
+            throw new \RuntimeException($errorReply);
+        }
+        return $reply;
+    }
+
+    /**
+     * One command over a fresh authenticated session. Throws on failure.
+     */
+    private function respExchange(string ...$args): string|array|null
+    {
+        $sock = $this->respSession();
         try {
-            $sock = $this->respSession();
-            if ($sock === null) {
-                return null;
-            }
-            fwrite($sock, self::respEncode(...$args));
-            return self::respRead($sock);
-        } catch (\Throwable) {
-            return null;
+            return self::respCall($sock, ...$args);
         } finally {
-            if (is_resource($sock)) {
-                fclose($sock);
+            fclose($sock);
+        }
+    }
+
+    /**
+     * Run one cache operation over raw RESP, fail-open.
+     *
+     * $op is the operation name the warning reports (get, set, delete), never
+     * the wire command. Returns a string for simple/bulk/integer replies, null
+     * for a nil or a failure, and an array for a multi-bulk reply.
+     */
+    protected function respCommand(string $op, string ...$args): string|array|null
+    {
+        try {
+            return $this->respExchange(...$args);
+        } catch (\Throwable $exc) {
+            $this->warnSwallowed($op, $exc);
+            return null;
+        }
+    }
+
+    /**
+     * Run one ext-redis call. phpredis hands an error reply (WRONGTYPE,
+     * NOPERM) back as false rather than throwing, so a false with a last
+     * error is raised here; a false without one is an ordinary answer (a miss,
+     * the end of a SCAN).
+     */
+    private function driverCall(callable $call): mixed
+    {
+        $this->client->clearLastError();
+        $result = $call($this->client);
+        if ($result === false) {
+            $error = $this->client->getLastError();
+            if ($error !== null) {
+                throw new \RuntimeException($error);
             }
         }
+        return $result;
     }
 
     public function get(string $key): mixed
@@ -293,13 +347,14 @@ class RedisBackend extends CacheBackend
         $raw = null;
         if ($this->client !== null) {
             try {
-                $value = $this->client->get($fullKey);
+                $value = $this->driverCall(fn (\Redis $client) => $client->get($fullKey));
                 $raw = $value === false ? null : $value;
-            } catch (\Throwable) {
+            } catch (\Throwable $exc) {
+                $this->warnSwallowed('get', $exc);
                 $raw = null;
             }
         } elseif ($this->useRaw) {
-            $raw = $this->respCommand('GET', $fullKey);
+            $raw = $this->respCommand('get', 'GET', $fullKey);
         }
 
         // GET never answers with a multi-bulk, but respCommand() can return one
@@ -319,20 +374,15 @@ class RedisBackend extends CacheBackend
         $serialized = json_encode($value);
         if ($this->client !== null) {
             try {
-                if ($ttl > 0) {
-                    $this->client->setex($fullKey, $ttl, $serialized);
-                } else {
-                    $this->client->set($fullKey, $serialized);
-                }
-            } catch (\Throwable) {
-                // ignore
+                $this->driverCall(fn (\Redis $client) => $ttl > 0
+                    ? $client->setex($fullKey, $ttl, $serialized)
+                    : $client->set($fullKey, $serialized));
+            } catch (\Throwable $exc) {
+                $this->warnSwallowed('set', $exc);
             }
         } elseif ($this->useRaw) {
-            if ($ttl > 0) {
-                $this->respCommand('SETEX', $fullKey, (string)$ttl, $serialized);
-            } else {
-                $this->respCommand('SET', $fullKey, $serialized);
-            }
+            $wire = $ttl > 0 ? ['SETEX', $fullKey, (string)$ttl, $serialized] : ['SET', $fullKey, $serialized];
+            $this->respCommand('set', ...$wire);
         }
     }
 
@@ -351,8 +401,8 @@ class RedisBackend extends CacheBackend
                 return is_int($value) ? $value : null;
             }
             if ($this->useRaw) {
-                $this->respCommand('SET', $fullKey, '0', 'EX', (string)$ttl, 'NX');
-                $value = $this->respCommand('INCR', $fullKey);
+                $this->respExchange('SET', $fullKey, '0', 'EX', (string)$ttl, 'NX');
+                $value = $this->respExchange('INCR', $fullKey);
                 return is_string($value) && ctype_digit($value) ? (int)$value : null;
             }
         } catch (\Throwable) {
@@ -366,13 +416,14 @@ class RedisBackend extends CacheBackend
         $fullKey = $this->prefix . $key;
         if ($this->client !== null) {
             try {
-                return $this->client->del($fullKey) > 0;
-            } catch (\Throwable) {
+                return $this->driverCall(fn (\Redis $client) => $client->del($fullKey)) > 0;
+            } catch (\Throwable $exc) {
+                $this->warnSwallowed('delete', $exc);
                 return false;
             }
         }
         if ($this->useRaw) {
-            return $this->respCommand('DEL', $fullKey) === '1';
+            return $this->respCommand('delete', 'DEL', $fullKey) === '1';
         }
         return false;
     }
@@ -427,82 +478,73 @@ class RedisBackend extends CacheBackend
      */
     private function walkPrefixedKeys(bool $delete): int
     {
-        $seen = [];
-
-        if ($this->client !== null) {
-            try {
-                $cursor = null;
-                do {
-                    $keys = $this->client->scan($cursor, $this->prefix . '*', 500);
-                    if ($keys === false) {
-                        break;
-                    }
-                    if ($keys !== []) {
-                        if ($delete) {
-                            $this->client->del(...$keys);
-                        } else {
-                            foreach ($keys as $key) {
-                                $seen[$key] = true;
-                            }
-                        }
-                    }
-                    // A page may legitimately come back empty while the cursor
-                    // is still open, so the cursor - not the page - ends this.
-                } while ((int)$cursor !== 0);
-            } catch (\Throwable) {
-                // An unreachable cache is not a crash; the entries expire.
-            }
-            return count($seen);
-        }
-
-        if (!$this->useRaw) {
-            return 0;
-        }
-
-        $sock = null;
+        // One swallow site for both transports, reported under the operation
+        // that asked. A failed walk reports 0 rather than a partial count.
         try {
-            // The whole cursor loop runs over ONE connection, so a DEL batch
-            // never reconnects mid-walk.
-            $sock = $this->respSession();
-            if ($sock === null) {
-                return 0;
+            if ($this->client !== null) {
+                return $this->walkWithClient($delete);
             }
+            if ($this->useRaw) {
+                return $this->walkWithRawResp($delete);
+            }
+        } catch (\Throwable $exc) {
+            $this->warnSwallowed($delete ? 'clear' : 'stats', $exc);
+        }
+        return 0;
+    }
+
+    /** The walk over ext-redis; an error reply raises (driverCall). */
+    private function walkWithClient(bool $delete): int
+    {
+        $seen = [];
+        $cursor = null;
+        do {
+            // The cursor is by reference, so a closure that binds it, not an
+            // arrow function (which would scan page one forever).
+            $keys = $this->driverCall(function (\Redis $client) use (&$cursor) {
+                return $client->scan($cursor, $this->prefix . '*', 500);
+            });
+            if ($keys === false) {
+                break;
+            }
+            if ($keys !== [] && $delete) {
+                $this->driverCall(fn (\Redis $client) => $client->del(...$keys));
+            } elseif ($keys !== []) {
+                $seen += array_fill_keys($keys, true);
+            }
+            // A page may legitimately come back empty while the cursor is still
+            // open, so the cursor - not the page - ends this.
+        } while ((int)$cursor !== 0);
+        return count($seen);
+    }
+
+    /**
+     * The walk over raw RESP. The whole cursor loop runs over ONE connection,
+     * so a DEL batch never reconnects mid-walk; an error reply to SCAN or DEL
+     * throws (respCall) instead of ending the walk as if it were empty.
+     */
+    private function walkWithRawResp(bool $delete): int
+    {
+        $seen = [];
+        $sock = $this->respSession();
+        try {
             $cursor = '0';
             do {
-                fwrite($sock, self::respEncode(
-                    'SCAN',
-                    $cursor,
-                    'MATCH',
-                    $this->prefix . '*',
-                    'COUNT',
-                    '500'
-                ));
-                $reply = self::respRead($sock);
+                $reply = self::respCall($sock, 'SCAN', $cursor, 'MATCH', $this->prefix . '*', 'COUNT', '500');
                 if (!is_array($reply) || count($reply) !== 2) {
                     break;
                 }
                 [$cursor, $keys] = $reply;
-                if (is_array($keys) && $keys !== []) {
-                    if ($delete) {
-                        fwrite($sock, self::respEncode('DEL', ...$keys));
-                        self::respRead($sock);
-                    } else {
-                        foreach ($keys as $key) {
-                            if (is_string($key)) {
-                                $seen[$key] = true;
-                            }
-                        }
-                    }
+                $keys = is_array($keys) ? array_filter($keys, 'is_string') : [];
+                if ($keys !== [] && $delete) {
+                    self::respCall($sock, 'DEL', ...$keys);
+                } elseif ($keys !== []) {
+                    $seen += array_fill_keys($keys, true);
                 }
             } while (is_string($cursor) && $cursor !== '' && $cursor !== '0');
-        } catch (\Throwable) {
-            // An unreachable cache is not a crash; the entries expire.
         } finally {
-            if (is_resource($sock)) {
-                fclose($sock);
-            }
+            fclose($sock);
         }
-
         return count($seen);
     }
 

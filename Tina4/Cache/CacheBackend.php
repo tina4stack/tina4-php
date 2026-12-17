@@ -116,4 +116,50 @@ abstract class CacheBackend
     {
         return 0;
     }
+
+    /**
+     * At most one swallowed-error warning per operation per this many seconds;
+     * the next one carries how many were held back (tina4: ADR-0024 amendment
+     * 2026-12-17, per-operation warning, throttled). Per instance, not an env
+     * var.
+     */
+    public float $warnInterval = 60.0;
+
+    /** @var array<string, array{0: float, 1: int}> op => [logged at, held back] */
+    private array $warnState = [];
+
+    /**
+     * Log a backend error this cache swallowed to stay fail-open.
+     *
+     * The cache never raises a backend failure to the caller - a failed get is
+     * a miss, a failed set a no-op, a failed delete a false - but a silent
+     * swallow hides a degrading backend. So the first failure of an operation
+     * logs one warning naming it (get, set, delete, clear or stats) and the
+     * error, and further failures of that operation within $warnInterval
+     * seconds are counted instead of logged: an outage costs one line per
+     * operation per minute, not one per request. The next warning says how many
+     * were held back. A genuine miss raises nothing and never gets here.
+     * Logging never breaks the operation.
+     *
+     * @param string     $op  get, set, delete, clear or stats - never a wire command
+     * @param \Throwable $exc The swallowed backend error
+     */
+    protected function warnSwallowed(string $op, \Throwable $exc): void
+    {
+        $now = hrtime(true) / 1e9;
+        [$loggedAt, $held] = $this->warnState[$op] ?? [null, 0];
+        if ($loggedAt !== null && $now - $loggedAt < $this->warnInterval) {
+            $this->warnState[$op] = [$loggedAt, $held + 1];
+            return;
+        }
+        $this->warnState[$op] = [$now, 0];
+        $message = $held > 0
+            ? "Cache {$op} failed; serving fail-open (backend error swallowed; {$held} more not logged since the last warning)"
+            : "Cache {$op} failed; serving fail-open (backend error swallowed)";
+        try {
+            \Tina4\Log::warning($message, ['error' => $exc->getMessage()]);
+        } catch (\Throwable) {
+            // never let logging break the cache path
+        }
+    }
 }
