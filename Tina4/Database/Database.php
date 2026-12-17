@@ -58,6 +58,12 @@ class Database implements DatabaseAdapter
     /** @var DatabaseAdapter The underlying database adapter (single-connection mode) */
     private ?DatabaseAdapter $adapter = null;
 
+    /** @var array<int, \WeakReference<self>> Every live Database, probed by the readiness check. */
+    private static array $liveDatabases = [];
+
+    /** Closed by close(): the readiness check no longer probes it. */
+    private bool $readinessClosed = false;
+
     /**
      * The process whose connections $adapter and $pool hold (ADR-0074).
      *
@@ -200,6 +206,72 @@ class Database implements DatabaseAdapter
             // Single-connection mode — current behavior
             $this->adapter = $this->openAdapter();
         }
+
+        // An opened database is an ACTIVATED dependency, so it gates readiness
+        // by default (ADR-0046 decision D). close() takes it out of the probe;
+        // Readiness::unregister('database') downgrades it for good.
+        self::$liveDatabases[spl_object_id($this)] = \WeakReference::create($this);
+        \Tina4\Readiness::registerFramework('database', [self::class, 'readinessCheck']);
+    }
+
+    /**
+     * The framework `database` readiness check (ADR-0046): probe every open
+     * Database in this process with its engine's cheapest non-mutating
+     * statement. A closed Database is not probed.
+     *
+     * Each probe is held to the readiness deadline by the DRIVER's own
+     * timeouts (connect and statement), the only bound a blocking call inside
+     * a C driver obeys - PHP cannot interrupt it.
+     *
+     * @return bool True when every open database answered
+     * @throws \Throwable The first probe failure; Readiness reports it as error without its text
+     */
+    public static function readinessCheck(): bool
+    {
+        foreach (self::$liveDatabases as $id => $reference) {
+            $database = $reference->get();
+            if ($database === null) {
+                unset(self::$liveDatabases[$id]);
+                continue;
+            }
+            if (!$database->readinessClosed) {
+                $database->readinessProbe();
+            }
+        }
+        return true;
+    }
+
+    /**
+     * One non-mutating round trip on a leased connection, held to the readiness
+     * budget; throws on failure.
+     *
+     * A connection that fails the probe is closed and dropped from the pool, so
+     * the next borrower opens a fresh one instead of re-drawing a dead socket.
+     * A connection the probe had to OPEN is dropped too: it was opened with the
+     * driver's timeouts cut to the readiness budget, which must never serve an
+     * application query.
+     *
+     * @return void
+     * @throws \Throwable When the database cannot answer in time
+     */
+    public function readinessProbe(): void
+    {
+        $this->executionContext(); // a forked child leaves its parent's connections first
+        $before = $this->poolSize > 0 ? $this->pool : [$this->adapter];
+        $lease = $this->borrowAdapter();
+        $raw = $lease instanceof CachedDatabase ? $lease->getAdapter() : $lease;
+        $seconds = \Tina4\Readiness::remainingSeconds() ?? \Tina4\Health::currentTimeout();
+        try {
+            if (method_exists($raw, 'readinessProbe')) {
+                $raw->readinessProbe($seconds);
+            } else {
+                $raw->fetchOne('SELECT 1');
+            }
+        } catch (\Throwable $e) {
+            $this->returnAdapter($lease, true);
+            throw $e;
+        }
+        $this->returnAdapter($lease, !in_array($lease, $before, true));
     }
 
     /**
@@ -1341,6 +1413,7 @@ class Database implements DatabaseAdapter
 
     public function close(): void
     {
+        $this->readinessClosed = true;
         if ($this->poolSize > 0) {
             foreach ($this->pool as $i => $adapter) {
                 if ($adapter !== null) {

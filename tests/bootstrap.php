@@ -127,6 +127,7 @@ require __DIR__ . '/PhpChild.php';
 require __DIR__ . '/MissingExtensionCase.php';
 require __DIR__ . '/TempPath.php';
 require __DIR__ . '/CookieBrowser.php';
+require __DIR__ . '/TcpRelay.php';
 
 // Reap every temp path the suite asked TempPath for. A test's own tearDown is
 // still the first line of defence; this is the backstop that makes forgetting

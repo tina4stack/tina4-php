@@ -184,6 +184,71 @@ class MySQLAdapter implements DatabaseAdapter
         }
     }
 
+    /**
+     * One `SELECT 1` round trip, bounded by $seconds; throws when the server
+     * cannot answer in time (ADR-0046 readiness).
+     *
+     * The query is sent asynchronously and mysqli::poll() waits for the answer
+     * against the exact deadline, so the probe never waits on the connection's
+     * own read timeout. On expiry the connection is closed and the next
+     * statement reopens it. A connection the probe had to open itself is
+     * closed again afterwards: it was opened with read and connect timeouts
+     * cut to the readiness budget, which must not outlive the probe.
+     *
+     * @param float $seconds The time the probe may take, connect included
+     * @return void
+     * @throws \RuntimeException When the server does not answer in time or the probe fails
+     */
+    public function readinessProbe(float $seconds): void
+    {
+        $deadline = hrtime(true) + (int) round($seconds * 1e9);
+        $openedHere = $this->db === null;
+        if ($openedHere) {
+            $this->open();
+        }
+        $db = $this->db;
+        try {
+            $db->query('SELECT 1', MYSQLI_ASYNC);
+            self::awaitAsyncAnswer($db, $deadline, $seconds);
+            $result = $db->reap_async_query();
+            if (!$result instanceof \mysqli_result) {
+                throw new \RuntimeException('MySQLAdapter: the readiness probe failed');
+            }
+            $result->free();
+        } catch (\Throwable $e) {
+            $openedHere = true;
+            throw $e instanceof \RuntimeException ? $e : new \RuntimeException('MySQLAdapter: the readiness probe failed', 0, $e);
+        } finally {
+            if ($openedHere && $this->db !== null) {
+                try {
+                    $this->db->close();
+                } catch (\Throwable) {
+                    // A connection that stopped answering may not close cleanly.
+                }
+                $this->db = null;
+            }
+        }
+    }
+
+    /**
+     * Wait for the answer to $db's in-flight async query, never past $deadline
+     * (hrtime nanoseconds).
+     *
+     * @throws \RuntimeException When the deadline passes first
+     */
+    private static function awaitAsyncAnswer(\mysqli $db, int|float $deadline, float $seconds): void
+    {
+        do {
+            $left = max(0.0, ($deadline - hrtime(true)) / 1e9);
+            $read = $error = $reject = [$db];
+            $whole = (int) floor($left);
+            if (\mysqli::poll($read, $error, $reject, $whole, (int) (($left - $whole) * 1e6)) > 0) {
+                return;
+            }
+        } while (hrtime(true) < $deadline);
+        throw new \RuntimeException(sprintf('MySQLAdapter: no answer to the readiness probe within %.2f seconds', $seconds));
+    }
+
     public function query(string $sql, array $params = []): array
     {
         $this->ensureOpen();

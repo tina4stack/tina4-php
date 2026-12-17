@@ -134,25 +134,33 @@ class HealthTest extends TestCase
         $this->assertGreaterThanOrEqual(0, $health['uptime']);
     }
 
-    public function testHealthRouteRegistered(): void
+    /**
+     * ADR-0046: health is a SYSTEM route, answered by the dispatcher before the
+     * route table is consulted, so it is no longer an application route that a
+     * catch-all or a later registration could shadow.
+     */
+    public function testHealthIsNotAnApplicationRoute(): void
     {
         $this->app = new App(basePath: $this->tempDir);
 
-        $routes = $this->app->getRoutes();
-
-        $this->assertArrayHasKey('GET', $routes);
-        $this->assertArrayHasKey('/health', $routes['GET']);
+        $this->assertArrayNotHasKey('GET', $this->app->getRoutes());
+        foreach (\Tina4\Router::getRoutes() as $route) {
+            $this->assertNotContains($route['path'], ['/health', '/__health', '/ready', '/__ready']);
+        }
     }
 
-    public function testHealthRouteHandlerReturnsCorrectData(): void
+    public function testTheDispatcherAnswersHealthWithTheHealthData(): void
     {
         $this->withDebug('true');
         $this->app = new App(basePath: $this->tempDir);
 
-        $routes = $this->app->getRoutes();
-        $handler = $routes['GET']['/health'];
-        $result = $handler();
+        $response = \Tina4\Router::dispatch(
+            new \Tina4\Request(method: 'GET', path: '/health', headers: [], body: '', query: [], ip: '127.0.0.1', remoteIp: '127.0.0.1'),
+            new \Tina4\Response()
+        );
+        $result = json_decode($response->getBody(), true);
 
+        $this->assertSame(200, $response->getStatusCode());
         $this->assertEquals('ok', $result['status']);
         $this->assertEquals(App::$VERSION, $result['version']);
     }

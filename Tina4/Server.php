@@ -915,26 +915,38 @@ class Server
                         } catch (\Throwable $e) {
                             $this->failConnection($socket, $e, false);
                         }
-                    } elseif (isset($this->draining[(int)$socket])) {
-                        // Already answered with a transport rejection; discard
-                        // whatever the client is still sending.
-                        $this->drainRejected($socket);
                     } else {
-                        // HTTP request data. Reads are bounded at 64KiB, and
-                        // processHttpBuffer() refuses a head or body past its
-                        // cap before buffering any more of it.
-                        $data = @fread($socket, 65536);
-                        if ($data === '' || $data === false) {
-                            $this->removeClient($socket);
-                        } else {
-                            $resourceId = (int)$socket;
-                            $this->buffers[$resourceId] = ($this->buffers[$resourceId] ?? '') . $data;
-                            $this->httpActivity[$resourceId] = microtime(true);
-                            $this->processHttpBuffer($socket);
-                        }
+                        $this->readHttpClient($socket);
                     }
                 }
             }
+    }
+
+    /**
+     * Read what an accepted HTTP connection sent and serve every complete request in it.
+     *
+     * Reads are bounded at 64KiB, and processHttpBuffer() refuses a head or
+     * body past its cap before buffering any more of it. A connection already
+     * answered with a transport rejection only has its input discarded.
+     *
+     * @param resource $socket An accepted HTTP client connection
+     * @return void
+     */
+    private function readHttpClient($socket): void
+    {
+        if (isset($this->draining[(int)$socket])) {
+            $this->drainRejected($socket);
+            return;
+        }
+        $data = @fread($socket, 65536);
+        if ($data === '' || $data === false) {
+            $this->removeClient($socket);
+            return;
+        }
+        $resourceId = (int)$socket;
+        $this->buffers[$resourceId] = ($this->buffers[$resourceId] ?? '') . $data;
+        $this->httpActivity[$resourceId] = microtime(true);
+        $this->processHttpBuffer($socket);
     }
 
 
@@ -1902,6 +1914,12 @@ class Server
         if (str_starts_with(DevAdmin::gatePath($path), '/__dev')) {
             return false;
         }
+        // Once shutdown has begun a probe is answered here, so the connection
+        // it came on stays open for the next one: readiness runs no checks while
+        // draining and liveness never blocks (ADR-0046).
+        if ($this->coordinator->shuttingDown() && Health::isSystemPath(rtrim($path, '/') ?: '/')) {
+            return false;
+        }
         return true;
     }
 
@@ -2465,6 +2483,12 @@ class Server
      * up until they have written their responses. Whatever is still running at
      * the drain deadline is logged as shutdown_timeout and killed, so the
      * cleanup reserve is still there for the hooks.
+     *
+     * While it waits, connections accepted BEFORE the signal are still served:
+     * the listener is closed, so nothing new arrives, but a load balancer's
+     * pooled health-check connection gets readiness's 503 instead of an answer
+     * that never comes (ADR-0046 readiness.draining). Everything that ends when
+     * the in-flight work does; cleanup() then closes what is left open.
      */
     private function drainRequestChildren(): void
     {
@@ -2473,7 +2497,7 @@ class Server
         }
         $deadline = $this->coordinator->drainDeadline();
         while ($this->collectRequestChildren() && ShutdownCoordinator::now() < $deadline) {
-            usleep(20000);
+            $this->serveOpenConnections(20000);
         }
         if ($this->collectRequestChildren()) {
             $this->coordinator->drainTimedOut($this->drainCutMessage(sprintf(
@@ -2481,6 +2505,35 @@ class Server
                 count($this->requestChildren)
             )));
             $this->killRequestChildren();
+        }
+    }
+
+    /**
+     * Wait up to $microseconds for the already-accepted HTTP connections and
+     * serve what they send. WebSockets are left to cleanup()'s going-away frame.
+     *
+     * @param int $microseconds How long to wait for input
+     * @return void
+     */
+    private function serveOpenConnections(int $microseconds): void
+    {
+        $read = array_values(array_filter(
+            $this->clients,
+            fn ($socket): bool => is_resource($socket) && !$this->isWebSocketClient($socket)
+        ));
+        if ($read === []) {
+            usleep($microseconds);
+            return;
+        }
+        $write = null;
+        $except = null;
+        if (@stream_select($read, $write, $except, 0, $microseconds) < 1) {
+            return;
+        }
+        foreach ($read as $socket) {
+            if (is_resource($socket)) {
+                $this->readHttpClient($socket);
+            }
         }
     }
 

@@ -166,6 +166,24 @@ class MongoDBAdapter implements DatabaseAdapter
         }
     }
 
+    /**
+     * One `ping` round trip on this connection; throws when the server cannot
+     * answer (ADR-0046 readiness). The connect is bounded by the budget
+     * through connectTimeoutMS and serverSelectionTimeoutMS; the command waits on
+     * the client's socketTimeoutMS.
+     *
+     * @param float $seconds The time the probe may take
+     * @return void
+     * @throws \Throwable When the server cannot answer
+     */
+    public function readinessProbe(float $seconds): void
+    {
+        if ($this->db === null) {
+            $this->open();
+        }
+        $this->db->command(['ping' => 1]);
+    }
+
     public function close(): void
     {
         if ($this->session !== null) {

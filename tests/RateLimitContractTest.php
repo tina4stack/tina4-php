@@ -866,18 +866,10 @@ PHP;
     /** A real TCP relay process in front of the lab Redis: killing it closes its listener and every live socket. */
     private function relay(string $targetHost, int $targetPort, int $port)
     {
-        $code = '$l = stream_socket_server("tcp://127.0.0.1:' . $port . '", $e, $s); if (!$l) { fwrite(STDERR, $s); exit(2); }'
-            . 'fwrite(STDOUT, "up\n"); fflush(STDOUT); $pairs = [];'
-            . 'while (true) { $r = [$l]; foreach ($pairs as [$a, $b]) { $r[] = $a; $r[] = $b; } $w = null; $x = null;'
-            . 'if (@stream_select($r, $w, $x, 1) === false) { continue; }'
-            . 'foreach ($r as $sock) { if ($sock === $l) { $c = stream_socket_accept($l); $u = stream_socket_client("tcp://'
-            . $targetHost . ':' . $targetPort . '", $e2, $s2, 5); if ($c && $u) { $pairs[(int)$c] = [$c, $u]; } continue; }'
-            . 'foreach ($pairs as $k => [$a, $b]) { if ($sock === $a || $sock === $b) { $d = fread($sock, 65536);'
-            . 'if ($d === "" || $d === false) { fclose($a); fclose($b); unset($pairs[$k]); } else { fwrite($sock === $a ? $b : $a, $d); } } } } }';
         $errors = $this->tempDir() . '/relay.log';
-        $process = proc_open([PHP_BINARY, '-r', $code], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['file', $errors, 'a']], $pipes);
+        [$process, $up] = \TcpRelay::start($targetHost, $targetPort, $port, $errors);
+        $this->assertIsResource($process, 'the relay did not start');
         $this->relays[] = $process;
-        $up = fgets($pipes[1]);
         $this->assertSame("up\n", $up, 'the relay did not start: ' . @file_get_contents($errors));
         return $process;
     }

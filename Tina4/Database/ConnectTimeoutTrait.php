@@ -97,10 +97,31 @@ trait ConnectTimeoutTrait
      */
     protected function beginConnectTimeout(): int
     {
-        $this->connectTimeoutArmed = $this->resolveConnectTimeout();
+        $armed = $this->resolveConnectTimeout();
+        // Inside a readiness probe the connect may not outlive the probe's
+        // deadline (ADR-0046 decision B): the bound is the remaining budget,
+        // rounded UP to the whole seconds these drivers take, and never longer
+        // than the configured bound. 0 ("wait indefinitely") is bounded too.
+        $budget = $this->connectBudget();
+        if ($budget !== null) {
+            $bounded = max(1, (int) ceil($budget));
+            $armed = $armed > 0 ? min($armed, $bounded) : $bounded;
+        }
+        $this->connectTimeoutArmed = $armed;
         $this->connectStartedAtMonotonic = hrtime(true);
 
         return $this->connectTimeoutArmed;
+    }
+
+    /**
+     * Seconds left on the readiness probe this connect is running inside, or
+     * null outside one. A driver that takes fractional seconds (libpq's
+     * non-blocking connect, a bounded TCP pre-flight) uses this exact value;
+     * the rest get it rounded up through beginConnectTimeout().
+     */
+    protected function connectBudget(): ?float
+    {
+        return \Tina4\Readiness::remainingSeconds();
     }
 
     /**
@@ -249,7 +270,7 @@ trait ConnectTimeoutTrait
             "tcp://{$host}:{$port}",
             $errorNumber,
             $errorString,
-            (float) $this->connectTimeoutArmed
+            min((float) $this->connectTimeoutArmed, $this->connectBudget() ?? INF)
         );
 
         if ($socket !== false) {
