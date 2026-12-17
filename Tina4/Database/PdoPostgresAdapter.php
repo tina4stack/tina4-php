@@ -54,6 +54,12 @@ class PdoPostgresAdapter implements DatabaseAdapter
     use SqlNormalizerTrait;
     use PdoAdapterTrait;
 
+    /** INTEGER PRIMARY KEY AUTOINCREMENT -> SERIAL PRIMARY KEY in CREATE/ALTER TABLE (see SQLTranslator::ddlTypes()). */
+    protected function translateDdl(string $sql): string
+    {
+        return \Tina4\SQLTranslator::ddlTypes($sql, 'postgresql');
+    }
+
     /** Set in the constructor: promoting it would repeat the sibling adapter's signature line for line. */
     private readonly string $password;
 

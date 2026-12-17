@@ -1,0 +1,422 @@
+{
+  "_comment": [
+    "CORS. ADR-0018 (deny by default), ADR-0048 (bounded diagnostics, wildcard",
+    "with credentials), ADR-0066 (same-origin clarification, no '*' advice).",
+    "",
+    "ADR-0048 said CORS would be 'gated by cors_contract.json and four thin",
+    "runners'. That file never existed. This is it, written from the behaviour",
+    "the four frameworks ship after tina4-python #139, with the ADR-0048 clauses",
+    "that are still not built listed as OWED rather than quietly dropped.",
+    "",
+    "What a same-origin request is: the request's Origin header, normalised to",
+    "scheme://host[:port] with the default port dropped, equals the request's own",
+    "origin (its scheme and Host - the same detector the session cookie trusts;",
+    "forwarded headers such as X-Forwarded-Proto and X-Forwarded-Host count only",
+    "when the socket peer is listed in TINA4_TRUSTED_PROXIES). Browsers send",
+    "Origin on every same-origin",
+    "POST, PUT, PATCH and DELETE, so the header's presence alone never makes a",
+    "request cross-origin.",
+    "",
+    "Being same-origin only silences the warning. It never adds an",
+    "Access-Control-* header and never grants anything a cross-origin caller",
+    "would not get: the browser needs no CORS header to read its own origin's",
+    "response.",
+    "",
+    "Warnings are keyed by REASON (unconfigured, denied, wildcard_credentials),",
+    "never by origin, so a scripted probe sending a thousand invented Origin",
+    "headers produces one line per reason and grows no ledger. The first line",
+    "still names the origin that triggered it, and suggests adding THAT origin -",
+    "never '*', which would open the API to every website to silence one warning.",
+    "",
+    "Every case runs through the framework's real request pipeline with the",
+    "framework's real logger captured, no mocks: Python server.handle / TestClient,",
+    "PHP Router::dispatch / TestClient, Ruby RackApp#call / TestClient, Node a",
+    "real startServer() or TestClient over the real dispatch.",
+    "",
+    "Each proven invariant names a suite per framework and case names that the",
+    "four suites carry in their own idiom; scripts/audit-contract-fixtures.py",
+    "normalises and matches them.",
+    "",
+    "Version 2 (2026-12-11, ADR-0048 accepted 2026-12-08, takes effect in the next",
+    "3.13 release): the five invariants version 1 listed as OWED are proven. The",
+    "'policy' block is executable data: each framework carries a byte-identical",
+    "copy of this file (tests/fixtures or spec/fixtures or test/fixtures) and its",
+    "runner walks policy.invalid and policy.valid through the framework's own",
+    "startup, so the four agree on what boots and what does not from one list."
+  ],
+  "version": 2,
+  "decided": "2026-09-24",
+  "feature": "34 - CORS middleware (tina4-python #139)",
+  "invariants": [
+    {
+      "id": "cors-deny-by-default",
+      "adr": "ADR-0018",
+      "rule": "With no TINA4_CORS_ORIGINS configured, a cross-origin request gets no Access-Control-Allow-Origin header. With TINA4_CORS_ORIGINS listing https://allowed.example, a request from https://other.example gets no Access-Control-Allow-Origin header, and a request from https://allowed.example gets Access-Control-Allow-Origin: https://allowed.example.",
+      "why": "Deny by default is the ADR-0018 baseline that ADR-0048 and ADR-0066 build on. Proving it in the same suite keeps a later change to the warning path from quietly opening the gate.",
+      "suites": {
+        "python": "tests/test_cors_contract.py",
+        "php": "tests/CorsContractTest.php",
+        "ruby": "spec/cors_contract_spec.rb",
+        "nodejs": "test/corsContract.test.ts"
+      },
+      "cases": [
+        "a cross origin request is denied by default",
+        "only a listed origin is granted"
+      ]
+    },
+    {
+      "id": "cors-same-origin-is-not-a-cors-event",
+      "adr": "ADR-0066",
+      "rule": "A request whose Origin equals its own origin (scheme and host, default port dropped; forwarded headers count toward the request's own origin only when the socket peer is listed in TINA4_TRUSTED_PROXIES, ADR-0082 s2) produces no CORS warning and no Access-Control-* header - both with no policy configured and with a policy that lists only some other origin. A request whose Origin differs only by port or scheme is cross-origin.",
+      "why": "Issue #139: the unconfigured-CORS warning fired on an app's own single-page front end saving a form, because the check was 'Origin is present' instead of 'Origin is foreign'. The fix must silence the warning without turning same-origin into a grant.",
+      "suites": {
+        "python": "tests/test_cors_contract.py",
+        "php": "tests/CorsContractTest.php",
+        "ruby": "spec/cors_contract_spec.rb",
+        "nodejs": "test/corsContract.test.ts"
+      },
+      "cases": [
+        "a same origin request is neither warned about nor granted",
+        "a different port or scheme is cross origin"
+      ]
+    },
+    {
+      "id": "cors-warning-never-advises-wildcard",
+      "adr": "ADR-0066",
+      "rule": "The warning for a refused cross-origin request (unconfigured and denied) names the refused origin, tells the operator how to add THAT origin to TINA4_CORS_ORIGINS, and contains no '*'.",
+      "why": "The old unconfigured warning ended with \"or '*' to allow any origin\". An operator silencing one warning would open the API to every website. The advice has to fit the problem: one origin, added by name.",
+      "suites": {
+        "python": "tests/test_cors_contract.py",
+        "php": "tests/CorsContractTest.php",
+        "ruby": "spec/cors_contract_spec.rb",
+        "nodejs": "test/corsContract.test.ts"
+      },
+      "cases": [
+        "a refused origin warning names the origin and never advises a wildcard"
+      ]
+    },
+    {
+      "id": "cors-diagnostics-bounded-by-reason",
+      "adr": "ADR-0048",
+      "rule": "Refusing many distinct cross-origin requests for the same reason logs exactly one warning for that reason per process, and no per-origin state is retained: the set of remembered warning keys holds reasons only, never an origin. PHP proves this in one serving process (TINA4_SERVE_FORK=false); see cors-reason-ledger-survives-php-request-forks.",
+      "why": "The warn-once ledger was keyed by origin, so every attacker-chosen Origin header added an entry that was never freed and another log line. ADR-0048 requires bounded diagnostics with no per-origin ledger.",
+      "suites": {
+        "python": "tests/test_cors_contract.py",
+        "php": "tests/CorsContractTest.php",
+        "ruby": "spec/cors_contract_spec.rb",
+        "nodejs": "test/corsContract.test.ts"
+      },
+      "cases": [
+        "many refused origins produce one warning per reason and no per origin ledger"
+      ]
+    },
+    {
+      "id": "cors-registered-by-default-in-php",
+      "adr": "ADR-0048",
+      "rule": "A default app applies the CORS policy without the app registering CORS middleware: PHP's App start registers it as Python, Ruby and Node always have (an app that still calls Router::use(CorsMiddleware::class) keeps working; the registration is idempotent).",
+      "why": "PHP never enabled CORS in a normal application (Feature 34 H10-01): every TINA4_CORS_* setting was a no-op until application code opted in, so the same .env behaved differently in PHP than in the other three.",
+      "suites": {
+        "python": "tests/test_cors_contract.py",
+        "php": "tests/CorsContractTest.php",
+        "ruby": "spec/cors_contract_spec.rb",
+        "nodejs": "test/corsContract.test.ts"
+      },
+      "cases": [
+        "a default app applies the cors policy without registering it"
+      ]
+    },
+    {
+      "id": "cors-reason-ledger-survives-php-request-forks",
+      "adr": "ADR-0066",
+      "rule": "Under Tina4's PHP socket server, which forks a child per request by default, one reason still logs one warning per serving process. The children share a reason-only ledger with the serving process that outlives each child; it holds at most one entry per reason and never an origin, and it is removed when the serving process stops.",
+      "why": "Each forked child started with an empty in-memory ledger, so every refused request logged its own line in the default serving mode - the one-warning-per-reason promise held only with TINA4_SERVE_FORK=false. Python, Ruby and Node serve from one process and have no fork to survive.",
+      "suites": {
+        "php": "tests/CorsContractTest.php"
+      },
+      "cases": [
+        "one reason logs one warning across forked request children"
+      ]
+    },
+    {
+      "id": "cors-wildcard-with-credentials-fails-startup",
+      "adr": "ADR-0048",
+      "rule": "TINA4_CORS_ORIGINS='*' together with a true TINA4_CORS_CREDENTIALS fails application startup with an error naming both settings; the server never listens. A listed origin with credentials starts and grants Access-Control-Allow-Credentials: true to that origin.",
+      "why": "The engineer asked for credentials and the shipped code warned and silently dropped them, a policy that could not do what was configured (Feature 34 H10-05). Feature 1's fail-outright principle: a configuration that cannot work stops boot.",
+      "suites": {
+        "python": "tests/test_cors_contract.py",
+        "php": "tests/CorsContractTest.php",
+        "ruby": "spec/cors_contract_spec.rb",
+        "nodejs": "test/corsContract.test.ts"
+      },
+      "cases": [
+        "a wildcard origin with credentials fails startup naming both settings",
+        "a listed origin with credentials starts and grants credentials"
+      ]
+    },
+    {
+      "id": "cors-expose-headers",
+      "adr": "ADR-0048",
+      "rule": "An allowed cross-origin actual response (wildcard or a listed origin) carries Access-Control-Expose-Headers: X-Request-ID by default; TINA4_CORS_EXPOSE_HEADERS replaces the list (policy.expose_headers_configured gives the bytes). A preflight and a refused cross-origin response carry no Access-Control-Expose-Headers.",
+      "why": "Feature 34 H10-03: without it browser code cannot read the framework's own X-Request-ID, so an SPA cannot correlate a failure with the server log. Exposure is for the actual response; on a preflight the field means nothing.",
+      "suites": {
+        "python": "tests/test_cors_contract.py",
+        "php": "tests/CorsContractTest.php",
+        "ruby": "spec/cors_contract_spec.rb",
+        "nodejs": "test/corsContract.test.ts"
+      },
+      "cases": [
+        "an allowed response exposes x request id by default",
+        "expose headers is configurable",
+        "a preflight and a refused response carry no expose headers"
+      ]
+    },
+    {
+      "id": "cors-one-immutable-policy",
+      "adr": "ADR-0048",
+      "rule": "One CORS policy is resolved after .env is loaded and before the server accepts a request. Its six typed TINA4_CORS_* keys are validated then: every policy.invalid vector stops startup with an error naming its key(s), every policy.valid vector starts and grants as listed. Changing the process environment after startup changes nothing; every request, and an explicitly registered CORS middleware, uses the one resolved policy.",
+      "why": "Python froze the policy before .env loaded (H10-02); all four accepted invalid values that became four different wire bytes at request time (H10-04, e.g. MAX_AGE=banana); a class hook built a second policy from the environment on every request.",
+      "suites": {
+        "python": "tests/test_cors_contract.py",
+        "php": "tests/CorsContractTest.php",
+        "ruby": "spec/cors_contract_spec.rb",
+        "nodejs": "test/corsContract.test.ts"
+      },
+      "cases": [
+        "a policy set only in dotenv is applied",
+        "an invalid cors setting fails startup naming the setting",
+        "a valid cors setting starts and grants as listed",
+        "the policy does not change after startup"
+      ]
+    }
+  ],
+  "amended": "2026-12-11",
+  "policy": {
+    "_comment": [
+      "The six TINA4_CORS_* keys, read once after .env is loaded and validated before",
+      "the server accepts a request. An unset key, or one whose value is empty or only",
+      "whitespace, takes its default. A list key takes a comma-separated string or a",
+      "JSON array of strings (a value that starts with '['); every element is trimmed",
+      "and an empty element is an error, never silently dropped. Origins are http or",
+      "https with a host and nothing after it but an optional '/', stored as",
+      "scheme://host[:port] lower-cased with the default port dropped; 'null' and a",
+      "sole '*' are the two other legal entries. Methods and header names are RFC 9110",
+      "tokens. TINA4_CORS_EXPOSE_HEADERS does not accept '*'. Credentials is one of",
+      "true/false/1/0/yes/no/on/off (any case). Max-age is base-10 digits, 0 to",
+      "9007199254740991. A value that breaks a rule stops startup with an error that",
+      "names the key; '*' with credentials names both keys."
+    ],
+    "keys": [
+      "TINA4_CORS_ORIGINS",
+      "TINA4_CORS_METHODS",
+      "TINA4_CORS_HEADERS",
+      "TINA4_CORS_EXPOSE_HEADERS",
+      "TINA4_CORS_CREDENTIALS",
+      "TINA4_CORS_MAX_AGE"
+    ],
+    "expose_headers_default": "X-Request-ID",
+    "expose_headers_configured": {
+      "env": "X-Request-ID, X-Total-Count",
+      "header": "X-Request-ID, X-Total-Count"
+    },
+    "invalid": [
+      {
+        "env": {
+          "TINA4_CORS_ORIGINS": "https://app.example/api"
+        },
+        "names": [
+          "TINA4_CORS_ORIGINS"
+        ],
+        "why": "an origin has no path"
+      },
+      {
+        "env": {
+          "TINA4_CORS_ORIGINS": "ftp://app.example"
+        },
+        "names": [
+          "TINA4_CORS_ORIGINS"
+        ],
+        "why": "only http and https origins"
+      },
+      {
+        "env": {
+          "TINA4_CORS_ORIGINS": "app.example"
+        },
+        "names": [
+          "TINA4_CORS_ORIGINS"
+        ],
+        "why": "an origin carries its scheme"
+      },
+      {
+        "env": {
+          "TINA4_CORS_ORIGINS": "https://user@app.example"
+        },
+        "names": [
+          "TINA4_CORS_ORIGINS"
+        ],
+        "why": "no userinfo"
+      },
+      {
+        "env": {
+          "TINA4_CORS_ORIGINS": "https://app.example?x=1"
+        },
+        "names": [
+          "TINA4_CORS_ORIGINS"
+        ],
+        "why": "no query"
+      },
+      {
+        "env": {
+          "TINA4_CORS_ORIGINS": "https://*.example"
+        },
+        "names": [
+          "TINA4_CORS_ORIGINS"
+        ],
+        "why": "no wildcard host"
+      },
+      {
+        "env": {
+          "TINA4_CORS_ORIGINS": "*,https://app.example"
+        },
+        "names": [
+          "TINA4_CORS_ORIGINS"
+        ],
+        "why": "'*' only on its own"
+      },
+      {
+        "env": {
+          "TINA4_CORS_ORIGINS": "https://a.example,,https://b.example"
+        },
+        "names": [
+          "TINA4_CORS_ORIGINS"
+        ],
+        "why": "an empty element is never dropped silently"
+      },
+      {
+        "env": {
+          "TINA4_CORS_ORIGINS": "[\"https://app.example\", 7]"
+        },
+        "names": [
+          "TINA4_CORS_ORIGINS"
+        ],
+        "why": "a JSON list holds strings only"
+      },
+      {
+        "env": {
+          "TINA4_CORS_METHODS": "GET,PO ST"
+        },
+        "names": [
+          "TINA4_CORS_METHODS"
+        ],
+        "why": "a method is a token"
+      },
+      {
+        "env": {
+          "TINA4_CORS_HEADERS": "Content-Type,X Bad"
+        },
+        "names": [
+          "TINA4_CORS_HEADERS"
+        ],
+        "why": "a header name is a token"
+      },
+      {
+        "env": {
+          "TINA4_CORS_EXPOSE_HEADERS": "*"
+        },
+        "names": [
+          "TINA4_CORS_EXPOSE_HEADERS"
+        ],
+        "why": "no wildcard exposure"
+      },
+      {
+        "env": {
+          "TINA4_CORS_CREDENTIALS": "banana"
+        },
+        "names": [
+          "TINA4_CORS_CREDENTIALS"
+        ],
+        "why": "a boolean"
+      },
+      {
+        "env": {
+          "TINA4_CORS_MAX_AGE": "banana"
+        },
+        "names": [
+          "TINA4_CORS_MAX_AGE"
+        ],
+        "why": "digits only"
+      },
+      {
+        "env": {
+          "TINA4_CORS_MAX_AGE": "-1"
+        },
+        "names": [
+          "TINA4_CORS_MAX_AGE"
+        ],
+        "why": "not negative"
+      },
+      {
+        "env": {
+          "TINA4_CORS_MAX_AGE": "1.5"
+        },
+        "names": [
+          "TINA4_CORS_MAX_AGE"
+        ],
+        "why": "whole seconds"
+      },
+      {
+        "env": {
+          "TINA4_CORS_MAX_AGE": "9007199254740992"
+        },
+        "names": [
+          "TINA4_CORS_MAX_AGE"
+        ],
+        "why": "within a safe integer"
+      },
+      {
+        "env": {
+          "TINA4_CORS_ORIGINS": "*",
+          "TINA4_CORS_CREDENTIALS": "true"
+        },
+        "names": [
+          "TINA4_CORS_ORIGINS",
+          "TINA4_CORS_CREDENTIALS"
+        ],
+        "why": "the Fetch Standard refuses '*' with credentials"
+      }
+    ],
+    "valid": [
+      {
+        "env": {
+          "TINA4_CORS_ORIGINS": "https://App.Example:443/",
+          "TINA4_CORS_CREDENTIALS": "TRUE",
+          "TINA4_CORS_MAX_AGE": "0"
+        },
+        "origin": "https://app.example",
+        "allow_origin": "https://app.example",
+        "allow_credentials": "true"
+      },
+      {
+        "env": {
+          "TINA4_CORS_ORIGINS": "[\"http://localhost:3000\", \"null\"]",
+          "TINA4_CORS_CREDENTIALS": "off",
+          "TINA4_CORS_MAX_AGE": " "
+        },
+        "origin": "http://localhost:3000",
+        "allow_origin": "http://localhost:3000",
+        "allow_credentials": null
+      },
+      {
+        "env": {
+          "TINA4_CORS_ORIGINS": "*",
+          "TINA4_CORS_CREDENTIALS": "false",
+          "TINA4_CORS_METHODS": "GET, POST",
+          "TINA4_CORS_HEADERS": "",
+          "TINA4_CORS_EXPOSE_HEADERS": "X-Request-ID"
+        },
+        "origin": "https://anyone.example",
+        "allow_origin": "*",
+        "allow_credentials": null
+      }
+    ]
+  }
+}
