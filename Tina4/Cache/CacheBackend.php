@@ -116,4 +116,35 @@ abstract class CacheBackend
     {
         return 0;
     }
+
+    /**
+     * Log a warning for a live backend error this cache swallowed to stay
+     * fail-open.
+     *
+     * A cache operation that hides a backend/service error to keep serving
+     * (get -> miss, set -> no-op, delete -> false, clear -> partial) must still
+     * leave a trace, so a silently-degrading cache is VISIBLE in the logs
+     * (idea 07 - the per-operation twin of ADR-0024's construction-time
+     * fallback). Fail-open itself is unchanged; this only adds the line. A
+     * genuine miss (no error) never reaches here. Never lets logging break the
+     * cache path.
+     *
+     * @param string     $op  The operation whose error was swallowed (get/set/delete/clear).
+     * @param \Throwable $exc The swallowed backend error.
+     * @return void
+     */
+    protected function warnSwallowed(string $op, \Throwable $exc): void
+    {
+        if (!class_exists('\Tina4\Log')) {
+            return;
+        }
+        try {
+            \Tina4\Log::warning(
+                "Cache {$op} failed; serving fail-open (backend error swallowed)",
+                ['error' => $exc->getMessage()]
+            );
+        } catch (\Throwable) {
+            // never let logging break the cache path
+        }
+    }
 }

@@ -184,11 +184,18 @@ class RedisBackend extends CacheBackend
      *
      * Shared with the rate limiter's Redis/Valkey provider.
      *
+     * A RESP error reply (the `-` prefix, e.g. WRONGTYPE) still returns null -
+     * the caller stays fail-open - but its message is written to the optional
+     * by-reference `$errorReply`, so the caller can log the swallowed backend
+     * error instead of losing it silently. The callers that do not care (the
+     * AUTH/SELECT handshake, the recursive multi-bulk read) omit it.
+     *
      * @internal
      * @param  resource $stream
+     * @param  string|null $errorReply Receives a RESP error reply's text (by ref)
      * @return string|array|null The reply; null for nil, an error reply or a closed stream
      */
-    public static function respRead($stream): string|array|null
+    public static function respRead($stream, ?string &$errorReply = null): string|array|null
     {
         $line = fgets($stream);
         if ($line === false || $line === '') {
@@ -201,6 +208,7 @@ class RedisBackend extends CacheBackend
             return $body;
         }
         if ($prefix === '-') {
+            $errorReply = $body;
             return null;
         }
         if ($prefix === '$') {
@@ -271,14 +279,24 @@ class RedisBackend extends CacheBackend
     protected function respCommand(string ...$args): string|array|null
     {
         $sock = null;
+        $op = strtolower($args[0] ?? 'command');
         try {
             $sock = $this->respSession();
             if ($sock === null) {
+                $this->warnSwallowed($op, new \RuntimeException('cache backend unreachable'));
                 return null;
             }
             fwrite($sock, self::respEncode(...$args));
-            return self::respRead($sock);
-        } catch (\Throwable) {
+            // A RESP error reply (e.g. WRONGTYPE) reads as null, not a thrown
+            // error, so surface it or the swallow would be silent.
+            $errorReply = null;
+            $reply = self::respRead($sock, $errorReply);
+            if ($errorReply !== null) {
+                $this->warnSwallowed($op, new \RuntimeException($errorReply));
+            }
+            return $reply;
+        } catch (\Throwable $exc) {
+            $this->warnSwallowed($op, $exc);
             return null;
         } finally {
             if (is_resource($sock)) {
@@ -295,7 +313,8 @@ class RedisBackend extends CacheBackend
             try {
                 $value = $this->client->get($fullKey);
                 $raw = $value === false ? null : $value;
-            } catch (\Throwable) {
+            } catch (\Throwable $exc) {
+                $this->warnSwallowed('get', $exc);
                 $raw = null;
             }
         } elseif ($this->useRaw) {
@@ -324,8 +343,8 @@ class RedisBackend extends CacheBackend
                 } else {
                     $this->client->set($fullKey, $serialized);
                 }
-            } catch (\Throwable) {
-                // ignore
+            } catch (\Throwable $exc) {
+                $this->warnSwallowed('set', $exc);
             }
         } elseif ($this->useRaw) {
             if ($ttl > 0) {
@@ -367,7 +386,8 @@ class RedisBackend extends CacheBackend
         if ($this->client !== null) {
             try {
                 return $this->client->del($fullKey) > 0;
-            } catch (\Throwable) {
+            } catch (\Throwable $exc) {
+                $this->warnSwallowed('delete', $exc);
                 return false;
             }
         }
@@ -449,8 +469,9 @@ class RedisBackend extends CacheBackend
                     // A page may legitimately come back empty while the cursor
                     // is still open, so the cursor - not the page - ends this.
                 } while ((int)$cursor !== 0);
-            } catch (\Throwable) {
+            } catch (\Throwable $exc) {
                 // An unreachable cache is not a crash; the entries expire.
+                $this->warnSwallowed($delete ? 'clear' : 'stats', $exc);
             }
             return count($seen);
         }
@@ -495,8 +516,9 @@ class RedisBackend extends CacheBackend
                     }
                 }
             } while (is_string($cursor) && $cursor !== '' && $cursor !== '0');
-        } catch (\Throwable) {
+        } catch (\Throwable $exc) {
             // An unreachable cache is not a crash; the entries expire.
+            $this->warnSwallowed($delete ? 'clear' : 'stats', $exc);
         } finally {
             if (is_resource($sock)) {
                 fclose($sock);
