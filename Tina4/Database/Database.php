@@ -1914,7 +1914,8 @@ class Database implements DatabaseAdapter
     /**
      * Pre-generate the next available primary key ID using engine-aware strategies.
      *
-     * - Firebird: auto-creates a generator if missing, then increments it via GEN_ID (atomic).
+     * - Firebird: creates the generator on first use seeded from MAX(pk) (an existing one is
+     *   left alone), then increments it via GEN_ID (atomic).
      * - PostgreSQL: tries nextval() first; if the sequence is missing, auto-creates it
      *   seeded from MAX(pk), then retries; falls through to sequence table on failure.
      * - SQLite/MySQL/MSSQL: uses a race-safe tina4_sequences table with atomic UPDATE.
@@ -1974,11 +1975,30 @@ class Database implements DatabaseAdapter
         if ($raw instanceof FirebirdAdapter || $raw instanceof PdoFirebirdAdapter) {
             $genName = $generatorName ?? 'GEN_' . strtoupper($table) . '_ID';
 
-            // Auto-create the generator if it does not exist
-            try {
-                $adapter->execute("CREATE GENERATOR {$genName}");
-            } catch (\Throwable) {
-                // Generator already exists — ignore
+            // First use: create the generator SEEDED from MAX(pk), so a table that
+            // already holds rows (raw SQL, a migration, an import) never gets back
+            // an id it has. It used to be created at 0, and the first id (1)
+            // collided with an existing row. Firebird 4+ hands out the START WITH
+            // value first. An existing generator is left alone. No rollback on
+            // either failure below: a failed statement does not poison a Firebird
+            // transaction, and rolling back here would discard a caller's open
+            // transaction. Parity with the Python master's get_next_id.
+            $exists = $adapter->fetchOne(
+                'SELECT COUNT(*) AS n FROM RDB$GENERATORS WHERE RDB$GENERATOR_NAME = ?',
+                [strtoupper($genName)]
+            );
+            if ($exists === null || (int) reset($exists) === 0) {
+                try {
+                    $maxRow = $adapter->fetchOne("SELECT COALESCE(MAX({$pkColumn}), 0) AS max_id FROM {$table}");
+                    $start = ($maxRow === null ? 0 : (int) reset($maxRow)) + 1;
+                } catch (\Throwable) {
+                    $start = 1; // no such table: a free-standing named sequence
+                }
+                try {
+                    $adapter->execute("CREATE SEQUENCE {$genName} START WITH {$start}");
+                } catch (\Throwable) {
+                    // A concurrent first caller created it — draw from theirs.
+                }
             }
 
             $row = $adapter->fetchOne("SELECT GEN_ID({$genName}, 1) AS NEXT_ID FROM RDB\$DATABASE");
