@@ -64,7 +64,7 @@ Version 3.13.170 - Full Tina4 PHP framework and application scaffold. See https:
 
 When using Firebird as the database engine:
 
-- **No triggers, no foreign keys** in migrations — use generators for auto-increment IDs
+- **No triggers, no foreign keys** in migrations — use generators for auto-increment IDs. A `$foreignKeys` entry with `'constraint' => true` makes `createTable()` throw `Tina4\ForeignKeyNotSupportedError` on Firebird; the default foreign key index is still created
 - **ID generation** — Use generators: `GEN_ID(GEN_FOO_ID, 1)` or `NEXT VALUE FOR GEN_FOO_ID`
 - **Pagination** — Use `ROWS {skip+1} TO {skip+per_page}` syntax (not LIMIT/OFFSET)
 - **BLOB handling** — `fetch()` auto-reads BLOB resource handles into byte strings (Firebird) and unescapes bytea hex encoding (PostgreSQL). Values are raw bytes, not base64
@@ -362,6 +362,14 @@ class User extends \Tina4\ORM {
 //   Extended:     ['user_id' => ['model' => 'User', 'related_name' => 'blog_posts']]
 // → declaring model gets belongsTo entry (column name minus _id)
 // → referenced model gets hasMany entry (declaring class lowercased + 's', or related_name)
+// createTable() indexes every $foreignKeys column as idx_<table>_<column>
+// ('index' => false opts out). The constraint is opt-in (ADR-0122):
+//   ['user_id' => ['model' => 'User', 'constraint' => true, 'on_delete' => 'cascade']]
+// emits FOREIGN KEY ... REFERENCES ... ON DELETE CASCADE on PostgreSQL/MySQL/MSSQL/
+// SQLite and throws Tina4\ForeignKeyNotSupportedError on Firebird. on_delete
+// (cascade, set null, restrict, no action) without 'constraint' => true throws
+// \InvalidArgumentException (read-side-only). Create parents before children:
+// a missing referenced table makes createTable() return false and log its name.
 
 // Constructor — the first argument is type-detected:
 $user = new User();                        // empty record
