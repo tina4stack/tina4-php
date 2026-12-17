@@ -151,7 +151,7 @@ class ResponseCache
             if (is_callable($response)) {
                 $response = $response($hit['body'], $hit['statusCode'], $hit['contentType'] ?: null);
             }
-            $this->markCacheHeaders($response, 'HIT', $this->secondsLeft($hit));
+            $this->markCacheHeaders($response, 'HIT', $hit['left']);
             return [$request, $response];
         }
 
@@ -300,7 +300,7 @@ class ResponseCache
             if (is_callable($response)) {
                 $response = $response($hit['body'], $hit['statusCode'], $hit['contentType'] ?: null);
             }
-            $this->markCacheHeaders($response, 'HIT', $this->secondsLeft($hit));
+            $this->markCacheHeaders($response, 'HIT', $hit['left']);
             return $response;
         }
 
@@ -316,8 +316,7 @@ class ResponseCache
                 'statusCode' => $statusCode,
                 'expiresAt' => microtime(true) + $ttl,
             ] + $this->varyEntry($request, $finalResponse), $ttl);
-            // Stamped only when stored, with the lifetime it was stored for.
-            $this->markCacheHeaders($finalResponse, 'MISS', $ttl);
+            $this->markCacheHeaders($finalResponse, 'MISS', $ttl); // only when stored
         }
         return $finalResponse;
     }
@@ -361,20 +360,6 @@ class ResponseCache
             $response->headers['X-Cache'] = $state;
             $response->headers['X-Cache-TTL'] = (string)$ttl;
         }
-    }
-
-    /**
-     * The whole seconds a served entry has left, never below 0.
-     *
-     * @param array<string, mixed> $hit The entry internalLookup() returned
-     * @return int
-     */
-    private function secondsLeft(array $hit): int
-    {
-        if (!isset($hit['expiresAt'])) {
-            return $this->ttl;
-        }
-        return max(0, (int)round((float)$hit['expiresAt'] - microtime(true)));
     }
 
     /**
@@ -453,7 +438,8 @@ class ResponseCache
             'body' => $entry['body'] ?? '',
             'contentType' => $entry['contentType'] ?? 'application/json',
             'statusCode' => $entry['statusCode'] ?? 200,
-            'expiresAt' => $entry['expiresAt'] ?? null,
+            // The whole seconds the entry has left, never below 0 (X-Cache-TTL on a HIT).
+            'left' => isset($entry['expiresAt']) ? max(0, (int)round((float)$entry['expiresAt'] - microtime(true))) : $this->ttl,
         ];
     }
 
