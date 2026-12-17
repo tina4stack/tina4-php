@@ -241,6 +241,26 @@ class GraphTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    public function testGraphUpdateNodeAddsSeveralNewKeys(string $engine): void
+    {
+        // Ultipa 6.3 refused a SET of two or more keys a node lacks when the same
+        // statement returned properties(n) ("write conflict"); the update must land.
+        $graph = $this->liveGraph($engine);
+        $a = $graph->addNode(self::LABEL, ['name' => 'Grace']);
+        $out = $graph->updateNode($a->id, ['city' => 'New York', 'born' => 1906, 'navy' => true]);
+        $this->assertNotNull($out);
+        $this->assertSame('New York', $out->properties['city']);
+        $this->assertSame(1906, $out->properties['born']);
+        $this->assertTrue($out->properties['navy']);
+        $got = $graph->getNode($a->id)->properties;
+        $this->assertSame(
+            ['Grace', 'New York', 1906, true],
+            [$got['name'], $got['city'], $got['born'], $got['navy']]
+        );
+        $graph->deleteNode($a->id);
+    }
+
+    #[DataProvider('engines')]
     public function testGraphNeighbors(string $engine): void
     {
         $graph = $this->liveGraph($engine);
