@@ -249,6 +249,7 @@ class GraphTest extends TestCase
         $a = $graph->addNode(self::LABEL, ['name' => 'Grace']);
         $out = $graph->updateNode($a->id, ['city' => 'New York', 'born' => 1906, 'navy' => true]);
         $this->assertNotNull($out);
+        $this->assertSame($a->id, $out->id);
         $this->assertSame('New York', $out->properties['city']);
         $this->assertSame(1906, $out->properties['born']);
         $this->assertTrue($out->properties['navy']);
