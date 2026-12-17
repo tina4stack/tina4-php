@@ -24,11 +24,13 @@
     "HOW THIS IS CHECKED: see scripts/audit-contract-fixtures.py. An empty 'cases'",
     "list means OWED - declared, not yet proven.",
     "",
+    "Version 3 (3.13.171): x-cache-ttl-reports-the-entry-lifetime, Python's rule for",
+    "X-Cache / X-Cache-TTL in all four (owner decision 2026-12-17).",
     "Version 2 (3.13.171): a-route-declared-cached-is-response-cached. Each framework",
     "carries a byte-identical copy of this file in its fixtures folder, and the route",
     "cache runner reads route_cache_declaration from it."
   ],
-  "version": 2,
+  "version": 3,
   "decided": "2026-08-03",
   "adr": "ADR-0024",
   "invariants": [
@@ -235,11 +237,29 @@
         "a route declared cached never stores a page with a cookie bound form token",
         "a route not declared cached is not cached"
       ]
+    },
+    {
+      "id": "x-cache-ttl-reports-the-entry-lifetime",
+      "adr": "ADR-0020 (owner decision 2026-12-17: Python's rule, four-way)",
+      "rule": "A response the response cache stores is sent X-Cache: MISS with X-Cache-TTL equal to the whole seconds it was stored for: the route's TTL cut to the response's own freshness lifetime (RFC 9111 s4.2.1). A response served from the cache is sent X-Cache: HIT with X-Cache-TTL equal to the seconds the entry has left, rounded to the nearest whole second and never below 0. A response the cache does not store carries neither header. route_cache_declaration.hit_wait_seconds is how long the runner waits between the MISS and the HIT.",
+      "why": "MEASURED 2026-12-11: the four disagreed. Python sent the stored lifetime on a MISS, the seconds left on a HIT, and nothing on an unstored response; Ruby sent the configured TTL on a MISS, also on responses it never stored; PHP and Node sent the configured TTL on both. A client reading X-Cache-TTL could not tell how long the copy it got would live.",
+      "suites": {
+        "python": "tests/test_route_cache_declaration.py",
+        "php": "tests/RouteCacheDeclarationTest.php",
+        "ruby": "spec/route_cache_declaration_spec.rb",
+        "nodejs": "test/routeCacheDeclaration.test.ts"
+      },
+      "cases": [
+        "a miss reports the lifetime the entry was stored with",
+        "a hit reports the seconds the entry has left",
+        "a response the cache does not store carries no x cache header"
+      ]
     }
   ],
   "route_cache_declaration": {
     "declared_ttl": 30,
     "default_ttl": 60,
-    "response_max_age": 5
+    "response_max_age": 5,
+    "hit_wait_seconds": 2
   }
 }

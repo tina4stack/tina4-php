@@ -91,6 +91,12 @@ Router::get('/route-cache/cache-then-listed', fn ($request, $response) => $respo
     ->cache()->middleware(['ResponseCache:3']);
 Router::get('/route-cache/listed-then-cache', fn ($request, $response) => $response->json(['calls' => route_cache_count('listed-then-cache')]))
     ->middleware(['ResponseCache:3'])->cache();
+Router::get('/route-cache/ttl-clock', fn ($request, $response) => $response->json(['calls' => route_cache_count('ttl-clock')]))
+    ->cache(__TTL__);
+Router::get('/route-cache/miss-lifetime', function ($request, $response) {
+    $response->header('Cache-Control', 'max-age=__MAX_AGE__');
+    return $response->json(['calls' => route_cache_count('miss-lifetime')]);
+})->cache(__TTL__);
 Router::get('/route-cache/middleware-counts', function ($request, $response) {
     $counts = [];
     foreach (Router::getRoutes() as $route) {
@@ -205,13 +211,15 @@ PHP;
 
     public function testARouteDeclaredCachedKeepsAResponseNoLongerThanItsOwnMaxAge(): void
     {
-        // PHP's X-Cache-TTL reports the configured TTL, not the entry's own
-        // lifetime, so the cap is observed by the entry expiring: after the
-        // response's max-age the handler runs again, long before the route's TTL.
+        // X-Cache-TTL reports the entry's own lifetime, and the cap is also
+        // observed by the entry expiring: after the response's max-age the
+        // handler runs again, long before the route's TTL.
         [, $firstHeaders] = $this->get('/route-cache/max-age');
         [, $headers, $body] = $this->get('/route-cache/max-age');
         $this->assertSame('MISS', $firstHeaders['x-cache'] ?? null);
+        $this->assertLessThanOrEqual(self::$values['response_max_age'], (int)($firstHeaders['x-cache-ttl'] ?? 999));
         $this->assertSame('HIT', $headers['x-cache'] ?? null);
+        $this->assertLessThanOrEqual(self::$values['response_max_age'], (int)($headers['x-cache-ttl'] ?? 999));
         $this->assertSame(1, self::calls($body));
         sleep((int)self::$values['response_max_age'] + 1);
         [, $laterHeaders, $later] = $this->get('/route-cache/max-age');
@@ -250,6 +258,37 @@ PHP;
             [, $headers, $body] = $this->get($path);
             $this->assertNotSame('HIT', $headers['x-cache'] ?? null, "{$path}: a second cache outlived the listed one");
             $this->assertSame(2, self::calls($body), $path);
+        }
+    }
+
+    public function testAMissReportsTheLifetimeTheEntryWasStoredWith(): void
+    {
+        [, $headers] = $this->get('/route-cache/miss-lifetime');
+        $this->assertSame('MISS', $headers['x-cache'] ?? null);
+        $this->assertSame((string)self::$values['response_max_age'], $headers['x-cache-ttl'] ?? null);
+    }
+
+    public function testAHitReportsTheSecondsTheEntryHasLeft(): void
+    {
+        [, $miss] = $this->get('/route-cache/ttl-clock');
+        $this->assertSame('MISS', $miss['x-cache'] ?? null);
+        $this->assertSame((string)self::$values['declared_ttl'], $miss['x-cache-ttl'] ?? null);
+        sleep((int)self::$values['hit_wait_seconds']);
+        [, $hit, $body] = $this->get('/route-cache/ttl-clock');
+        $this->assertSame('HIT', $hit['x-cache'] ?? null);
+        $left = (int)($hit['x-cache-ttl'] ?? -99);
+        $expected = (int)self::$values['declared_ttl'] - (int)self::$values['hit_wait_seconds'];
+        $this->assertGreaterThanOrEqual($expected - 1, $left);
+        $this->assertLessThanOrEqual($expected, $left);
+        $this->assertSame(1, self::calls($body));
+    }
+
+    public function testAResponseTheCacheDoesNotStoreCarriesNoXCacheHeader(): void
+    {
+        for ($i = 0; $i < 2; $i++) {
+            [, $headers] = $this->get('/route-cache/no-store');
+            $this->assertArrayNotHasKey('x-cache', $headers);
+            $this->assertArrayNotHasKey('x-cache-ttl', $headers);
         }
     }
 

@@ -229,7 +229,7 @@ class RouterV3Test extends TestCase
             return $res->json(['call' => $calls]);
         })->middleware(['ResponseCache:300']);
 
-        // First request → MISS, handler runs, X-Cache-TTL reflects the spec.
+        // First request → MISS, handler runs, X-Cache-TTL is the lifetime it was stored for (the spec's TTL).
         $miss = Router::dispatch(
             Request::create(method: 'GET', path: '/api/widgets'),
             new Response(testing: true)
@@ -244,7 +244,8 @@ class RouterV3Test extends TestCase
             new Response(testing: true)
         );
         $this->assertSame('HIT', $hit->getHeader('X-Cache'));
-        $this->assertSame('300', $hit->getHeader('X-Cache-TTL'));
+        // A HIT reports the seconds the entry has left: just stored, so 300 (or 299).
+        $this->assertContains($hit->getHeader('X-Cache-TTL'), ['300', '299']);
         $this->assertSame(1, $calls, 'handler must not run on a cache HIT');
         $this->assertStringContainsString('"call":1', $hit->getBody()); // compact JSON (ADR-0050)
     }
