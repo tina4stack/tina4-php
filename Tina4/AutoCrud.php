@@ -45,6 +45,13 @@ class AutoCrud
      */
     private const MAX_PER_PAGE = 100;
 
+    /**
+     * The offset ceiling, 2^53-1: the largest integer every runtime in the
+     * family (JavaScript's Number included) holds exactly, inside PostgreSQL's
+     * bigint. A bigger offset is clamped to it rather than reaching the driver.
+     */
+    private const MAX_OFFSET = 9007199254740991;
+
     /** @var array<string, class-string<ORM>> Registered model classes indexed by table name */
     private array $models = [];
     /** @var array<string, bool> tableName -> public-writes flag (default secure) */
@@ -270,16 +277,40 @@ class AutoCrud
         // oversized ?limit=/?per_page= BEFORE it derives $offset, so the offset
         // lines up with the size actually used (a client can no longer request
         // the whole table in one query).
-        // Point 06 (PAGE-DEC-02): lower-bound as well as upper-cap. limit/per_page
-        // is clamped to [1, MAX_PER_PAGE] so a direct ?limit=0 can never produce a
-        // degenerate zero-limit page; offset is clamped to >= 0 so a direct
-        // ?offset=-5 can never reach SQL as a negative offset.
-        $limit = max(1, min((int)($request->query['limit'] ?? $request->query['per_page'] ?? 10), self::MAX_PER_PAGE));
-        $page = (int)($request->query['page'] ?? 1);
-        // A page <= 1 forces offset 0 - the reference behaviour Python/Ruby/Node match.
-        $offset = max(0, (int)($request->query['offset'] ?? ($page > 1 ? ($page - 1) * $limit : 0)));
+        // PAGE-DEC-01 completed (3.13.171): the same clamp at the other end.
+        // limit/per_page is clamped to [1, MAX_PER_PAGE], so ?limit=0 can no
+        // longer bypass the cap (it read the whole table); a non-numeric value
+        // falls back to the default 10, as in Python; offset is clamped to
+        // [0, MAX_OFFSET], so a negative offset never reaches SQL and a huge one
+        // (or one derived from a huge ?page=) is clamped instead of a 500.
+        $query = $request->query;
+        $limit = max(1, min(self::queryInt($query['limit'] ?? $query['per_page'] ?? null, 10), self::MAX_PER_PAGE));
+        if (isset($query['offset'])) {
+            $offset = self::queryInt($query['offset'], 0);
+        } else {
+            // A page <= 1 forces offset 0 - the reference behaviour Python/Ruby/Node match.
+            // min() before the cast: a huge page overflows the multiply into a float.
+            $page = self::queryInt($query['page'] ?? null, 1);
+            $offset = $page > 1 ? (int) min(($page - 1) * $limit, self::MAX_OFFSET) : 0;
+        }
 
-        return [$limit, $offset];
+        return [$limit, min(max(0, $offset), self::MAX_OFFSET)];
+    }
+
+    /**
+     * A query-string value as an int: a whole number (optional sign, surrounding
+     * spaces) or the default. A numeric string past PHP_INT_MAX saturates, so
+     * the offset clamp still sees it as huge rather than as the default.
+     */
+    private static function queryInt(mixed $value, int $default): int
+    {
+        if (is_int($value)) {
+            return $value;
+        }
+        if (!is_string($value) || preg_match('/^\s*[+-]?\d+\s*$/', $value) !== 1) {
+            return $default;
+        }
+        return (int) trim($value);
     }
 
     /**

@@ -95,6 +95,10 @@ Every response helper now only changes the request's response; the server commit
 - **CORS applies without `Router::use(CorsMiddleware::class)`.** `App::start()` registers it, as Python, Ruby and Node always have. An app with `TINA4_CORS_ORIGINS` set and no registration now sends CORS headers; the explicit call still works and can stay.
 - Under the built-in socket server (a child per request), a refused-origin warning is logged once per reason per serving process, as it already was with `TINA4_SERVE_FORK=false` (ADR-0066 s5). The forked children share a reason-only ledger in a private temp directory that the server removes when it stops.
 
+### AutoCrud pagination bounds (PAGE-DEC-01)
+
+- The list endpoint now clamps the low end the way it already capped the high end. `?limit=0`, a negative `?limit=` or a zero or negative `?per_page=` gives a one-row page (it used to read the whole table, past the 100-row cap), a negative `?offset=` becomes 0, and an offset past 9007199254740991 (2^53-1), sent directly or worked out from a huge `?page=`, is clamped to it instead of answering 500. A non-numeric `?limit=` (`?limit=abc`) now falls back to the default page of 10, as in Python; it used to become a one-row page. Thanks to Schalk (SAB13711), who wrote the clamp.
+
 ## 3.13.170 - 2026-12-05
 
 ### Hardening and behaviour changes
