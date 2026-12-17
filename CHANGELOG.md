@@ -6,7 +6,7 @@ number means the same thing everywhere.
 **The authoritative release notes for every shipped version live in the documentation:**
 https://tina4.com/php/36-releases
 
-## Unreleased (3.13.171)
+## 3.13.171 - 2026-12-17
 
 ### `->cache()` really caches
 
