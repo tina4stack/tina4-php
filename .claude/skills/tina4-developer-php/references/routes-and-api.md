@@ -252,34 +252,40 @@ never paired with credentials). Same-origin requests need nothing. Also: `TINA4_
 
 ## Rate Limiting
 
-Built-in, and switched on by setting `TINA4_RATE_LIMIT`: `App::start()` then attaches the global
-limiter, no code needed. `TINA4_RATE_LIMIT=100` allows 100 requests per window per client address,
-and `TINA4_RATE_WINDOW` sets the window in seconds (default 60). The policy is read once, at
-startup.
+Built-in and off by default (ADR-0049). `TINA4_RATE_LIMIT=true` turns it on at 240 requests per
+60 seconds per client address; a number sets the limit (`TINA4_RATE_LIMIT=100`), and
+`TINA4_RATE_WINDOW` sets the window in seconds (default 60, decimals allowed). `App::start()` reads
+the policy once; no code is needed.
 
-- `TINA4_RATE_LIMIT=false` (or `0`, `no`, `off`) switches limiting off, including any limiter you
-  registered, and says so once in the log.
-- Any other value that is not a positive whole number throws a `RateLimitConfigError` naming the
-  setting: the built-in server does not start, and under a web server every request answers 500
-  (the message is in the log), as for a file that fails to load.
-- The global limiter counts every request before route matching and before the auth gate, so a
-  404, a static file and a failed sign-in count too. To slow down sign-in guessing, rely on this
-  global limiter (`TINA4_RATE_LIMIT`): a `\Tina4\Middleware\RateLimiterMiddleware` attached to one
-  route through its middleware array gives that route its own count, after the auth gate, and
-  never sees a refused token.
-- Health and readiness probes (`TINA4_HEALTH_PATH` or `/__health`, `/health`, `/__ready`, `/ready`)
-  are never counted.
-- Counts survive between requests under php-fpm, Apache, `php -S` and the built-in server's
-  per-request fork and worker pool: they are kept in the shared cache when `TINA4_CACHE_BACKEND`
-  is redis, valkey, memcached, mongodb or database, and otherwise in small locked files under
-  `data/ratelimit/` that every process shares. One long-lived process keeps them in memory. An
-  unreachable cache falls back to the files, and a folder that cannot be written falls back to
-  memory; both log a warning.
-- In the shared cache the count is a fixed window per client address. Redis, Valkey and Memcached
-  add to it atomically; the database and MongoDB backends have no atomic increment, so there two
-  requests counted at the same moment can both pass.
-- The client address honours `X-Forwarded-For` only from proxies listed in `TINA4_TRUSTED_PROXIES`.
-  Behind a proxy or load balancer, list it there, or every client shares one limit.
-- Addresses whose window has passed are swept once a window.
-- Known limitation until Feature 35 (ADR-0049): a process that keeps its counts in memory counts
-  on its own.
+- It is a token bucket: the limit is the burst, and tokens come back at limit/window a second. A
+  refused request takes no token.
+- `TINA4_RATE_LIMIT=false` (or `0`, `no`, `off`, or unset) leaves it off; `false`/`off` also stand
+  down any `RateLimiterMiddleware` you attached, and say so once in the log.
+- A value that cannot work throws a `RateLimitConfigError` naming the setting: the limit, the
+  window, `TINA4_RATE_LIMIT_URL` and `TINA4_TRUSTED_PROXIES` are all checked. The built-in server
+  does not start, and under a web server every request answers 500 (the message is in the log).
+- One process counts in memory (`TINA4_RATE_LIMIT_URL=memory://`, the default). Several processes
+  share one quota through Redis or Valkey:
+  `TINA4_RATE_LIMIT_URL=redis://:password@redis:6379/0?prefix=my-app`. php-fpm, Apache and `php -S`
+  start every request in a fresh process, and `TINA4_SERVE_WORKERS` (or `WEB_CONCURRENCY`) above 1
+  runs several, so limiting on with `memory://` there stops startup. The built-in server's
+  per-request fork counts in its parent, so `memory://` works there. If Redis stops answering,
+  requests are let through, one error is logged a minute, and
+  `\Tina4\Middleware\RateLimit::isDegraded()` reports it until Redis is back.
+- Every request counts before route matching and before the auth gate, so a 404, a static file and
+  a failed sign-in count too. To slow down sign-in guessing, rely on this global limiter: a
+  `\Tina4\Middleware\RateLimiterMiddleware` attached to a route uses the same buckets and never
+  counts a request twice.
+- Health and readiness probes (`TINA4_HEALTH_PATH` or `/__health`, `/health`, `/__ready`, `/ready`,
+  exact paths only) and a CORS preflight are never counted.
+- The client address is `$request->ip`, which honours `X-Forwarded-For` only from proxies listed in
+  `TINA4_TRUSTED_PROXIES` (exact addresses or CIDR ranges, as a comma list or a JSON array). A
+  malformed forwarded chain is ignored and the proxy's own address is used. Behind a proxy or load
+  balancer, list it there, or every client shares one limit.
+- Every allowed response carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and
+  `X-RateLimit-Reset` (the Unix time the bucket is full again). A refusal is a 429 with
+  `Retry-After`, `Cache-Control: no-store` and the body
+  `{"error":"Too Many Requests","status":429,"retry_after":17}`.
+- `new \Tina4\Middleware\RateLimiter($limit, $window)` is a limiter with buckets of its own:
+  `->check($ip)` takes one token and returns `allowed`, `headers` and `status`, and
+  `->apply($request, $response)` answers the 429.

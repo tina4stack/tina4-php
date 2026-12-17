@@ -15,7 +15,9 @@ use PHPUnit\Framework\TestCase;
 use Tina4\Middleware\RateLimiter;
 use Tina4\Request;
 use Tina4\Response;
+use Tina4\Middleware\RateLimit;
 use Tina4\TrustedProxy;
+use Tina4\TrustedProxyConfigError;
 
 /**
  * Feature 11 (rate limiter) - the client key must not be attacker-controlled.
@@ -154,13 +156,23 @@ class TrustedProxyTest extends TestCase
         $this->assertFalse(TrustedProxy::isTrusted('10.0.0.1'));
     }
 
-    public function testTrustedProxyIgnoresAMalformedEntry(): void
+    public function testAMalformedEntryStopsStartupAndTrustsNothingAtRuntime(): void
     {
-        // A typo must not take the whole allow-list down with it.
+        // ADR-0049 supersedes ADR-0019's skip-and-log: startup refuses the
+        // value, naming it; should the environment change to it later, the
+        // safe reading is to trust no proxy at all.
         $this->setTrusted('10.0.0.0/8, not-an-ip, ::1');
-        $this->assertTrue(TrustedProxy::isTrusted('10.1.2.3'));
-        $this->assertTrue(TrustedProxy::isTrusted('::1'));
-        $this->assertFalse(TrustedProxy::isTrusted('192.168.0.1'));
+        try {
+            RateLimit::loadPolicy();
+            $this->fail('a malformed TINA4_TRUSTED_PROXIES entry did not stop startup');
+        } catch (TrustedProxyConfigError $error) {
+            $this->assertStringContainsString('TINA4_TRUSTED_PROXIES', $error->getMessage());
+        } finally {
+            RateLimit::reset();
+        }
+        $this->assertFalse(TrustedProxy::isTrusted('10.1.2.3'));
+        $this->assertFalse(TrustedProxy::isTrusted('::1'));
+        $this->assertSame([], TrustedProxy::networks());
     }
 
     public function testClientIpTakesTheRightmostUntrustedHop(): void

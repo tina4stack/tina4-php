@@ -1,0 +1,2220 @@
+{
+  "_comment": [
+    "Feature 35 rate limiting, ADR-0049 as accepted and amended on 2026-12-08: OFF by default in all four.",
+    "Takes effect in the next 3.13 release (3.13.171). Node, on by default at 100/60 before, turns off.",
+    "Every invariant is owed until all four suites carry its cases and the invariant names them under suites (planned_suites lists the files).",
+    "Every framework vendors these bytes unchanged (tests/fixtures, spec/fixtures, test/fixtures) and its suite replays the vectors below through its REAL policy parser, identity resolver and memory store.",
+    "The bucket vectors pass monotonic and epoch seconds as ARGUMENTS to the store's consume: time is an input to a pure function, not a faked collaborator. Wire, bypass, startup and provider cases boot a real server over TCP and use the lab's real Redis/Valkey.",
+    "Arithmetic is on IEEE-754 doubles in exactly the order of 'algorithm' so every port gets bit-identical answers."
+  ],
+  "version": 1,
+  "feature": 35,
+  "decided": "2026-12-08",
+  "adr": "ADR-0049",
+  "contract": "plan/v3/features/035-rate-limiting.md",
+  "takes_effect": "the next 3.13 release",
+  "planned_suites": {
+    "python": "tests/test_rate_limit_contract.py",
+    "php": "tests/RateLimitContractTest.php",
+    "ruby": "spec/rate_limit_contract_spec.rb",
+    "nodejs": "test/rateLimitContract.test.ts"
+  },
+  "constants": {
+    "default_enabled": false,
+    "limit_when_on": 240,
+    "default_window_seconds": 60,
+    "default_url": "memory://",
+    "on_values": [
+      "true",
+      "on",
+      "yes"
+    ],
+    "off_values": [
+      "",
+      "0",
+      "false",
+      "off",
+      "no"
+    ],
+    "safe_integer_max": 9007199254740991,
+    "unknown_peer_key": "ip:unknown",
+    "key_format": "ip:<canonical address>",
+    "providers": [
+      "memory",
+      "redis",
+      "valkey"
+    ],
+    "redis_url": "redis|valkey://[[user]:password@]host[:port][/db][?prefix=name]; port 6379, db 0 and prefix 'tina4:rl' by default; the stored key is '<prefix>:<key>'",
+    "worker_count_sources": "the number of serving processes the port's own server starts, else WEB_CONCURRENCY when an external server declares it; a SAPI that runs each request in a fresh process (PHP-FPM, CGI, Apache mod_php) is more than one"
+  },
+  "algorithm": {
+    "inputs": "state (tokens, updated) or none, limit, window, mono_now, epoch_now",
+    "steps": [
+      "if no state: tokens = limit; updated = mono_now",
+      "elapsed = mono_now - updated; if elapsed < 0: elapsed = 0",
+      "tokens = min(limit, tokens + elapsed * limit / window)    (evaluated left to right: (elapsed * limit) / window)",
+      "updated = mono_now",
+      "allowed = tokens >= 1; if allowed: tokens = tokens - 1",
+      "remaining = floor(tokens)",
+      "full_in = (limit - tokens) * window / limit",
+      "reset = ceil(epoch_now + full_in)",
+      "retry_after = 0 if allowed else max(1, ceil((1 - tokens) * window / limit))",
+      "a bucket whose full_in has passed holds no information and is deleted: the memory store sweeps such buckets at most once a window, the shared provider sets a PEXPIRE of full_in"
+    ],
+    "redis_script": "local limit = tonumber(ARGV[1])\nlocal window = tonumber(ARGV[2])\nlocal t = redis.call('TIME')\nlocal now = tonumber(t[1]) + tonumber(t[2]) / 1000000\nlocal s = redis.call('HMGET', KEYS[1], 'tokens', 'updated')\nlocal tokens = tonumber(s[1])\nlocal updated = tonumber(s[2])\nif tokens == nil or updated == nil then tokens = limit; updated = now end\nlocal elapsed = now - updated\nif elapsed < 0 then elapsed = 0 end\ntokens = math.min(limit, tokens + elapsed * limit / window)\nlocal allowed = 0\nif tokens >= 1 then tokens = tokens - 1; allowed = 1 end\nlocal full_in = (limit - tokens) * window / limit\nlocal retry = 0\nif allowed == 0 then retry = math.max(1, math.ceil((1 - tokens) * window / limit)) end\nlocal ttl = math.ceil(full_in * 1000)\nif ttl > 0 then\n  redis.call('HSET', KEYS[1], 'tokens', string.format('%.17g', tokens), 'updated', string.format('%.17g', now))\n  redis.call('PEXPIRE', KEYS[1], ttl)\nelse\n  redis.call('DEL', KEYS[1])\nend\nreturn {allowed, math.floor(tokens), math.ceil(now + full_in), retry}",
+    "redis_note": "The shared provider runs this one script with EVAL (EVALSHA optional) so the consume is atomic across workers and the clock is the Redis server's TIME. Every port sends the same bytes."
+  },
+  "vectors": {
+    "config": [
+      {
+        "env": {},
+        "expect": {
+          "enabled": false,
+          "limit": 240,
+          "window": 60,
+          "url": "memory://"
+        }
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": ""
+        },
+        "expect": {
+          "enabled": false,
+          "limit": 240,
+          "window": 60,
+          "url": "memory://"
+        }
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "0"
+        },
+        "expect": {
+          "enabled": false,
+          "limit": 240,
+          "window": 60,
+          "url": "memory://"
+        }
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "off"
+        },
+        "expect": {
+          "enabled": false,
+          "limit": 240,
+          "window": 60,
+          "url": "memory://"
+        }
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "false"
+        },
+        "expect": {
+          "enabled": false,
+          "limit": 240,
+          "window": 60,
+          "url": "memory://"
+        }
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "No"
+        },
+        "expect": {
+          "enabled": false,
+          "limit": 240,
+          "window": 60,
+          "url": "memory://"
+        }
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "true"
+        },
+        "expect": {
+          "enabled": true,
+          "limit": 240,
+          "window": 60,
+          "url": "memory://"
+        }
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "ON"
+        },
+        "expect": {
+          "enabled": true,
+          "limit": 240,
+          "window": 60,
+          "url": "memory://"
+        }
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "yes"
+        },
+        "expect": {
+          "enabled": true,
+          "limit": 240,
+          "window": 60,
+          "url": "memory://"
+        }
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "1"
+        },
+        "expect": {
+          "enabled": true,
+          "limit": 1,
+          "window": 60,
+          "url": "memory://"
+        }
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": " 100 "
+        },
+        "expect": {
+          "enabled": true,
+          "limit": 100,
+          "window": 60,
+          "url": "memory://"
+        }
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "9007199254740991"
+        },
+        "expect": {
+          "enabled": true,
+          "limit": 9007199254740991,
+          "window": 60,
+          "url": "memory://"
+        }
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "100",
+          "TINA4_RATE_WINDOW": "30"
+        },
+        "expect": {
+          "enabled": true,
+          "limit": 100,
+          "window": 30,
+          "url": "memory://"
+        }
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "100",
+          "TINA4_RATE_WINDOW": "0.5"
+        },
+        "expect": {
+          "enabled": true,
+          "limit": 100,
+          "window": 0.5,
+          "url": "memory://"
+        }
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "100",
+          "TINA4_RATE_LIMIT_URL": "memory://"
+        },
+        "expect": {
+          "enabled": true,
+          "limit": 100,
+          "window": 60,
+          "url": "memory://"
+        }
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT_URL": "redis://cache.internal:6380/2?prefix=shop"
+        },
+        "expect": {
+          "enabled": false,
+          "limit": 240,
+          "window": 60,
+          "url": "redis://cache.internal:6380/2?prefix=shop"
+        }
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT_URL": "valkey://cache.internal"
+        },
+        "expect": {
+          "enabled": false,
+          "limit": 240,
+          "window": 60,
+          "url": "valkey://cache.internal"
+        }
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "off",
+          "TINA4_RATE_WINDOW": "oops"
+        },
+        "error_names": "TINA4_RATE_WINDOW"
+      },
+      {
+        "env": {
+          "TINA4_RATE_WINDOW": "oops"
+        },
+        "error_names": "TINA4_RATE_WINDOW"
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "banana"
+        },
+        "error_names": "TINA4_RATE_LIMIT"
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "-5"
+        },
+        "error_names": "TINA4_RATE_LIMIT"
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "1.5"
+        },
+        "error_names": "TINA4_RATE_LIMIT"
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "1e3"
+        },
+        "error_names": "TINA4_RATE_LIMIT"
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "+5"
+        },
+        "error_names": "TINA4_RATE_LIMIT"
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "9007199254740992"
+        },
+        "error_names": "TINA4_RATE_LIMIT"
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "100",
+          "TINA4_RATE_WINDOW": "0"
+        },
+        "error_names": "TINA4_RATE_WINDOW"
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "100",
+          "TINA4_RATE_WINDOW": "-1"
+        },
+        "error_names": "TINA4_RATE_WINDOW"
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "100",
+          "TINA4_RATE_WINDOW": "1e2"
+        },
+        "error_names": "TINA4_RATE_WINDOW"
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "100",
+          "TINA4_RATE_WINDOW": "Infinity"
+        },
+        "error_names": "TINA4_RATE_WINDOW"
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "100",
+          "TINA4_RATE_WINDOW": "NaN"
+        },
+        "error_names": "TINA4_RATE_WINDOW"
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT": "100",
+          "TINA4_RATE_WINDOW": ".5"
+        },
+        "error_names": "TINA4_RATE_WINDOW"
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT_URL": "memcached://127.0.0.1:11211"
+        },
+        "error_names": "TINA4_RATE_LIMIT_URL"
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT_URL": "ftp://example.com"
+        },
+        "error_names": "TINA4_RATE_LIMIT_URL"
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT_URL": "redis://"
+        },
+        "error_names": "TINA4_RATE_LIMIT_URL"
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT_URL": "redis://cache:notaport/0"
+        },
+        "error_names": "TINA4_RATE_LIMIT_URL"
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT_URL": "redis://cache:6379/x"
+        },
+        "error_names": "TINA4_RATE_LIMIT_URL"
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT_URL": "memory://elsewhere"
+        },
+        "error_names": "TINA4_RATE_LIMIT_URL"
+      },
+      {
+        "env": {
+          "TINA4_RATE_LIMIT_URL": "cache:6379"
+        },
+        "error_names": "TINA4_RATE_LIMIT_URL"
+      }
+    ],
+    "trusted_proxies": [
+      {
+        "raw": "",
+        "expect": []
+      },
+      {
+        "raw": "   ",
+        "expect": []
+      },
+      {
+        "raw": "[]",
+        "expect": []
+      },
+      {
+        "raw": "10.0.0.0/8, 192.168.1.5, ::1, fd00::/8",
+        "expect": [
+          "10.0.0.0/8",
+          "192.168.1.5/32",
+          "::1/128",
+          "fd00::/8"
+        ]
+      },
+      {
+        "raw": "[\"10.42.0.0/16\", \"fd00:42::/64\"]",
+        "expect": [
+          "10.42.0.0/16",
+          "fd00:42::/64"
+        ]
+      },
+      {
+        "raw": "::ffff:10.0.0.1",
+        "expect": [
+          "10.0.0.1/32"
+        ]
+      },
+      {
+        "raw": "2001:DB8:0:0:0:0:0:0/32",
+        "expect": [
+          "2001:db8::/32"
+        ]
+      },
+      {
+        "raw": "127.0.0.1/32",
+        "expect": [
+          "127.0.0.1/32"
+        ]
+      },
+      {
+        "raw": "0.0.0.0/0",
+        "expect": [
+          "0.0.0.0/0"
+        ]
+      },
+      {
+        "raw": "not-an-ip",
+        "error_names": "TINA4_TRUSTED_PROXIES"
+      },
+      {
+        "raw": "10.0.0.0/33",
+        "error_names": "TINA4_TRUSTED_PROXIES"
+      },
+      {
+        "raw": "10.0.0.0/",
+        "error_names": "TINA4_TRUSTED_PROXIES"
+      },
+      {
+        "raw": "10.0.0.1,,10.0.0.2",
+        "error_names": "TINA4_TRUSTED_PROXIES"
+      },
+      {
+        "raw": "10.0.0.1,",
+        "error_names": "TINA4_TRUSTED_PROXIES"
+      },
+      {
+        "raw": "10.0.0.1:8080",
+        "error_names": "TINA4_TRUSTED_PROXIES"
+      },
+      {
+        "raw": "[::1]",
+        "error_names": "TINA4_TRUSTED_PROXIES"
+      },
+      {
+        "raw": "fe80::1%eth0",
+        "error_names": "TINA4_TRUSTED_PROXIES"
+      },
+      {
+        "raw": "10.0.0.5/8",
+        "expect": [
+          "10.0.0.0/8"
+        ]
+      },
+      {
+        "raw": "127.0.0.1/8, 192.168.1.77/24",
+        "expect": [
+          "127.0.0.0/8",
+          "192.168.1.0/24"
+        ]
+      },
+      {
+        "raw": "10.0.0.1, [\"10.0.0.2\"]",
+        "error_names": "TINA4_TRUSTED_PROXIES"
+      },
+      {
+        "raw": "[\"10.0.0.1\"], 10.0.0.2",
+        "error_names": "TINA4_TRUSTED_PROXIES"
+      },
+      {
+        "raw": "010.0.0.1",
+        "error_names": "TINA4_TRUSTED_PROXIES"
+      },
+      {
+        "raw": "10.0.0.0/8 10.0.0.1",
+        "error_names": "TINA4_TRUSTED_PROXIES"
+      },
+      {
+        "raw": "[\"10.0.0.1\", 5]",
+        "error_names": "TINA4_TRUSTED_PROXIES"
+      },
+      {
+        "raw": "[\"10.0.0.1\"",
+        "error_names": "TINA4_TRUSTED_PROXIES"
+      },
+      {
+        "raw": "[\"\"]",
+        "error_names": "TINA4_TRUSTED_PROXIES"
+      },
+      {
+        "raw": "localhost",
+        "error_names": "TINA4_TRUSTED_PROXIES"
+      }
+    ],
+    "topology": [
+      {
+        "enabled": true,
+        "url": "memory://",
+        "workers": 1,
+        "ok": true
+      },
+      {
+        "enabled": true,
+        "url": "memory://",
+        "workers": 4,
+        "error_names": "TINA4_RATE_LIMIT_URL"
+      },
+      {
+        "enabled": false,
+        "url": "memory://",
+        "workers": 4,
+        "ok": true
+      },
+      {
+        "enabled": true,
+        "url": "redis://cache:6379/0",
+        "workers": 4,
+        "ok": true
+      }
+    ],
+    "identity": [
+      {
+        "trusted": "",
+        "peer": "203.0.113.9",
+        "headers": {
+          "x-forwarded-for": "198.51.100.2"
+        },
+        "key": "ip:203.0.113.9",
+        "why": "An untrusted peer's forwarding headers are ignored."
+      },
+      {
+        "trusted": "10.0.0.0/8",
+        "peer": "10.0.0.1",
+        "headers": {
+          "x-forwarded-for": "198.51.100.2"
+        },
+        "key": "ip:198.51.100.2",
+        "why": "A trusted peer's single hop is the client."
+      },
+      {
+        "trusted": "10.0.0.0/8",
+        "peer": "10.0.0.1",
+        "headers": {
+          "x-forwarded-for": "198.51.100.2, 10.0.0.7"
+        },
+        "key": "ip:198.51.100.2",
+        "why": "The rightmost hop that is not a trusted proxy wins."
+      },
+      {
+        "trusted": "10.0.0.0/8",
+        "peer": "10.0.0.1",
+        "headers": {
+          "x-forwarded-for": "203.0.113.50, 198.51.100.2"
+        },
+        "key": "ip:198.51.100.2",
+        "why": "A client-prepended hop cannot choose the bucket."
+      },
+      {
+        "trusted": "10.0.0.0/8",
+        "peer": "10.0.0.1",
+        "headers": {
+          "x-forwarded-for": " 198.51.100.2 "
+        },
+        "key": "ip:198.51.100.2",
+        "why": "Blanks around a member are trimmed."
+      },
+      {
+        "trusted": "10.0.0.0/8",
+        "peer": "10.0.0.1",
+        "headers": {
+          "x-forwarded-for": "10.0.0.7, 10.0.0.8"
+        },
+        "key": "ip:10.0.0.7",
+        "why": "When every hop is trusted the leftmost valid address is used."
+      },
+      {
+        "trusted": "10.0.0.0/8",
+        "peer": "10.0.0.1",
+        "headers": {
+          "x-forwarded-for": "198.51.100.2,not-an-ip"
+        },
+        "key": "ip:10.0.0.1",
+        "why": "One malformed member invalidates the whole chain; the peer is used."
+      },
+      {
+        "trusted": "10.0.0.0/8",
+        "peer": "10.0.0.1",
+        "headers": {
+          "x-forwarded-for": "198.51.100.2:443"
+        },
+        "key": "ip:10.0.0.1",
+        "why": "A port is malformed."
+      },
+      {
+        "trusted": "10.0.0.0/8",
+        "peer": "10.0.0.1",
+        "headers": {
+          "x-forwarded-for": "198.51.100.2,,10.0.0.7"
+        },
+        "key": "ip:10.0.0.1",
+        "why": "An empty member is malformed."
+      },
+      {
+        "trusted": "10.0.0.0/8",
+        "peer": "10.0.0.1",
+        "headers": {
+          "x-forwarded-for": "[2001:db8::1]"
+        },
+        "key": "ip:10.0.0.1",
+        "why": "A bracketed address is malformed."
+      },
+      {
+        "trusted": "10.0.0.0/8",
+        "peer": "10.0.0.1",
+        "headers": {
+          "x-forwarded-for": "fe80::1%eth0"
+        },
+        "key": "ip:10.0.0.1",
+        "why": "A zone id is malformed."
+      },
+      {
+        "trusted": "10.0.0.0/8",
+        "peer": "10.0.0.1",
+        "headers": {
+          "x-forwarded-for": "localhost"
+        },
+        "key": "ip:10.0.0.1",
+        "why": "A hostname is malformed."
+      },
+      {
+        "trusted": "10.0.0.0/8",
+        "peer": "10.0.0.1",
+        "headers": {
+          "x-forwarded-for": "010.0.0.1"
+        },
+        "key": "ip:10.0.0.1",
+        "why": "A zero-padded octet is ambiguous and malformed."
+      },
+      {
+        "trusted": "10.0.0.0/8",
+        "peer": "10.0.0.1",
+        "headers": {
+          "x-forwarded-for": "::ffff:198.51.100.2"
+        },
+        "key": "ip:198.51.100.2",
+        "why": "An IPv4-mapped IPv6 address keys as its IPv4 form."
+      },
+      {
+        "trusted": "10.0.0.0/8",
+        "peer": "10.0.0.1",
+        "headers": {
+          "x-forwarded-for": "2001:DB8:0:0:0:0:0:1"
+        },
+        "key": "ip:2001:db8::1",
+        "why": "IPv6 keys in its canonical compressed lower-case form."
+      },
+      {
+        "trusted": "10.0.0.0/8",
+        "peer": "10.0.0.1",
+        "headers": {
+          "x-real-ip": "198.51.100.3"
+        },
+        "key": "ip:198.51.100.3",
+        "why": "With no X-Forwarded-For a single valid X-Real-IP is used."
+      },
+      {
+        "trusted": "10.0.0.0/8",
+        "peer": "10.0.0.1",
+        "headers": {
+          "x-real-ip": "198.51.100.3, 198.51.100.4"
+        },
+        "key": "ip:10.0.0.1",
+        "why": "A list in X-Real-IP is a duplicate and falls back to the peer."
+      },
+      {
+        "trusted": "10.0.0.0/8",
+        "peer": "10.0.0.1",
+        "headers": {
+          "x-real-ip": "garbage"
+        },
+        "key": "ip:10.0.0.1",
+        "why": "An invalid X-Real-IP falls back to the peer."
+      },
+      {
+        "trusted": "10.0.0.0/8",
+        "peer": "10.0.0.1",
+        "headers": {
+          "x-forwarded-for": "bad",
+          "x-real-ip": "198.51.100.3"
+        },
+        "key": "ip:10.0.0.1",
+        "why": "A present but malformed X-Forwarded-For is not rescued by X-Real-IP."
+      },
+      {
+        "trusted": "10.0.0.0/8",
+        "peer": "10.0.0.1",
+        "headers": {
+          "x-forwarded-for": ""
+        },
+        "key": "ip:10.0.0.1",
+        "why": "An empty X-Forwarded-For is absent."
+      },
+      {
+        "trusted": "",
+        "peer": "::ffff:203.0.113.9",
+        "headers": {},
+        "key": "ip:203.0.113.9",
+        "why": "A mapped socket peer is unmapped."
+      },
+      {
+        "trusted": "",
+        "peer": "::1",
+        "headers": {},
+        "key": "ip:::1",
+        "why": "An IPv6 peer keys canonically."
+      },
+      {
+        "trusted": "",
+        "peer": "",
+        "headers": {},
+        "key": "ip:unknown",
+        "why": "An unavailable peer is one stable sentinel, never header text."
+      },
+      {
+        "trusted": "::1",
+        "peer": "::ffff:127.0.0.1",
+        "headers": {
+          "x-forwarded-for": "198.51.100.2"
+        },
+        "key": "ip:127.0.0.1",
+        "why": "A peer only trusted in another spelling is matched after canonicalising, and ::1 does not cover 127.0.0.1."
+      },
+      {
+        "trusted": "127.0.0.1",
+        "peer": "::ffff:127.0.0.1",
+        "headers": {
+          "x-forwarded-for": "198.51.100.2"
+        },
+        "key": "ip:198.51.100.2",
+        "why": "A mapped peer matches its IPv4 trusted entry."
+      }
+    ],
+    "classification": [
+      {
+        "method": "GET",
+        "path": "/__health",
+        "headers": {},
+        "counts": false,
+        "why": "The canonical health path never counts and gets no rate headers."
+      },
+      {
+        "method": "GET",
+        "path": "/health",
+        "headers": {},
+        "counts": false,
+        "why": "The permanent health alias never counts."
+      },
+      {
+        "method": "GET",
+        "path": "/__ready",
+        "headers": {},
+        "counts": false,
+        "why": "The canonical readiness path never counts."
+      },
+      {
+        "method": "GET",
+        "path": "/ready",
+        "headers": {},
+        "counts": false,
+        "why": "The permanent readiness alias never counts."
+      },
+      {
+        "method": "HEAD",
+        "path": "/__health",
+        "headers": {},
+        "counts": false,
+        "why": "HEAD on a probe never counts."
+      },
+      {
+        "method": "OPTIONS",
+        "path": "/rl/page",
+        "headers": {
+          "origin": "https://app.example",
+          "access-control-request-method": "POST"
+        },
+        "counts": false,
+        "why": "A valid CORS preflight never counts."
+      },
+      {
+        "method": "OPTIONS",
+        "path": "/rl/page",
+        "headers": {},
+        "counts": true,
+        "why": "A bare OPTIONS is an ordinary request and counts."
+      },
+      {
+        "method": "OPTIONS",
+        "path": "/rl/page",
+        "headers": {
+          "origin": "https://app.example"
+        },
+        "counts": true,
+        "why": "OPTIONS with an Origin but no Access-Control-Request-Method is not a preflight and counts."
+      },
+      {
+        "method": "GET",
+        "path": "/rl/page",
+        "headers": {},
+        "counts": true,
+        "why": "An application route counts."
+      },
+      {
+        "method": "HEAD",
+        "path": "/rl/page",
+        "headers": {},
+        "counts": true,
+        "why": "HEAD counts."
+      },
+      {
+        "method": "GET",
+        "path": "/rl/no-such-route",
+        "headers": {},
+        "counts": true,
+        "why": "A 404 counts."
+      },
+      {
+        "method": "POST",
+        "path": "/rl/secured",
+        "headers": {},
+        "counts": true,
+        "why": "A failed auth counts: the limiter runs before the auth gate."
+      },
+      {
+        "method": "GET",
+        "path": "/__health/extra",
+        "headers": {},
+        "counts": true,
+        "why": "Only the exact probe path bypasses; a look-alike counts."
+      }
+    ],
+    "bucket": [
+      {
+        "name": "a fresh bucket allows the limit then denies",
+        "rule": "Capacity is the limit; the fourth request in the same instant is refused and told to retry in window/limit seconds.",
+        "limit": 3,
+        "window": 60,
+        "events": [
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 100.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 2,
+              "reset": 1786363020,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 100.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 1,
+              "reset": 1786363040,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 100.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 0,
+              "reset": 1786363060,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 100.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": false,
+              "remaining": 0,
+              "reset": 1786363060,
+              "retry_after": 20
+            }
+          }
+        ]
+      },
+      {
+        "name": "a rejected attempt consumes no token",
+        "rule": "Hammering while refused never extends the block: the next token arrives exactly window/limit seconds after the bucket emptied.",
+        "limit": 3,
+        "window": 60,
+        "events": [
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 100.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 2,
+              "reset": 1786363020,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 100.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 1,
+              "reset": 1786363040,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 100.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 0,
+              "reset": 1786363060,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 101.0,
+            "epoch": 1786363001.0,
+            "expect": {
+              "allowed": false,
+              "remaining": 0,
+              "reset": 1786363060,
+              "retry_after": 19
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 105.0,
+            "epoch": 1786363005.0,
+            "expect": {
+              "allowed": false,
+              "remaining": 0,
+              "reset": 1786363060,
+              "retry_after": 15
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 110.0,
+            "epoch": 1786363010.0,
+            "expect": {
+              "allowed": false,
+              "remaining": 0,
+              "reset": 1786363060,
+              "retry_after": 10
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 119.5,
+            "epoch": 1786363019.5,
+            "expect": {
+              "allowed": false,
+              "remaining": 0,
+              "reset": 1786363060,
+              "retry_after": 1
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 120.0,
+            "epoch": 1786363020.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 0,
+              "reset": 1786363080,
+              "retry_after": 0
+            }
+          }
+        ]
+      },
+      {
+        "name": "the refill boundary is exact",
+        "rule": "1ms short of a whole token is refused with Retry-After 1; at the whole token it is allowed.",
+        "limit": 2,
+        "window": 10,
+        "events": [
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 0.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 1,
+              "reset": 1786363005,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 0.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 0,
+              "reset": 1786363010,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 4.999,
+            "epoch": 1786363004.999,
+            "expect": {
+              "allowed": false,
+              "remaining": 0,
+              "reset": 1786363010,
+              "retry_after": 1
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 5.0,
+            "epoch": 1786363005.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 0,
+              "reset": 1786363015,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 5.0,
+            "epoch": 1786363005.0,
+            "expect": {
+              "allowed": false,
+              "remaining": 0,
+              "reset": 1786363015,
+              "retry_after": 5
+            }
+          }
+        ]
+      },
+      {
+        "name": "a fractional window refills at limit per window",
+        "rule": "TINA4_RATE_WINDOW=0.5 with a limit of 4 refills 8 tokens a second.",
+        "limit": 4,
+        "window": 0.5,
+        "events": [
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 10.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 3,
+              "reset": 1786363001,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 10.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 2,
+              "reset": 1786363001,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 10.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 1,
+              "reset": 1786363001,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 10.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 0,
+              "reset": 1786363001,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 10.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": false,
+              "remaining": 0,
+              "reset": 1786363001,
+              "retry_after": 1
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 10.125,
+            "epoch": 1786363000.125,
+            "expect": {
+              "allowed": true,
+              "remaining": 0,
+              "reset": 1786363001,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 10.125,
+            "epoch": 1786363000.125,
+            "expect": {
+              "allowed": false,
+              "remaining": 0,
+              "reset": 1786363001,
+              "retry_after": 1
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 20.0,
+            "epoch": 1786363010.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 3,
+              "reset": 1786363011,
+              "retry_after": 0
+            }
+          }
+        ]
+      },
+      {
+        "name": "refill never exceeds the limit",
+        "rule": "An idle bucket holds at most limit tokens however long it waits.",
+        "limit": 2,
+        "window": 60,
+        "events": [
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 0.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 1,
+              "reset": 1786363030,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 0.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 0,
+              "reset": 1786363060,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 100000.0,
+            "epoch": 1786463000.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 1,
+              "reset": 1786463030,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 100000.0,
+            "epoch": 1786463000.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 0,
+              "reset": 1786463060,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 100000.0,
+            "epoch": 1786463000.0,
+            "expect": {
+              "allowed": false,
+              "remaining": 0,
+              "reset": 1786463060,
+              "retry_after": 30
+            }
+          }
+        ]
+      },
+      {
+        "name": "a wall clock jump changes only the reset epoch",
+        "rule": "Refill uses the monotonic clock; the epoch only serializes X-RateLimit-Reset, so a wall clock stepped back an hour neither creates nor removes capacity.",
+        "limit": 2,
+        "window": 60,
+        "events": [
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 50.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 1,
+              "reset": 1786363030,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 50.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 0,
+              "reset": 1786363060,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 51.0,
+            "epoch": 1786359400.0,
+            "expect": {
+              "allowed": false,
+              "remaining": 0,
+              "reset": 1786359459,
+              "retry_after": 29
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 80.0,
+            "epoch": 1786359429.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 0,
+              "reset": 1786359489,
+              "retry_after": 0
+            }
+          }
+        ]
+      },
+      {
+        "name": "a monotonic clock that goes backwards adds nothing",
+        "rule": "elapsed is clamped at zero.",
+        "limit": 2,
+        "window": 60,
+        "events": [
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 50.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 1,
+              "reset": 1786363030,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 50.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 0,
+              "reset": 1786363060,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 40.0,
+            "epoch": 1786363001.0,
+            "expect": {
+              "allowed": false,
+              "remaining": 0,
+              "reset": 1786363061,
+              "retry_after": 30
+            }
+          }
+        ]
+      },
+      {
+        "name": "buckets are per key",
+        "rule": "Two clients never share a bucket.",
+        "limit": 1,
+        "window": 60,
+        "events": [
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 0.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 0,
+              "reset": 1786363060,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:198.51.100.2",
+            "mono": 0.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 0,
+              "reset": 1786363060,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 0.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": false,
+              "remaining": 0,
+              "reset": 1786363060,
+              "retry_after": 60
+            }
+          },
+          {
+            "key": "ip:198.51.100.2",
+            "mono": 0.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": false,
+              "remaining": 0,
+              "reset": 1786363060,
+              "retry_after": 60
+            }
+          }
+        ]
+      },
+      {
+        "name": "a generated adversarial sequence replays exactly",
+        "rule": "Sixty irregular events on two keys with a fractional refill rate and a wall-clock step; seed 49. Replayed through the real store, not a copy of this table.",
+        "limit": 5,
+        "window": 7,
+        "events": [
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1000.0,
+            "epoch": 1786363000.0,
+            "expect": {
+              "allowed": true,
+              "remaining": 4,
+              "reset": 1786363002,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1002.5,
+            "epoch": 1786363002.5,
+            "expect": {
+              "allowed": true,
+              "remaining": 4,
+              "reset": 1786363004,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1002.833333,
+            "epoch": 1786363002.833333,
+            "expect": {
+              "allowed": true,
+              "remaining": 4,
+              "reset": 1786363005,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1002.833333,
+            "epoch": 1786363002.833333,
+            "expect": {
+              "allowed": true,
+              "remaining": 3,
+              "reset": 1786363006,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1002.833333,
+            "epoch": 1786363002.833333,
+            "expect": {
+              "allowed": true,
+              "remaining": 3,
+              "reset": 1786363006,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1003.083333,
+            "epoch": 1786363003.083333,
+            "expect": {
+              "allowed": true,
+              "remaining": 2,
+              "reset": 1786363007,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1010.083333,
+            "epoch": 1786363010.083333,
+            "expect": {
+              "allowed": true,
+              "remaining": 4,
+              "reset": 1786363012,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1010.083333,
+            "epoch": 1786363010.083333,
+            "expect": {
+              "allowed": true,
+              "remaining": 3,
+              "reset": 1786363013,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1010.083333,
+            "epoch": 1786363010.083333,
+            "expect": {
+              "allowed": true,
+              "remaining": 2,
+              "reset": 1786363015,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1010.084333,
+            "epoch": 1786363010.084333,
+            "expect": {
+              "allowed": true,
+              "remaining": 1,
+              "reset": 1786363016,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1010.334333,
+            "epoch": 1786363010.334333,
+            "expect": {
+              "allowed": true,
+              "remaining": 0,
+              "reset": 1786363018,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1010.667667,
+            "epoch": 1786363010.667666,
+            "expect": {
+              "allowed": true,
+              "remaining": 4,
+              "reset": 1786363013,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1010.667667,
+            "epoch": 1786363010.667666,
+            "expect": {
+              "allowed": true,
+              "remaining": 3,
+              "reset": 1786363014,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1010.667667,
+            "epoch": 1786363010.667666,
+            "expect": {
+              "allowed": true,
+              "remaining": 2,
+              "reset": 1786363015,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1013.167667,
+            "epoch": 1786363013.167666,
+            "expect": {
+              "allowed": true,
+              "remaining": 1,
+              "reset": 1786363019,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1015.667667,
+            "epoch": 1786363015.667666,
+            "expect": {
+              "allowed": true,
+              "remaining": 4,
+              "reset": 1786363018,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1016.001,
+            "epoch": 1786363016.001,
+            "expect": {
+              "allowed": true,
+              "remaining": 3,
+              "reset": 1786363019,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1018.501,
+            "epoch": 1786363018.501,
+            "expect": {
+              "allowed": true,
+              "remaining": 4,
+              "reset": 1786363020,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1018.501,
+            "epoch": 1786363018.501,
+            "expect": {
+              "allowed": true,
+              "remaining": 3,
+              "reset": 1786363022,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1021.001,
+            "epoch": 1786363021.001,
+            "expect": {
+              "allowed": true,
+              "remaining": 3,
+              "reset": 1786363023,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1021.001,
+            "epoch": 1786363021.001,
+            "expect": {
+              "allowed": true,
+              "remaining": 2,
+              "reset": 1786363025,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1021.002,
+            "epoch": 1786363021.002,
+            "expect": {
+              "allowed": true,
+              "remaining": 1,
+              "reset": 1786363026,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1021.002,
+            "epoch": 1786363021.002,
+            "expect": {
+              "allowed": true,
+              "remaining": 0,
+              "reset": 1786363027,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1021.252,
+            "epoch": 1786363021.252,
+            "expect": {
+              "allowed": false,
+              "remaining": 0,
+              "reset": 1786363027,
+              "retry_after": 1
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1021.252,
+            "epoch": 1786363021.252,
+            "expect": {
+              "allowed": true,
+              "remaining": 4,
+              "reset": 1786363023,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1021.252,
+            "epoch": 1786363021.252,
+            "expect": {
+              "allowed": true,
+              "remaining": 3,
+              "reset": 1786363025,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1021.253,
+            "epoch": 1786363021.253,
+            "expect": {
+              "allowed": true,
+              "remaining": 2,
+              "reset": 1786363026,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1021.503,
+            "epoch": 1786363021.503,
+            "expect": {
+              "allowed": true,
+              "remaining": 0,
+              "reset": 1786363029,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1024.003,
+            "epoch": 1786363024.003,
+            "expect": {
+              "allowed": true,
+              "remaining": 0,
+              "reset": 1786363030,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1031.003,
+            "epoch": 1786363031.003,
+            "expect": {
+              "allowed": true,
+              "remaining": 4,
+              "reset": 1786363033,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1038.003,
+            "epoch": 1786362918.003,
+            "expect": {
+              "allowed": true,
+              "remaining": 4,
+              "reset": 1786362920,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1038.253,
+            "epoch": 1786362918.253,
+            "expect": {
+              "allowed": true,
+              "remaining": 4,
+              "reset": 1786362920,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1038.253,
+            "epoch": 1786362918.253,
+            "expect": {
+              "allowed": true,
+              "remaining": 3,
+              "reset": 1786362921,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1038.253,
+            "epoch": 1786362918.253,
+            "expect": {
+              "allowed": true,
+              "remaining": 2,
+              "reset": 1786362923,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1038.253,
+            "epoch": 1786362918.253,
+            "expect": {
+              "allowed": true,
+              "remaining": 1,
+              "reset": 1786362924,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1038.253,
+            "epoch": 1786362918.253,
+            "expect": {
+              "allowed": true,
+              "remaining": 0,
+              "reset": 1786362926,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1038.253,
+            "epoch": 1786362918.253,
+            "expect": {
+              "allowed": false,
+              "remaining": 0,
+              "reset": 1786362926,
+              "retry_after": 2
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1038.586333,
+            "epoch": 1786362918.586333,
+            "expect": {
+              "allowed": true,
+              "remaining": 3,
+              "reset": 1786362922,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1038.586333,
+            "epoch": 1786362918.586333,
+            "expect": {
+              "allowed": false,
+              "remaining": 0,
+              "reset": 1786362926,
+              "retry_after": 1
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1038.919667,
+            "epoch": 1786362918.919666,
+            "expect": {
+              "allowed": false,
+              "remaining": 0,
+              "reset": 1786362926,
+              "retry_after": 1
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1045.919667,
+            "epoch": 1786362925.919666,
+            "expect": {
+              "allowed": true,
+              "remaining": 4,
+              "reset": 1786362928,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1048.419667,
+            "epoch": 1786362928.419666,
+            "expect": {
+              "allowed": true,
+              "remaining": 4,
+              "reset": 1786362930,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1055.419667,
+            "epoch": 1786362935.419666,
+            "expect": {
+              "allowed": true,
+              "remaining": 4,
+              "reset": 1786362937,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1055.669667,
+            "epoch": 1786362935.669666,
+            "expect": {
+              "allowed": true,
+              "remaining": 3,
+              "reset": 1786362939,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1056.003,
+            "epoch": 1786362936.002999,
+            "expect": {
+              "allowed": true,
+              "remaining": 2,
+              "reset": 1786362940,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1056.003,
+            "epoch": 1786362936.002999,
+            "expect": {
+              "allowed": true,
+              "remaining": 4,
+              "reset": 1786362938,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1058.503,
+            "epoch": 1786362938.502999,
+            "expect": {
+              "allowed": true,
+              "remaining": 3,
+              "reset": 1786362942,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1065.503,
+            "epoch": 1786362945.502999,
+            "expect": {
+              "allowed": true,
+              "remaining": 4,
+              "reset": 1786362947,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1065.503,
+            "epoch": 1786362945.502999,
+            "expect": {
+              "allowed": true,
+              "remaining": 3,
+              "reset": 1786362949,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1065.503,
+            "epoch": 1786362945.502999,
+            "expect": {
+              "allowed": true,
+              "remaining": 2,
+              "reset": 1786362950,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1065.504,
+            "epoch": 1786362945.503999,
+            "expect": {
+              "allowed": true,
+              "remaining": 4,
+              "reset": 1786362947,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1068.004,
+            "epoch": 1786362948.003999,
+            "expect": {
+              "allowed": true,
+              "remaining": 4,
+              "reset": 1786362950,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1068.004,
+            "epoch": 1786362948.003999,
+            "expect": {
+              "allowed": true,
+              "remaining": 2,
+              "reset": 1786362952,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1068.004,
+            "epoch": 1786362948.003999,
+            "expect": {
+              "allowed": true,
+              "remaining": 1,
+              "reset": 1786362953,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1068.004,
+            "epoch": 1786362948.003999,
+            "expect": {
+              "allowed": true,
+              "remaining": 3,
+              "reset": 1786362951,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1068.337333,
+            "epoch": 1786362948.337332,
+            "expect": {
+              "allowed": true,
+              "remaining": 2,
+              "reset": 1786362953,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1068.337333,
+            "epoch": 1786362948.337332,
+            "expect": {
+              "allowed": true,
+              "remaining": 1,
+              "reset": 1786362954,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:2001:db8::1",
+            "mono": 1068.587333,
+            "epoch": 1786362948.587332,
+            "expect": {
+              "allowed": true,
+              "remaining": 1,
+              "reset": 1786362954,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1071.087333,
+            "epoch": 1786362951.087332,
+            "expect": {
+              "allowed": true,
+              "remaining": 2,
+              "reset": 1786362956,
+              "retry_after": 0
+            }
+          },
+          {
+            "key": "ip:203.0.113.9",
+            "mono": 1071.337333,
+            "epoch": 1786362951.337332,
+            "expect": {
+              "allowed": true,
+              "remaining": 1,
+              "reset": 1786362957,
+              "retry_after": 0
+            }
+          }
+        ]
+      }
+    ],
+    "wire": {
+      "allowed_headers": [
+        "X-RateLimit-Limit",
+        "X-RateLimit-Remaining",
+        "X-RateLimit-Reset"
+      ],
+      "denied": {
+        "status": 429,
+        "content_type_media": "application/json",
+        "headers": {
+          "Cache-Control": "no-store",
+          "Retry-After": "<retry_after>",
+          "X-RateLimit-Limit": "<limit>",
+          "X-RateLimit-Remaining": "0",
+          "X-RateLimit-Reset": "<reset>"
+        },
+        "body_template": "{\"error\":\"Too Many Requests\",\"status\":429,\"retry_after\":<retry_after>}",
+        "example": {
+          "limit": 100,
+          "retry_after": 17,
+          "reset": 1786363000,
+          "body": "{\"error\":\"Too Many Requests\",\"status\":429,\"retry_after\":17}"
+        }
+      },
+      "rules": [
+        "All numbers are base-10 integers.",
+        "X-RateLimit-Reset is absolute Unix seconds: the epoch at which the bucket is full again.",
+        "Retry-After equals the JSON retry_after.",
+        "Health/readiness, a valid preflight and a disabled limiter emit no X-RateLimit-* header.",
+        "While enabled the X-RateLimit-* headers are framework-owned: a route cannot overwrite or remove them.",
+        "HEAD gets the same status and headers and no body.",
+        "An allowed Origin gets its CORS headers on a 429 too."
+      ]
+    }
+  },
+  "invariants": [
+    {
+      "id": "off-by-default",
+      "adr": "ADR-0049",
+      "rule": "With TINA4_RATE_LIMIT unset, empty or an off value, a real server limits nothing: no request is refused with 429 and no response carries an X-RateLimit-* header.",
+      "why": "The 2026-12-08 amendment: behind a proxy with no trusted proxies every visitor shares one address, so an always-on limiter would throttle a whole site.",
+      "cases": [
+        "the limiter is off by default",
+        "an off value keeps the limiter off"
+      ]
+    },
+    {
+      "id": "policy-vectors",
+      "adr": "ADR-0049",
+      "rule": "Every vectors.config entry resolves to exactly its expected enabled/limit/window/url, or stops startup with an error that names the listed setting. true/on/yes turns the limiter on at 240 per 60 seconds; a positive safe integer is the limit; the window is a finite decimal greater than zero and is validated even while limiting is off.",
+      "why": "Invalid values used to produce fallback, denial, a crash and NaN across the four ports.",
+      "cases": [
+        "config vectors resolve",
+        "true turns the limiter on at 240 per 60 seconds"
+      ]
+    },
+    {
+      "id": "invalid-config-fails-startup",
+      "adr": "ADR-0049",
+      "rule": "A real server started with an invalid TINA4_RATE_LIMIT, TINA4_RATE_WINDOW, TINA4_RATE_LIMIT_URL or TINA4_TRUSTED_PROXIES never accepts a connection; the error names the setting.",
+      "why": "Supersedes ADR-0019's skip-and-log: a declaration the engineer expects to work fails loudly.",
+      "cases": [
+        "a real server refuses to boot on an invalid limit",
+        "a malformed trusted proxy entry stops the server"
+      ]
+    },
+    {
+      "id": "trusted-proxy-vectors",
+      "adr": "ADR-0049",
+      "rule": "Every vectors.trusted_proxies entry parses to exactly its canonical network list (address/prefix, IPv4-mapped unmapped, IPv6 compressed lower case), or fails naming TINA4_TRUSTED_PROXIES. Accepted forms: a comma list, or a JSON array of strings. A CIDR with host bits set names its network (10.0.0.5/8 is 10.0.0.0/8). Empty members, ports, brackets, zone ids, hostnames, zero-padded octets, out-of-range prefixes and a value that mixes the two forms are refused.",
+      "why": "A silently skipped entry leaves a real proxy untrusted, which looks like the whole site over-limiting.",
+      "cases": [
+        "trusted proxy vectors resolve"
+      ]
+    },
+    {
+      "id": "client-identity-vectors",
+      "adr": "ADR-0049",
+      "rule": "Every vectors.identity entry resolves to exactly its key. A malformed forwarded chain is ignored as a whole and the socket peer is used.",
+      "why": "A malformed address from a trusted proxy used to become the bucket key in all four ports.",
+      "cases": [
+        "client identity vectors resolve",
+        "a malformed forwarded chain cannot choose a bucket"
+      ]
+    },
+    {
+      "id": "token-bucket-vectors",
+      "adr": "ADR-0049",
+      "rule": "Every vectors.bucket sequence replays through the port's real memory store with exactly the expected allowed/remaining/reset/retry_after per event, following the algorithm steps.",
+      "why": "One algorithm, one rounding, one refill boundary in all four.",
+      "cases": [
+        "token bucket vectors replay",
+        "a rejected attempt consumes no token"
+      ]
+    },
+    {
+      "id": "probes-and-preflight-bypass",
+      "adr": "ADR-0049",
+      "rule": "Over a real socket with the limiter on: every vectors.classification entry with counts=false never consumes and carries no rate header even after the bucket is empty; every entry with counts=true consumes one token.",
+      "why": "A limiter in front of the probes let a busy app get a healthy container restarted.",
+      "cases": [
+        "classification vectors over a real server",
+        "health and readiness never count"
+      ]
+    },
+    {
+      "id": "wire-429",
+      "adr": "ADR-0049",
+      "rule": "The refusal is status 429, media type application/json, Cache-Control: no-store, Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining 0 and an absolute X-RateLimit-Reset, with the exact compact body of vectors.wire.denied; HEAD gets no body; an allowed Origin gets its CORS headers.",
+      "why": "RFC 6585 s4: a 429 must not be stored; the four bodies differed.",
+      "cases": [
+        "the 429 has exact bytes and headers",
+        "a head 429 has no body",
+        "the 429 carries cors for an allowed origin"
+      ]
+    },
+    {
+      "id": "allowed-headers-framework-owned",
+      "adr": "ADR-0049",
+      "rule": "An allowed response carries X-RateLimit-Limit, X-RateLimit-Remaining and an absolute X-RateLimit-Reset, and a route that sets those headers itself does not change what goes on the wire.",
+      "why": "The ports disagreed on reset (duration vs epoch) and on who owned the headers.",
+      "cases": [
+        "allowed responses carry an absolute reset",
+        "a route cannot overwrite the rate headers"
+      ]
+    },
+    {
+      "id": "memory-multi-worker-fails",
+      "adr": "ADR-0049",
+      "rule": "Every vectors.topology entry holds: limiting on with memory:// and more than one worker stops startup naming TINA4_RATE_LIMIT_URL; off, or a shared provider, starts.",
+      "why": "Process-local memory multiplied the advertised quota by the worker count.",
+      "cases": [
+        "topology vectors resolve"
+      ]
+    },
+    {
+      "id": "shared-provider-redis",
+      "adr": "ADR-0049",
+      "rule": "With TINA4_RATE_LIMIT_URL pointing at the lab's real Redis (and Valkey), two independent coordinators share one quota, the stored key is '<prefix>:<key>', and N concurrent consumes on a limit of L allow exactly L.",
+      "why": "A shared deployment needs one atomic quota, not one per worker.",
+      "cases": [
+        "two coordinators share one redis quota",
+        "concurrent consumes never exceed the limit",
+        "valkey shares a quota too"
+      ]
+    },
+    {
+      "id": "provider-startup-validation",
+      "adr": "ADR-0049",
+      "rule": "With limiting on, an unreachable provider stops startup naming TINA4_RATE_LIMIT_URL, and the password in the URL appears in no error or log line; a password-protected Redis is reached with the URL's credentials.",
+      "why": "Unknown or unavailable providers fail startup; secrets are redacted.",
+      "cases": [
+        "an unreachable provider stops startup",
+        "the provider password never appears in errors",
+        "a password protected redis is used with the url credentials"
+      ]
+    },
+    {
+      "id": "provider-outage-fails-open",
+      "adr": "ADR-0049",
+      "rule": "When the provider becomes unreachable after startup the request is allowed (no 429, no rate headers), a bounded error is logged, and the limiter reports itself degraded until the provider answers again; it never falls back to process memory.",
+      "why": "The limiter must never cause an outage, and silently switching to memory changes the quota.",
+      "cases": [
+        "a provider outage fails open and reports degraded"
+      ]
+    }
+  ]
+}
