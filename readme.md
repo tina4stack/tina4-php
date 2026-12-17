@@ -191,8 +191,8 @@ A MongoDB server that requires a login needs ext-mongodb and `mongodb/mongodb` (
 `TINA4_SESSION_MONGO_URI` or `TINA4_SESSION_MONGO_USERNAME` / `TINA4_SESSION_MONGO_PASSWORD`).
 
 A public page that renders `{{ form_token() }}` starts a session for every visitor without a cookie, so the
-form's own post can be checked against it. Each one is stored for `TINA4_SESSION_TTL`; the rate limiter caps how
-fast one client can create them.
+form's own post can be checked against it. Each one is stored for `TINA4_SESSION_TTL`; turn on the rate limiter
+(`TINA4_RATE_LIMIT`, off by default) to cap how fast one client can create them.
 
 Configure via `.env`:
 
