@@ -498,10 +498,19 @@ jobs:
           done
           echo "MinIO never became healthy"; docker logs tina4-minio; exit 1
 
+      # The live graph cases (group graph_live) need Neo4j, Memgraph and ArangoDB,
+      # which this job does not provision, so here they would only skip. They are
+      # excluded below and run in the `graph` job instead. Say so in the run
+      # summary, with the count, so the relocation is never silent.
+      - name: Graph live cases run in the graph job
+        run: |
+          n=$(vendor/bin/phpunit --list-tests --group graph_live tests/GraphTest.php | grep -c ' - ')
+          echo "::notice title=Graph live cases relocated::${n} graph_live cases are excluded here and run in the graph job"
+
       # ADR-0054: the framework owns only the handoff. CI installs the released
       # native engine above and proves that boundary instead of excluding it.
       - name: Run tests
-        run: vendor/bin/phpunit
+        run: vendor/bin/phpunit --exclude-group graph_live
 
       - name: Run the Mongo suites against the MongoDB 8 replica set
         env:
@@ -1133,9 +1142,14 @@ jobs:
           # The checkout belongs to the runner user, the container runs as root;
           # NoSymlinksGuardTest runs git against the workspace.
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          # The live graph cases (group graph_live) run in the graph job, where
+          # the engines are provisioned; here they would only skip.
+          n=$(vendor/bin/phpunit --list-tests --group graph_live tests/GraphTest.php | grep -c ' - ')
+          echo "::notice title=Graph live cases relocated::${n} graph_live cases are excluded here and run in the graph job"
           vendor/bin/phpunit --colors=never \
             --display-deprecations --display-notices --display-warnings --fail-on-deprecation \
             --exclude-filter 'PortTakeoverContractTest::|DatabaseDriversTest::testFirebirdThrowsWithoutExtension' \
+            --exclude-group graph_live \
             2>&1 | tee "$RUNNER_TEMP/phpunit.log"
           status=${PIPESTATUS[0]}
           if grep -aE '(^|PHP )Deprecated: ' "$RUNNER_TEMP/phpunit.log" | sort | uniq -c | sort -rn > "$RUNNER_TEMP/deprecated.txt"; then
