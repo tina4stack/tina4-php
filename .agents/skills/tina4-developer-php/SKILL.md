@@ -793,13 +793,15 @@ When helping a developer build with Tina4 PHP, always follow these:
    }
    ```
 
-8. **Index every foreign key column yourself: PostgreSQL won't, and Tina4 doesn't.**
-   `$foreignKeys` wires the relationship accessors and stops there: Tina4 writes no
-   index, no `REFERENCES` and no `ON DELETE` clause on any engine. PostgreSQL never indexes a
-   referencing column, even when the constraint is there, so every join on that column and every
-   delete of a parent row scans the whole child table. Put the index in a migration beside the
-   table, and add the constraint there too when the database must refuse orphan rows. The example
-   is in `references/data-and-orm.md`.
+8. **A foreign key column is indexed for you; the constraint is yours to ask for.**
+   `public array $foreignKeys = ['user_id' => 'User'];` wires the relationship accessors, and when
+   `createTable()` or a migration from `tina4 generate model` builds the table, it indexes the
+   column as `idx_<table>_<column>` on every engine (opt out with `'index' => false`). It writes no
+   `REFERENCES` and no `ON DELETE` unless the entry opts in:
+   `'user_id' => ['model' => 'User', 'constraint' => true, 'on_delete' => 'cascade']` (Firebird
+   refuses the opt-in). A table built from hand-written DDL gets neither: PostgreSQL never indexes
+   a referencing column, so write the index in that migration yourself. The example is in
+   `references/data-and-orm.md`.
 
 ### Authentication — Do It Right, Don't Reach for `->noAuth()`
 

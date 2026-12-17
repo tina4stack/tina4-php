@@ -49,7 +49,9 @@
 
 use PHPUnit\Framework\TestCase;
 use Tina4\Middleware;
+use Tina4\Middleware\CorsConfigError;
 use Tina4\Middleware\CorsMiddleware;
+use Tina4\Middleware\CorsPolicy;
 use Tina4\Request;
 use Tina4\Response;
 use Tina4\Router;
@@ -180,6 +182,16 @@ class CorsPolicyConformanceTest extends TestCase
     public function testWildcardNeverPairsWithCredentials(): void
     {
         $this->configure('*', 'true');
+        // ADR-0048: the server's policy refuses the pair when it is resolved
+        // (App::start(); proven end to end by CorsContractTest) ...
+        try {
+            CorsPolicy::resolve();
+            $this->fail("CorsPolicy::resolve() accepted '*' with credentials");
+        } catch (CorsConfigError $error) {
+            $this->assertStringContainsString('TINA4_CORS_ORIGINS', $error->getMessage());
+            $this->assertStringContainsString('TINA4_CORS_CREDENTIALS', $error->getMessage());
+        }
+        // ... and an instance registered by hand, unvalidated, still never emits it.
         $headers = $this->dispatch('GET', self::EVIL);
         $this->assertSame('*', $headers['access-control-allow-origin']);
         $this->assertArrayNotHasKey(

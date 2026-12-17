@@ -64,6 +64,10 @@ class MSSQLAdapter implements DatabaseAdapter
     use FetchOneTrait;
     use ExecuteManyLoopTrait;
 
+    /** The ODBC (sqlsrv) login's session options, @@OPTIONS 5432, applied to a dblib login. */
+    private const DBLIB_SESSION_OPTIONS = 'SET ANSI_NULLS ON; SET ANSI_NULL_DFLT_ON ON; SET ANSI_PADDING ON; '
+        . 'SET ANSI_WARNINGS ON; SET CONCAT_NULL_YIELDS_NULL ON; SET QUOTED_IDENTIFIER ON';
+
     /** @var resource|\PDO|null sqlsrv connection resource OR a PDO handle. */
     private mixed $db = null;
     /** @var 'sqlsrv'|'pdo' Which backend this instance drives. */
@@ -156,11 +160,15 @@ class MSSQLAdapter implements DatabaseAdapter
             try {
                 $pdo = new \PDO($dsn, $params['username'], $params['password'], $options);
                 $pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
-                // A DB-Library login starts with ANSI_PADDING OFF, and a column
-                // created that way trims trailing spaces from VARCHAR(n) and
-                // trailing 0x00 from VARBINARY(n) on every write. ODBC (sqlsrv)
-                // and pymssql both log in with it ON; match them.
-                $pdo->exec('SET ANSI_PADDING ON');
+                // A DB-Library login starts with the legacy session options
+                // (@@OPTIONS 256: only QUOTED_IDENTIFIER). ODBC (sqlsrv) logs in
+                // with 5432 and pymssql with a superset; match ODBC so both PHP
+                // backends behave alike. ANSI_PADDING OFF trims trailing spaces
+                // from VARCHAR(n) and trailing 0x00 from VARBINARY(n) on every
+                // write; ANSI_NULL_DFLT_ON OFF makes a column declared without
+                // NULL / NOT NULL a NOT NULL column, so `parent_id INTEGER`
+                // could never hold the NULL an ON DELETE SET NULL writes.
+                $pdo->exec(self::DBLIB_SESSION_OPTIONS);
             } catch (\PDOException $e) {
                 $this->throwIfConnectTimedOut('MSSQLAdapter', $target, $e);
                 $this->lastError = $e->getMessage();
@@ -587,6 +595,17 @@ class MSSQLAdapter implements DatabaseAdapter
                 // a standalone write left none) — PDO::rollBack() otherwise
                 // throws "There is no active transaction".
                 if ($this->db->inTransaction()) {
+                    // Some errors end the transaction on the server (a failed
+                    // CREATE TABLE constraint, a deadlock victim): @@TRANCOUNT is
+                    // 0 while PDO still holds its flag. A bare ROLLBACK then fails
+                    // with error 3903, PDO keeps the flag (the next
+                    // beginTransaction() throws), and on PHP 8.2's pdo_dblib that
+                    // error is written through a freed statement's error buffer -
+                    // a segfault. Re-open a server transaction when it is gone,
+                    // so the rollback has one to end and PDO's flag clears. Going
+                    // through exec() also points pdo_dblib's error buffer back at
+                    // the connection's own, away from any freed statement.
+                    $this->db->exec('IF @@TRANCOUNT = 0 BEGIN TRANSACTION');
                     $this->db->rollBack();
                 }
                 return;

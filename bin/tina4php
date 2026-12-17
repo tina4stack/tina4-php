@@ -48,7 +48,7 @@
  *   generate websocket <path>               Router::websocket handler
  *   generate listener <event>               Events::on listener
  *
- * Field types: string, int, float, bool, text, datetime, blob
+ * Field types: string, int, float, bool, text, datetime, blob, fk:<Model>[:<action>]
  * Table names: singular by default (Product -> product)
  *
  * https://tina4.com
@@ -92,7 +92,13 @@ $FIELD_TYPE_MAP = [
     'text'     => ['php' => 'string',  'default' => "''",    'sql' => 'TEXT',         'nullable' => false],
     'datetime' => ['php' => 'string',  'default' => 'null',  'sql' => 'TIMESTAMP',    'nullable' => true],
     'blob'     => ['php' => 'string',  'default' => 'null',  'sql' => 'BLOB',        'nullable' => true],
+    // tina4: ADR-0122 - <column>:fk:<Model>[:<action>]; see parseFkSpecs().
+    'fk'       => ['php' => 'int',     'default' => 'null',  'sql' => 'INTEGER',      'nullable' => true],
 ];
+
+// The fourth part of an fk field spec: the ON DELETE action, which is also the
+// opt-in to a real FOREIGN KEY constraint (ADR-0122).
+const FK_ACTIONS = ['cascade' => 'cascade', 'set_null' => 'set null', 'restrict' => 'restrict', 'no_action' => 'no action'];
 
 // ── Input type mapping (for form generation) ──
 $INPUT_TYPE_MAP = [
@@ -108,6 +114,7 @@ $INPUT_TYPE_MAP = [
     'boolean'  => 'checkbox',
     'datetime' => 'datetime-local',
     'blob'     => 'file',
+    'fk'       => 'number',
 ];
 
 
@@ -505,12 +512,75 @@ function parseFields(string $fieldsStr): array
         $part = trim($part);
         if (str_contains($part, ':')) {
             [$name, $type] = explode(':', $part, 2);
-            $result[] = [trim($name), strtolower(trim($type))];
+            $type = strtolower(trim($type));
+            if ($type === 'fk' || str_starts_with($type, 'fk:')) {
+                $type = 'fk';   // the model and action are read by parseFkSpecs()
+            }
+            $result[] = [trim($name), $type];
         } elseif ($part !== '') {
             $result[] = [$part, 'string'];
         }
     }
     return $result;
+}
+
+/**
+ * Parse the fk field specs: "author_id:fk:Author[:cascade]" -> ['author_id' => ['Author', 'cascade']].
+ *
+ * tina4: ADR-0122. The model keeps its case. The optional fourth part is the ON
+ * DELETE action and the opt-in to a real constraint: cascade, set_null,
+ * restrict or no_action (stored as the on_delete spelling, 'set null' etc.).
+ *
+ * @param string $fieldsStr The raw --fields value
+ * @return array<string, array{0: string, 1: ?string}> column => [model, action or null]
+ * @throws \InvalidArgumentException For an fk spec with no model or an unknown action,
+ *                                   so the generator refuses before it writes a file
+ */
+function parseFkSpecs(string $fieldsStr): array
+{
+    $specs = [];
+    foreach (explode(',', $fieldsStr) as $part) {
+        $bits = array_map('trim', explode(':', trim($part)));
+        if (count($bits) < 2 || strtolower($bits[1]) !== 'fk') {
+            continue;
+        }
+        if (count($bits) < 3 || $bits[2] === '') {
+            throw new \InvalidArgumentException("'" . trim($part) . "': an fk field needs a model, e.g. {$bits[0]}:fk:Author");
+        }
+        $action = null;
+        if (count($bits) > 3) {
+            $key = strtolower($bits[3]);
+            if (!isset(FK_ACTIONS[$key]) || count($bits) > 4) {
+                throw new \InvalidArgumentException(
+                    "'" . trim($part) . "': unknown foreign key action '{$bits[3]}'; use one of: "
+                    . implode(', ', array_keys(FK_ACTIONS))
+                );
+            }
+            $action = FK_ACTIONS[$key];
+        }
+        $specs[$bits[0]] = [$bits[2], $action];
+    }
+    return $specs;
+}
+
+/**
+ * True when a migration in ./migrations already creates $table.
+ *
+ * @param string $table The table name
+ * @return bool
+ */
+function migrationCreatesTable(string $table): bool
+{
+    $pattern = '/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?' . preg_quote($table, '/') . '\b/i';
+    foreach (glob('migrations/*.sql') ?: [] as $file) {
+        if (str_ends_with($file, '.down.sql')) {
+            continue;
+        }
+        if (preg_match($pattern, (string) file_get_contents($file))) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /**
@@ -2019,7 +2089,8 @@ function tina4RenderHelp(array $commands, array $generators, array $delegated = 
         '(throw \\RuntimeException) where the custom logic goes; CRUD-shaped ones emit',
         'working code. Writes are secure by default — use --public to open them.',
         '',
-        'Field types: string, int, float, bool, text, datetime, blob',
+        'Field types: string, int, float, bool, text, datetime, blob, fk:<Model>[:<action>]',
+        '  (author_id:fk:Author indexes the column; :cascade, :set_null, :restrict or :no_action adds the constraint)',
         'Table names: singular by default (Product -> product)',
         '',
         'https://tina4.com',
@@ -3151,6 +3222,8 @@ DOCKERFILE;
 function generateModel(string $name, array $flags, array $fieldTypeMap, bool $skipMigration = false, bool $emitTest = true): void
 {
     $fields = fieldsOrDefault($flags['fields'] ?? '');
+    // ADR-0122: a bad fk spec refuses here, before anything is written.
+    $fkSpecs = parseFkSpecs((string) ($flags['fields'] ?? ''));
     // Reserved-word guard: Order -> orders (a raw `order` table breaks CREATE
     // TABLE on every engine). The model is where the table is BORN, so this is
     // the ONE place that announces — it honours `--table-name`, and when it
@@ -3172,6 +3245,17 @@ function generateModel(string $name, array $flags, array $fieldTypeMap, bool $sk
     $propLines[] = "    public ?string \$createdAt = null;";
     $propLines[] = '';
     $propLines[] = '    // tina4:edit  add relationships here (hasMany, belongsTo, foreignKeys)';
+    // ADR-0122: an fk field is indexed by default; an action opts in to the constraint.
+    if ($fkSpecs !== []) {
+        $propLines[] = '    public array $foreignKeys = [';
+        foreach ($fkSpecs as $column => [$model, $action]) {
+            $declaration = $action === null
+                ? "'{$model}'"
+                : "['model' => '{$model}', 'constraint' => true, 'on_delete' => '{$action}']";
+            $propLines[] = "        '{$column}' => {$declaration},";
+        }
+        $propLines[] = '    ];';
+    }
 
     // Write model file
     $dir = 'src/orm';
@@ -3209,7 +3293,7 @@ PHP;
     // Co-emit a real SQLite roundtrip test next to the model. Composite
     // generators (crud/auth) pass emitTest=false and emit their own broader test.
     if ($emitTest) {
-        emitModelTest($name, $table, $fields);
+        emitModelTest($name, $table, $fields, $fkSpecs);
     }
 }
 
@@ -3506,6 +3590,8 @@ function generateCrud(string $name, array $flags, array $fieldTypeMap): void
     // /api/<table>, and the gate test + page route all key off it.
     $table = resolveTable($name, $flags);
     $public = !empty($flags['public']);
+    // ADR-0122: a bad fk spec refuses here, before anything is written.
+    $fkSpecs = parseFkSpecs((string) ($flags['fields'] ?? ''));
 
     echo "\n  Generating CRUD for {$name}...\n\n";
 
@@ -3527,7 +3613,7 @@ function generateCrud(string $name, array $flags, array $fieldTypeMap): void
     }
 
     // 4. Secure-by-default gate test (behavioural, real Router + Auth + DB).
-    emitCrudGateTest($name, $table, $public);
+    emitCrudGateTest($name, $table, $public, $fkSpecs);
 
     echo "\n  CRUD generation complete for {$name}.\n";
     echo "  Run: tina4php migrate\n";
@@ -3625,9 +3711,17 @@ function copyCrudTemplates(): void
  * in-memory SQLite, and the REAL admin route file (which registers AutoCrud and
  * the /admin page via Crud::toCrud). Asserts the write gate on /api/<table> and
  * the page posture on /admin/<table>.
+ *
+ * @param string $model    The model class
+ * @param string $table    The model's table
+ * @param bool   $isPublic True when --public opened the writes
+ * @param array<string, array{0: string, 1: ?string}> $fkSpecs parseFkSpecs() output: a
+ *        constrained foreign key needs its parent's table first (ADR-0122)
+ * @return void
  */
-function emitCrudGateTest(string $model, string $table, bool $isPublic): void
+function emitCrudGateTest(string $model, string $table, bool $isPublic, array $fkSpecs = []): void
 {
+    $parentLines = fkParentSetupLines($model, $fkSpecs);
     $className = str_replace(' ', '', ucwords(str_replace('_', ' ', $table)));
     $dir = 'tests';
     tina4Mkdirs($dir);
@@ -3716,7 +3810,7 @@ class {$className}CrudTest extends TestCase
         \$_ENV['TINA4_SECRET'] = \$this->secret;
         \$this->db = new \\Tina4\\Database\\SQLite3Adapter(':memory:');
         \\Tina4\\ORM::bindDatabase(\$this->db);
-        (new {$model}())->createTable();
+{$parentLines}        (new {$model}())->createTable();
         // Re-run the admin route file each test (just \\Tina4\\* calls) so it
         // re-registers AutoCrud + the page route after Router::clear().
         require __DIR__ . '/../src/routes/{$table}.php';
@@ -3777,6 +3871,7 @@ function generateMigration(
 
     // Build SQL columns from fields
     $fields = $fieldsOverride ?? parseFields($flags['fields'] ?? '');
+    $fkSpecs = parseFkSpecs((string) ($flags['fields'] ?? ''));
     $isCreate = str_starts_with($name, 'create_') || $fieldsOverride !== null;
 
     // A `create_*_view` name is a VIEW, not a table. Emitting a runnable
@@ -3810,11 +3905,39 @@ function generateMigration(
         }
         $colLines[] = "    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP";
 
+        // tina4: ADR-0122 - every fk column is indexed; a fourth part in the
+        // spec opts in to a real FOREIGN KEY with that ON DELETE action. The
+        // referenced table is the one `generate model <Model>` would create.
+        $indexLines = [];
+        foreach ($fields as [$fname, $ftype]) {
+            if ($ftype !== 'fk' || !isset($fkSpecs[$fname])) {
+                continue;
+            }
+            [$model, $action] = $fkSpecs[$fname];
+            $refTable = resolveTable($model);
+            if ($action !== null) {
+                $clause = "    FOREIGN KEY ({$fname}) REFERENCES {$refTable} (id)";
+                if ($action !== 'no action') {
+                    $clause .= ' ON DELETE ' . strtoupper($action);
+                }
+                $colLines[] = $clause;
+            }
+            $index = \Tina4\Database\ForeignKeyIndex::name($table, $fname);
+            $indexLines[] = "CREATE INDEX IF NOT EXISTS {$index} ON {$table} ({$fname});";
+            if ($refTable !== $table && !migrationCreatesTable($refTable)) {
+                echo "  ! {$fname} references {$refTable}, and no migration creates it yet. "
+                    . "Generate {$model} first, or this migration will fail on PostgreSQL, MySQL and MSSQL.\n";
+            }
+        }
+
         // ADR-0063 tina4:edit marker: a top-level SQL comment ABOVE the
         // CREATE so the parenthesised column list stays a clean valid DDL
         // (a marker inside the column list would trail an invalid comma).
         $upSql = "-- tina4:edit  add columns beyond id + created_at\n"
                . "CREATE TABLE IF NOT EXISTS {$table} (\n" . implode(",\n", $colLines) . "\n);";
+        if ($indexLines !== []) {
+            $upSql .= "\n\n" . implode("\n", $indexLines);
+        }
         $downSql = "DROP TABLE IF EXISTS {$table};";
     } else {
         $upSql = "-- tina4:edit  write your UP migration SQL here\n-- Example: ALTER TABLE {$table} ADD COLUMN new_col VARCHAR(255) DEFAULT '';";
@@ -4585,15 +4708,47 @@ function sampleLiteral(string $type): string
         'bool', 'boolean'           => 'true',
         'datetime'                  => "'2020-01-01 00:00:00'",
         'blob'                      => "'x'",
+        // A foreign key is left empty: a sample id would be an orphan under a constraint.
+        'fk'                        => 'null',
         default                     => "'sample'",
     };
 }
 
 /**
- * model -> real SQLite roundtrip (create / read back / missing -> null).
+ * Return the setUp() lines a co-emitted test needs before it creates $model's table.
+ *
+ * A constrained foreign key (ADR-0122) makes createTable() refuse until the
+ * referenced table exists, so the test creates each parent first when its
+ * model file is there. An unconstrained foreign key needs nothing.
+ *
+ * @param string $model The model the test creates
+ * @param array<string, array{0: string, 1: ?string}> $fkSpecs parseFkSpecs() output
+ * @return string PHP source lines, indented for setUp(), or ''
  */
-function emitModelTest(string $model, string $table, array $fields): void
+function fkParentSetupLines(string $model, array $fkSpecs): string
 {
+    $lines = '';
+    foreach ($fkSpecs as [$parent, $action]) {
+        if ($action === null || $parent === $model) {
+            continue;
+        }
+        $lines .= "        if (is_file(__DIR__ . '/../src/orm/{$parent}.php')) {\n"
+            . "            require_once __DIR__ . '/../src/orm/{$parent}.php';\n"
+            . "            (new {$parent}())->createTable();\n"
+            . "        }\n";
+    }
+    return $lines;
+}
+
+/**
+ * model -> real SQLite roundtrip (create / read back / missing -> null).
+ *
+ * @param array<string, array{0: string, 1: ?string}> $fkSpecs parseFkSpecs() output: a
+ *        constrained foreign key needs its parent's table first (ADR-0122)
+ */
+function emitModelTest(string $model, string $table, array $fields, array $fkSpecs = []): void
+{
+    $parentLines = fkParentSetupLines($model, $fkSpecs);
     // Reuse the single DEFAULT_FIELDS constant rather than re-stating the
     // literal, so the co-emitted test can never describe a shape the model
     // does not actually have.
@@ -4640,7 +4795,7 @@ class {$model}ModelTest extends TestCase
     {
         \$this->db = new \\Tina4\\Database\\SQLite3Adapter(':memory:');
         \\Tina4\\ORM::bindDatabase(\$this->db);
-        (new {$model}())->createTable();
+{$parentLines}        (new {$model}())->createTable();
     }
 
     protected function tearDown(): void
