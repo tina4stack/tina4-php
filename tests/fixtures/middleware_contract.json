@@ -35,7 +35,8 @@
     "returns nothing everywhere else. A witness's before hook sets the header",
     "X-W<n>-Before: 1 and its after hook sets X-W<n>-After: 1, both returning",
     "nothing. The handler sets X-Handler: ran and answers JSON {\"handler\":\"ran\"}",
-    "with an explicit 200.",
+    "with an explicit 200. A case's `given.handler_sets` makes the handler also set",
+    "one header, one cookie (name, value) and a Content-Disposition before it answers.",
     "",
     "The probe acts only in the case's `given.phase`; in the other phase it returns",
     "nothing, except that `given.before_returns: false` makes the before hook of an",
@@ -78,9 +79,9 @@
     "pre_match"
   ],
   "schema": {
-    "given": "phase (before|after), optional before_returns (false, after-phase only), optional sets {status, text, header:[name,value]} applied in place, returns (nothing|pair|foreign_pair|false|true|text|own_response|response), response {status, text, location} when returns is response",
+    "given": "phase (before|after), optional handler_sets {header, cookie, content_disposition}, optional before_returns (false, after-phase only), optional sets {status, text, header:[name,value]} applied in place, returns (nothing|pair|foreign_pair|false|true|text|own_response|response), response {status, text, location} when returns is response",
     "when": "one GET /mw/<scope>/<case id lower-cased> per scope, Accept: application/json, over a real socket",
-    "then": "status; body (exact text) or json_body (parsed, exact) or json_code (the canonical envelope's code); location; header_values; headers_present / headers_absent; logged"
+    "then": "status; body (exact text) or json_body (parsed, exact) or json_code (the canonical envelope's code); location; header_values; headers_present / headers_absent; cookies_present (Set-Cookie names); logged"
   },
   "invariants": [
     {
@@ -595,6 +596,43 @@
             "body": "from-after"
           },
           "witness": "the after pass that runs on a short-circuit must send what it returns; Python's pre-match path ran it and dropped the result"
+        },
+        {
+          "id": "MW-A09",
+          "name": "a clean 500 from an after hook keeps the fields the request set and drops the failed body's",
+          "given": {
+            "phase": "after",
+            "returns": "false",
+            "handler_sets": {
+              "header": [
+                "X-Handler-Extra",
+                "kept"
+              ],
+              "cookie": [
+                "mw_cookie",
+                "kept"
+              ],
+              "content_disposition": "attachment; filename=\"report.json\""
+            }
+          },
+          "then": {
+            "status": 500,
+            "json_code": "INTERNAL_SERVER_ERROR",
+            "logged": true,
+            "headers_present": [
+              "X-Handler",
+              "X-Handler-Extra",
+              "X-W1-After",
+              "X-W2-After"
+            ],
+            "headers_absent": [
+              "Content-Disposition"
+            ],
+            "cookies_present": [
+              "mw_cookie"
+            ]
+          },
+          "witness": "the 500 replaces the representation (Content-Type, Content-Length, Content-Disposition) and nothing else: a cookie, a security or CORS header and any field the handler or an earlier hook set still reach the client. Node used to restore the headers to their state before the handler, so the handler's cookie and every after hook's header vanished from the 500"
         }
       ]
     }

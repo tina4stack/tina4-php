@@ -85,20 +85,15 @@ if (in_array('database', $flags, true)) {
     $database->insert('shutdown_probe', ['note' => 'in flight']);
     \Tina4\App::setDatabase($database);
 
-    // Observed AFTER the server's cleanup() has run (register_shutdown_function
-    // fires once the event loop has returned, and also on the shutdown-timeout
-    // exit(0) path). SQLite keeps -wal and -shm sidecar files for exactly as
-    // long as a connection is open and removes them on a real close, so this
-    // records, from inside the live process, whether the connection was really
-    // released during shutdown rather than merely dropped by process exit.
+    // An onShutdown() hook runs BEFORE the framework closes the database
+    // (ADR-0047), so it can still use it. SQLite keeps its -wal/-shm sidecars
+    // for exactly as long as a connection is open, so the hook records, from
+    // inside the live process, that the connection is still open for it.
     $app->onShutdown(static function () use ($stateFile, $databaseFile) {
         clearstatcache();
-        recordState($stateFile, 'database-still-open ' . (
+        recordState($stateFile, 'database-open-in-hook ' . (
             (file_exists($databaseFile . '-wal') || file_exists($databaseFile . '-shm')) ? 'yes' : 'no'
         ));
-        // Closing an already-closed connection must be survivable, not fatal.
-        \Tina4\App::closeDatabase();
-        recordState($stateFile, 'second-close-survived');
     });
     recordState($stateFile, 'database-open');
 }
@@ -148,4 +143,16 @@ if (in_array('background', $flags, true)) {
 }
 
 $app->run('127.0.0.1', $port);
+
+if (in_array('database', $flags, true)) {
+    // run() returns once the server's cleanup has finished: the framework must
+    // have released the connection by now, not left it to process exit.
+    clearstatcache();
+    recordState($stateFile, 'database-still-open ' . (
+        (file_exists($databaseFile . '-wal') || file_exists($databaseFile . '-shm')) ? 'yes' : 'no'
+    ));
+    // Closing an already-closed connection must be survivable, not fatal.
+    \Tina4\App::closeDatabase();
+    recordState($stateFile, 'second-close-survived');
+}
 recordState($stateFile, 'run-returned');

@@ -731,13 +731,15 @@ When helping a developer build with Tina4 PHP, always follow these:
 
 3. **The framework is smart** — It handles type conversion automatically. A route handler that
    returns a value is coerced:
-   - Return an **array** -> JSON response (`Content-Type: application/json`)
-   - Return a **string** -> HTML response
+   - Return an **array**, an ORM model or a collection -> strict JSON (`Content-Type: application/json`)
+   - Return a **string** -> `text/plain`, even when it looks like HTML: use `$response->html()` or
+     `$response->render()` for markup
+   - Return a **bool, int or float** -> a JSON value (`return 404;` is the body `404`, never a status)
    - Return a **`Response`** -> used as-is
+   - Return **nothing** -> the response as the handler left it, or 204 when it never touched it
    - Receive a JSON POST body -> automatically parsed into `$request->body`
    - No manual `json_encode()` needed. `$response->json($model)` (and `$response($model)`) also
      normalise ORM models and collections via `toDict()` for you.
-   - **A raw ORM object returned directly is NOT auto-serialised** — wrap it: `return $response->json($user);`
      or `return $response($user, 201);`.
 
 4. **Show, don't tell** — When a developer asks how to do something, give them working PHP they

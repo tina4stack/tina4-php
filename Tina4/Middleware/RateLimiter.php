@@ -17,172 +17,204 @@
 
 namespace Tina4\Middleware;
 
-use Tina4\Middleware;
 use Tina4\Request;
 use Tina4\Response;
 
 /**
- * Sliding-window rate limiter, per client address.
+ * Rate-limit middleware and service API (ADR-0049): a token bucket per
+ * canonical client address.
  *
- * App::start() attaches it globally once TINA4_RATE_LIMIT is set (see
- * attachFromEnv()). Registered globally it runs before route matching and the
- * auth gate, so a 404, a static file and a failed sign-in all count.
- * Configuration via environment variables, read once at startup:
- *   TINA4_RATE_LIMIT   — max requests per window (default: 100; `false`, `0`,
- *                        `no` or `off` switches limiting off)
- *   TINA4_RATE_WINDOW  — window duration in seconds (default: 60)
- * Any other value that is not a positive whole number throws a
- * RateLimitConfigError naming the setting. Health and readiness probes are
- * never counted. The client address is $request->ip, which honours forwarding
- * headers only from TINA4_TRUSTED_PROXIES - list your proxy there, or every
- * client behind it shares one limit.
+ * `new RateLimiter()` (no numbers) and the static hook are the GLOBAL policy:
+ * they delegate to the process's one coordinator (see RateLimit), so
+ * registering one never adds a second quota and a request is never counted
+ * twice. `new RateLimiter($limit, $window)` is a limiter of its own: the same
+ * bucket algorithm with its own buckets in this process's memory. Both stand
+ * down when TINA4_RATE_LIMIT is switched off.
  *
- * The static hook keeps its counts where every process sees them (see
- * RateLimitStore); an instance keeps its own in-memory table, swept once a
- * window.
+ * The global limiter itself needs no registration: TINA4_RATE_LIMIT turns it
+ * on (off by default; true is 240 per 60 seconds), and the router counts every
+ * request before route matching and the auth gate. Health and readiness
+ * probes and a valid CORS preflight are never counted. The client address is
+ * $request->ip, which honours forwarding headers only from
+ * TINA4_TRUSTED_PROXIES - list your proxy there, or every client behind it
+ * shares one limit.
  */
 class RateLimiter
 {
     /** Registered globally, run before route matching (Middleware::getPreMatch()). */
     public static bool $preMatch = true;
 
-    /** @var array<string, array<float>> IP => [timestamps] */
-    private array $requests = [];
+    private static ?self $shared = null;
 
-    private float $lastSweep;
+    private readonly bool $global;
 
-    private readonly int $limit;
-    private readonly int $window;
+    private readonly ?int $fixedLimit;
 
-    public function __construct(?int $limit = null, ?int $window = null)
+    private readonly int|float|null $fixedWindow;
+
+    private readonly ?MemoryRateLimitStore $store;
+
+    /**
+     * Numbers given here make a limiter of its own; none means the global policy.
+     *
+     * @param int|null $limit Requests per window (capacity), or null for the policy's
+     * @param int|float|null $window Seconds for a full refill, or null for the policy's
+     * @throws RateLimitConfigError When a number cannot work, or the environment holds a value that cannot work
+     */
+    public function __construct(?int $limit = null, int|float|null $window = null)
     {
-        $settings = $limit === null || $window === null ? RateLimitPolicy::parsePolicy() : null;
-        $this->limit = $limit ?? $settings['limit'];
-        $this->window = $window ?? $settings['window'];
-        $this->lastSweep = microtime(true);
+        $policy = RateLimit::policy();
+        $this->global = $limit === null && $window === null;
+        if ($this->global) {
+            $this->fixedLimit = null;
+            $this->fixedWindow = null;
+            $this->store = null;
+            return;
+        }
+        $limit ??= $policy->limit;
+        $window ??= $policy->window;
+        if ($limit <= 0 || $limit > RateLimitPolicy::SAFE_INTEGER_MAX) {
+            throw new RateLimitConfigError("RateLimiter limit={$limit} is not a positive whole number.");
+        }
+        if (!is_finite((float)$window) || $window <= 0) {
+            throw new RateLimitConfigError("RateLimiter window={$window} is not a number of seconds above zero.");
+        }
+        $this->fixedLimit = $limit;
+        $this->fixedWindow = $window;
+        $this->store = new MemoryRateLimitStore();
+    }
+
+    /** The global limiter, built on first use. */
+    private static function shared(): self
+    {
+        return self::$shared ??= new self();
     }
 
     /**
-     * Read the policy once and attach the global limiter when TINA4_RATE_LIMIT
-     * is set (and not an off value).
+     * Read the policy once (RateLimit::loadPolicy()) and say whether limiting is on.
      *
-     * Called once by App::start(), before the CSRF and security-header
-     * middleware, so it is the first framework check a request meets. Skipped
-     * when the app already registered RateLimiterMiddleware globally itself.
+     * App::start() does this; the router's own stage then counts every
+     * request, so nothing needs registering.
      *
-     * @return bool True when the limiter is attached.
+     * @return bool True when TINA4_RATE_LIMIT turns limiting on
      * @throws RateLimitConfigError naming a setting that cannot work
      */
     public static function attachFromEnv(): bool
     {
-        if (!RateLimitPolicy::loadPolicy()['enabled']) {
-            return false;
-        }
-        if (in_array(RateLimiterMiddleware::class, Middleware::getGlobal(), true)) {
-            return true;
-        }
-        Middleware::use(self::class);
-        return true;
+        return RateLimit::loadPolicy()->enabled;
     }
 
     /**
-     * Check if a request from an IP is allowed.
+     * Take one token for an address.
      *
-     * @param string $ip The client IP address
+     * X-RateLimit-Reset is the absolute Unix time the bucket is full again;
+     * Retry-After (refusals only) is the seconds until the next whole token.
+     *
+     * @param string $ip The canonical client address
      * @return array{allowed: bool, headers: array<string, string>, status: int}
      */
     public function check(string $ip): array
     {
-        $hit = RateLimitStore::memoryHit($this->requests, $this->lastSweep, $ip, $this->limit, $this->window);
-        return self::checkResult($hit, $this->limit, $this->window);
-    }
-
-    /**
-     * Turn a RateLimitStore hit into check()'s result shape.
-     *
-     * X-RateLimit-Reset is an absolute Unix timestamp (seconds), matching
-     * tina4-ruby and tina4-nodejs and the de-facto reading used by GitHub and
-     * most public APIs.
-     *
-     * @param array{allowed: bool, count: int, oldest: float, now: float} $hit
-     * @return array{allowed: bool, headers: array<string, string>, status: int}
-     */
-    private static function checkResult(array $hit, int $limit, int $window): array
-    {
+        $decision = $this->consume(RateLimit::clientKey($ip));
+        if ($decision === null) {
+            return ['allowed' => true, 'headers' => [], 'status' => 200];
+        }
         $headers = [
-            'X-RateLimit-Limit' => (string)$limit,
-            'X-RateLimit-Remaining' => (string)max(0, $limit - $hit['count']),
-            'X-RateLimit-Reset' => (string)(int)ceil($hit['oldest'] + $window),
+            'X-RateLimit-Limit' => (string)$decision->limit,
+            'X-RateLimit-Remaining' => (string)$decision->remaining,
+            'X-RateLimit-Reset' => (string)$decision->reset,
         ];
-
-        if (!$hit['allowed']) {
-            $headers['Retry-After'] = (string)max(1, (int)ceil(($hit['oldest'] + $window) - $hit['now']));
-            $headers['X-RateLimit-Remaining'] = '0';
+        if (!$decision->allowed) {
+            $headers['Retry-After'] = (string)$decision->retryAfter;
             return ['allowed' => false, 'headers' => $headers, 'status' => 429];
         }
-
         return ['allowed' => true, 'headers' => $headers, 'status' => 200];
     }
 
+    /** One token for a key: this limiter's own buckets, or the coordinator's (null while its provider is down). */
+    private function consume(string $key): ?RateLimitDecision
+    {
+        if ($this->global) {
+            return RateLimit::coordinator()->consume($key);
+        }
+        return $this->store->consume($key, $this->fixedLimit, $this->fixedWindow);
+    }
+
     /**
-     * Get the configured rate limit.
+     * The limit: this limiter's own, or the global policy's.
+     *
+     * @return int
      */
     public function getLimit(): int
     {
-        return $this->limit;
+        return $this->fixedLimit ?? RateLimit::policy()->limit;
     }
 
     /**
-     * Get the configured window duration in seconds.
+     * The window in seconds: this limiter's own, or the global policy's.
+     *
+     * @return int|float
      */
-    public function getWindow(): int
+    public function getWindow(): int|float
     {
-        return $this->window;
+        return $this->fixedWindow ?? RateLimit::policy()->window;
     }
 
     /**
-     * Get the current request count for an IP.
+     * Tokens an address has spent and not yet got back (whole tokens).
+     *
+     * @param string $ip The canonical client address
+     * @return int Between 0 and the limit
      */
     public function getRequestCount(string $ip): int
     {
-        if (!isset($this->requests[$ip])) {
+        $store = $this->global ? RateLimit::coordinator()->store : $this->store;
+        if (!$store instanceof MemoryRateLimitStore) {
             return 0;
         }
-
-        $windowStart = microtime(true) - $this->window;
-        return count(array_filter($this->requests[$ip], fn(float $ts): bool => $ts > $windowStart));
+        return $this->getLimit() - $store->available(RateLimit::clientKey($ip), $this->getLimit(), $this->getWindow());
     }
 
     /**
-     * Reset all tracking data (useful for testing).
+     * Clear every bucket this limiter holds (the global ones for the global limiter).
+     *
+     * @return void
      */
     public function reset(): void
     {
-        $this->requests = [];
+        ($this->global ? RateLimit::coordinator()->store : $this->store)->reset();
     }
 
     /**
-     * Clean up expired entries across all IPs to prevent memory leaks.
+     * Drop the buckets that have refilled; a full bucket carries no state.
+     *
+     * @return void
      */
     public function cleanup(): void
     {
-        $windowStart = microtime(true) - $this->window;
-
-        foreach ($this->requests as $ip => $timestamps) {
-            $this->requests[$ip] = array_values(
-                array_filter($timestamps, fn(float $ts): bool => $ts > $windowStart)
-            );
-
-            if (empty($this->requests[$ip])) {
-                unset($this->requests[$ip]);
-            }
+        $store = $this->global ? RateLimit::coordinator()->store : $this->store;
+        if ($store instanceof MemoryRateLimitStore) {
+            $store->sweep();
         }
     }
 
     /**
-     * Apply rate limiting to a request/response pair.
+     * How many addresses this limiter holds a bucket for.
      *
-     * Checks the IP, sets headers, returns 429 if over limit.
+     * @return int
+     */
+    public function size(): int
+    {
+        $store = $this->global ? RateLimit::coordinator()->store : $this->store;
+        return $store instanceof MemoryRateLimitStore ? $store->size() : 0;
+    }
+
+    /**
+     * Count the request and, over the limit, answer the canonical 429.
+     *
+     * Health and readiness probes and a valid CORS preflight pass untouched,
+     * as does everything while TINA4_RATE_LIMIT is switched off. The global
+     * limiter reuses the request's decision when the router already took it.
      *
      * @param Request $request
      * @param Response $response
@@ -190,39 +222,55 @@ class RateLimiter
      */
     public function apply(Request $request, Response $response): array
     {
-        $ip = $request->ip ?? 'unknown';
-        $result = $this->check($ip);
-
-        // check() returns ['allowed', 'headers', 'status'] and the headers are
-        // already complete, including Retry-After when the limit is exceeded.
-        // This method used to read $info['limit'] / ['remaining'] / ['reset'],
-        // keys check() has never returned, so it emitted three EMPTY headers
-        // plus three PHP warnings - and then called Response::setStatusCode(),
-        // which does not exist, so the over-limit path was a hard fatal. It
-        // could never have worked; nothing tested it. ADR-0019.
-        foreach ($result['headers'] as $name => $value) {
-            $response->header($name, $value);
-        }
-
-        if (!$result['allowed']) {
-            $response->status(429)->json(['error' => 'Too Many Requests']);
-        }
-
+        $this->enforce($request, $response);
         return [$request, $response];
     }
 
     /**
-     * Standardized middleware hook — enforces per-IP rate limiting before the route handler.
+     * Route middleware: `->middleware([new RateLimiter(5, 60)])` gives a route
+     * a limit of its own (or the global one, with no numbers). It runs after
+     * the auth gate, so a refused token never takes one.
      *
-     * Reads TINA4_RATE_LIMIT / TINA4_RATE_WINDOW (see the class comment). Its
-     * counts live in RateLimitStore, so they survive between requests under
-     * php-fpm, Apache and `php -S` too. Attached to a single route, it runs
-     * after the auth gate (owner decision, 3.13.170), so it counts only
-     * requests that passed auth; a wrong token is refused 401 and not counted.
-     * The global limiter App::start() attaches runs before route matching and
-     * does count failed sign-ins.
+     * @param Request $request
+     * @param Response $response
+     * @param callable $next The rest of the chain
+     * @return mixed The canonical 429, or whatever the rest of the chain returns
+     */
+    public function __invoke(Request $request, Response $response, callable $next): mixed
+    {
+        $decision = $this->enforce($request, $response);
+        if ($decision !== null && !$decision->allowed) {
+            return $response;
+        }
+        return $next($request, $response);
+    }
+
+    /** Count the request on $response; the decision, or null when not limited. */
+    private function enforce(Request $request, Response $response): ?RateLimitDecision
+    {
+        $policy = RateLimit::policy();
+        if ($policy->off || $policy->isProbe((string)$request->path) || RateLimit::isPreflight($request)) {
+            return null;
+        }
+        $decision = $this->global
+            ? RateLimit::decide($request)
+            : $this->consume(RateLimit::clientKey((string)$request->ip));
+        if ($decision === null) {
+            return null;
+        }
+        if ($decision->allowed) {
+            RateLimit::applyHeaders($response, $decision);
+        } else {
+            RateLimit::writeDenied($response, $decision);
+        }
+        return $decision;
+    }
+
+    /**
+     * Middleware hook: enforces the global rate limit before the route handler.
      *
-     * Returns a 429 response if the limit is exceeded, causing a short-circuit.
+     * Registered globally or on a route, it shares the router's buckets and
+     * decision, so a request the router already counted is not counted again.
      *
      * @param Request $request
      * @param Response $response
@@ -230,42 +278,28 @@ class RateLimiter
      */
     public static function beforeRateLimit(Request $request, Response $response): array
     {
-        return self::enforce('global', $request, $response);
+        return self::shared()->apply($request, $response);
     }
 
     /**
-     * The shared hook body for RateLimiter and RateLimiterMiddleware.
+     * How many client addresses the global limiter holds a bucket for in memory.
      *
-     * @return array{0: Request, 1: Response}
+     * @return int
      */
-    public static function enforce(string $bucket, Request $request, Response $response): array
-    {
-        $settings = RateLimitPolicy::policy();
-        if ($settings['off'] || RateLimitPolicy::isProbe((string)$request->path)) {
-            return [$request, $response];
-        }
-
-        $hit = RateLimitStore::hit($bucket, $request->ip ?? 'unknown', $settings['limit'], $settings['window']);
-        foreach (self::checkResult($hit, $settings['limit'], $settings['window'])['headers'] as $name => $value) {
-            $response->header($name, $value);
-        }
-        if (!$hit['allowed']) {
-            return [$request, $response->status(429)->json(['error' => 'Too Many Requests'])];
-        }
-        return [$request, $response];
-    }
-
-    /** How many client addresses the static hook is holding in memory. */
     public static function trackedAddresses(): int
     {
-        return RateLimitStore::tracked('global');
+        $store = RateLimit::coordinator()->store;
+        return $store instanceof MemoryRateLimitStore ? $store->size() : 0;
     }
 
     /**
-     * Reset the static request tracking (for testing).
+     * Forget the global policy, its buckets and the logged-once ledger (for tests).
+     *
+     * @return void
      */
     public static function resetStatic(): void
     {
-        RateLimitStore::reset();
+        self::$shared = null;
+        RateLimit::reset();
     }
 }

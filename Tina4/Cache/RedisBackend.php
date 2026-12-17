@@ -132,8 +132,15 @@ class RedisBackend extends CacheBackend
 
     /**
      * Encode one command as a RESP array of bulk strings.
+     *
+     * Shared with the rate limiter's Redis/Valkey provider, which speaks the
+     * same raw RESP (one wire codec in the framework).
+     *
+     * @internal
+     * @param string ...$args The command and its arguments
+     * @return string The bytes to write
      */
-    private static function respEncode(string ...$args): string
+    public static function respEncode(string ...$args): string
     {
         $wire = '*' . count($args) . "\r\n";
         foreach ($args as $arg) {
@@ -175,9 +182,13 @@ class RedisBackend extends CacheBackend
      * the result, which silently truncated any reply bigger than one read - so
      * a large cached value came back corrupt and a key scan came back short.
      *
+     * Shared with the rate limiter's Redis/Valkey provider.
+     *
+     * @internal
      * @param  resource $stream
+     * @return string|array|null The reply; null for nil, an error reply or a closed stream
      */
-    private static function respRead($stream): string|array|null
+    public static function respRead($stream): string|array|null
     {
         $line = fgets($stream);
         if ($line === false || $line === '') {

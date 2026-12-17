@@ -1106,6 +1106,11 @@ class Router
 
         $result = self::stripHeadBody($request, $result);
 
+        // The global limiter's X-RateLimit-* fields go on LAST (ADR-0049): they
+        // are framework-owned while it is on, so whatever a route or middleware
+        // set under those names is replaced with this request's decision.
+        Middleware\RateLimit::finalHeaders($request, $result);
+
         self::logRequest($request, $result, $reqStart);
 
         // Echo the correlation id on the response (the SAME id as the log lines
@@ -2906,6 +2911,16 @@ class Router
 
     private static function dispatchInner(Request $request, Response $response): Response
     {
+        // The rate limiter first (ADR-0049): one token per request, before the
+        // trailing-slash redirect, route matching, every middleware and the auth
+        // gate, so a 404, a static file and a failed sign-in all count. Health
+        // and readiness probes and a valid CORS preflight never do. Its 429 is
+        // finished like any response: security headers, HEAD body stripped.
+        $refused = Middleware\RateLimit::stage($request, $response);
+        if ($refused !== null) {
+            return $refused;
+        }
+
         $redirect = self::trailingSlashRedirect($request, $response);
         if ($redirect !== null) {
             return $redirect;
@@ -3294,6 +3309,11 @@ class Router
      */
     public static function negotiatedError(Response $response, int $code, string $message, ?Request $request = null, array $extraData = []): Response
     {
+        // The error replaces the representation, not the response: the old
+        // body's Content-Disposition goes (it would save the error page as the
+        // download); every other field set so far - a cookie, the request id,
+        // security and CORS headers - stays. Same rule in all four frameworks.
+        $response->removeHeader('Content-Disposition');
         if ($request === null) {
             $requestId = $extraData['request_id'] ?? (Log::getRequestId() ?? '');
             return $response->json(self::errorJsonBody($code, $message, $requestId), $code);
