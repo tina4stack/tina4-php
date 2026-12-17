@@ -18,6 +18,7 @@
 namespace Tina4;
 
 use Tina4\Database\DatabaseAdapter;
+use Tina4\Database\ForeignKeyIndex;
 
 /**
  * Migration engine — reads SQL migration files and applies them in order.
@@ -192,12 +193,17 @@ class Migration
                     //  - CREATE TABLE on Firebird AND MSSQL (pre-check tableExists)
                     // so a re-run migration with a raw DDL statement is silently
                     // skipped instead of raising "object already exists".
+                    //  - CREATE INDEX IF NOT EXISTS on MySQL, MSSQL and Firebird
+                    //    (pre-check the index catalogue, then run it without the
+                    //    IF NOT EXISTS those engines cannot parse - ADR-0122)
                     $skipReason = $this->shouldSkipForFirebird($statement)
-                        ?? $this->shouldSkipCreateTable($statement);
+                        ?? $this->shouldSkipCreateTable($statement)
+                        ?? ForeignKeyIndex::skipReason($this->db, $statement);
                     if ($skipReason !== null) {
                         Log::info("Migration {$fileName}: {$skipReason}");
                         continue;
                     }
+                    $statement = ForeignKeyIndex::rewrite($this->db, $statement);
 
                     // exec() now RAISES on a SQL error (FAIL LOUD contract);
                     // the thrown error flows to the catch below, which rolls

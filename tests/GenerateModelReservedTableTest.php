@@ -76,11 +76,16 @@ class GenerateModelReservedTableTest extends TestCase
             eval('define(\'DEFAULT_FIELDS\', ' . $df[1] . ');');
         }
 
+        // ADR-0122: parseFkSpecs() reads the file-scope FK_ACTIONS constant.
+        if (!defined('FK_ACTIONS') && preg_match('/^const FK_ACTIONS\s*=\s*(\[.*\]);$/m', $source, $fk)) {
+            eval('define(\'FK_ACTIONS\', ' . $fk[1] . ');');
+        }
+
         // resolveTable is the entry point; the rest are its (and generateModel's)
         // transitive deps for the no-migration / no-test generate path.
         $functionNames = [
             'tableNameFromClass', 'pluralizeTable', 'toTableNameWithTransform',
-            'resolveTable', 'parseFields', 'fieldsOrDefault', 'generateModel',
+            'resolveTable', 'parseFields', 'fieldsOrDefault', 'generateModel', 'parseFkSpecs',
             'tina4Mkdirs', 'tina4MissingDirs', 'tina4WriteFile', 'tina4AssertWritable', 'tina4Track',
         ];
 
