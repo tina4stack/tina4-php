@@ -43,7 +43,7 @@ class App
      *
      * @var string
      */
-    public static string $VERSION = '3.13.170';
+    public static string $VERSION = '3.13.171';
 
     /**
      * The health path that is served no matter what TINA4_HEALTH_PATH says.
