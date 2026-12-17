@@ -182,8 +182,8 @@ Router::any(string $routePath, $function): Router
 
 // Modifiers (chained)
 ->middleware(array $functionNames): Router
-->cache(): Router
-->noCache(): Router
+->cache(?int $ttl = null): Router   // serve through ResponseCache (no middleware needed); TTL default TINA4_CACHE_TTL
+->noCache(): Router                 // take the route off the cache cache() put it behind
 ->secure(): Router
 ->noAuth(): Router
 ->maxBodySize(int $bytes): Router   // this route's body cap, in place of TINA4_MAX_UPLOAD_SIZE
@@ -1007,11 +1007,11 @@ $fake->run(callable $seeder, int $count = 10): array
 ### Log — Logging
 
 ```php
-\Tina4\Log::debug(string $message, array $context = []): void
-\Tina4\Log::info(string $message, array $context = []): void
-\Tina4\Log::warning(string $message, array $context = []): void
-\Tina4\Log::error(string $message, array $context = []): void
-\Tina4\Log::critical(string $message, array $context = []): void  // Highest severity (debug<info<warning<error<critical). ALWAYS emits like every level; mirrored into error.log (4 >= warning 2); renders magenta. No toggle.
+\Tina4\Log::debug(mixed $message, array $context = [], mixed $levelsBack = 0): void
+\Tina4\Log::info(mixed $message, array $context = [], mixed $levelsBack = 0): void
+\Tina4\Log::warning(mixed $message, array $context = [], mixed $levelsBack = 0): void
+\Tina4\Log::error(mixed $message, array $context = [], mixed $levelsBack = 0): void
+\Tina4\Log::critical(mixed $message, array $context = [], mixed $levelsBack = 0): void  // Highest severity (debug<info<warning<error<critical). ALWAYS emits like every level; mirrored into error.log (4 >= warning 2); renders magenta. No toggle.
 \Tina4\Log::isEnabled(string $level): bool  // True if $level passes the min CONSOLE level (case-insensitive); reuses the stdout gate so it never disagrees with what prints. File sink records every level regardless. 'critical' is ordinary threshold logic (it outranks error).
 // Level filtering via TINA4_LOG_LEVEL env var (DEBUG | INFO | WARNING | ERROR | CRITICAL)
 // TINA4_LOG_CRITICAL env toggle is RETIRED (v3.13.39) — critical is first-class and always logs.
@@ -1019,6 +1019,23 @@ $fake->run(callable $seeder, int $count = 10): array
 // log FILE (tina4.log + error.log) is written ONLY in dev (TINA4_DEBUG truthy). Production /
 // containers are stdout-only — no file to bloat the writable layer (12-factor). Explicit
 // TINA4_LOG_OUTPUT=file|both, OR an explicit TINA4_LOG_FILE path, still forces a file.
+```
+
+**Caller stamp and `levelsBack`.** With `TINA4_LOG_FUNC=true` every event carries
+`function`, the application function that logged. The logger skips its own frames
+by class (`Log::class`), so an app function or facade method called `info` or
+`error` is stamped like any other. A logging helper passes `levelsBack: 1` to name
+its caller instead of itself (a closure counts as one frame); `0` is the default,
+a negative value counts as 0, and a depth past the top of the stack leaves
+`function` out. `$levelsBack` must be an `int`: anything else (`'1'`, `1.5`,
+`true`, `null`) throws `LogArgumentError` (`->argument === 'levels_back'`) before
+anything is written. It is typed `mixed` and checked inside, because PHP's
+coercive `int` would accept `'1'` and `1.5` and raise a bare `TypeError` for
+`'abc'`. A context key called `levels_back` is ordinary data.
+
+```php
+function audit(string $message): void { \Tina4\Log::info($message, [], levelsBack: 1); }
+function handler(): void { audit('order saved'); }   // logs "function": "handler"
 ```
 
 **Format is TEXT by default (2026-08-01, all four frameworks).** Only

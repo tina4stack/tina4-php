@@ -8,6 +8,12 @@ https://tina4.com/php/36-releases
 
 ## Unreleased (3.13.171)
 
+### `->cache()` really caches
+
+- `Router::get(...)->cache()` set a flag nothing read, so the route was never cached unless `ResponseCache` was also listed as middleware. Now it puts the route behind the response cache with no middleware listed, on every method an `any()` registered. `->cache($ttl)` takes an optional TTL; with none it is `TINA4_CACHE_TTL` (default 60). It is the same `ResponseCache` with the same rules (no-store, RFC 9111 freshness, per-credential entries, never a page with a cookie-bound form token). A route that also lists `ResponseCache` runs one cache, in either order: a `ResponseCache` listed before `->cache()` is kept (a TTL given to `->cache()` replaces its TTL), and one listed after `->cache()` replaces the one `->cache()` added. `->noCache()` takes the route off the cache again.
+- X-Cache-TTL now reports the lifetime a stored response was cached for on a MISS and the seconds left on a HIT (it was the configured TTL); a response the cache does not store carries no X-Cache headers.
+- Upgrading: a route marked `->cache()` that relied on the declaration doing nothing will now serve cached responses for its TTL. Remove the declaration from any route whose GET response must be fresh on every request.
+
 ### Breaking: rate limiting settled (ADR-0049)
 
 The limiter stays off by default, as it was in PHP: it ran only once `TINA4_RATE_LIMIT` was set, and that is unchanged. Since 3.13.170 `App::start()` attached it as a global middleware; it is now the router's own first stage, counted once per request whether or not `App::start()` ran. What it does once on, what it accepts and where it keeps its counts changed.
@@ -96,6 +102,15 @@ Every response helper now only changes the request's response; the server commit
 - **New: `Access-Control-Expose-Headers: X-Request-ID`** on an allowed cross-origin response (never on a preflight or a refusal), so browser code can read the request id. `TINA4_CORS_EXPOSE_HEADERS` changes the list.
 - **CORS applies without `Router::use(CorsMiddleware::class)`.** `App::start()` registers it, as Python, Ruby and Node always have. An app with `TINA4_CORS_ORIGINS` set and no registration now sends CORS headers; the explicit call still works and can stay.
 - Under the built-in socket server (a child per request), a refused-origin warning is logged once per reason per serving process, as it already was with `TINA4_SERVE_FORK=false` (ADR-0066 s5). The forked children share a reason-only ledger in a private temp directory that the server removes when it stops.
+
+### Added: the logger can name a wrapper's caller
+
+- **`levelsBack` on every `Log` event method** (`debug`, `info`, `warning`, `error`, `critical`; third argument, or `levelsBack:` by name). A logging helper passes `levelsBack: 1` and the `function` field (`TINA4_LOG_FUNC=true`) names the helper's caller instead of the helper. The default of 0 stamps exactly as before, a negative value counts as 0, and a depth past the top of the stack leaves `function` out. A closure counts as a frame. The value must be an `int`: `'1'`, `1.5`, `true`, `null` or `'abc'` throws `LogArgumentError` naming `levels_back`, and nothing is written. The parameter is typed `mixed` and checked inside so every non-integer fails the same way, as in the other three frameworks. A context key called `levels_back` is still ordinary data. Started by Schalk in #488.
+- **The logger finds its own frames by class, not by function name.** An app function or facade method called `info` or `error` used to be skipped as if it were the logger: it was never stamped, and a facade that passed `levelsBack: 1` named one frame too high. Both are fixed.
+
+### AutoCrud pagination bounds (PAGE-DEC-01)
+
+- The list endpoint now clamps the low end the way it already capped the high end. `?limit=0`, a negative `?limit=` or a zero or negative `?per_page=` gives a one-row page (it used to read the whole table, past the 100-row cap), a negative `?offset=` becomes 0, and an offset past 9007199254740991 (2^53-1), sent directly or worked out from a huge `?page=`, is clamped to it instead of answering 500. A non-numeric `?limit=` (`?limit=abc`) now falls back to the default page of 10, as in Python; it used to become a one-row page. Thanks to Schalk (SAB13711), who wrote the clamp.
 
 ## 3.13.170 - 2026-12-05
 

@@ -51,6 +51,99 @@ function loggerfixture_named_handle(): void
     Log::info('ready', ['z' => 1, 'a' => ['y' => 2, 'b' => 3]]);
 }
 
+// A logging wrapper that stamps its OWN caller, not itself (levelsBack: 1).
+function loggerfixture_log_via_wrapper(string $message): void
+{
+    Log::info($message, [], levelsBack: 1);
+}
+
+function loggerfixture_wrapper_caller(): void
+{
+    loggerfixture_log_via_wrapper('through a wrapper');
+}
+
+function loggerfixture_log_off_the_top(): void
+{
+    Log::info('off the top', [], levelsBack: 999);
+}
+
+// An application facade whose methods share the logger's method names. The
+// logger must tell its own frames apart by class, not by name.
+class LoggerFixtureAppLog
+{
+    public static function info(string $message): void
+    {
+        Log::info($message, [], levelsBack: 1);  // stamp my caller, not me
+    }
+
+    public static function error(string $message): void
+    {
+        Log::error($message);  // an app method called `error` logging directly
+    }
+}
+
+function loggerfixture_handler_a(): void
+{
+    LoggerFixtureAppLog::info('through a facade');
+}
+
+function loggerfixture_outer_a(): void
+{
+    loggerfixture_handler_a();
+}
+
+function loggerfixture_app_error_caller(): void
+{
+    LoggerFixtureAppLog::error('from an app method named error');
+}
+
+function loggerfixture_handler_b(): void
+{
+    $wrap = function (string $message): void {
+        Log::info($message, [], levelsBack: 1);
+    };
+    $wrap('through a lambda');
+}
+
+function loggerfixture_outer_b(): void
+{
+    loggerfixture_handler_b();
+}
+
+function loggerfixture_descend(int $n): void
+{
+    if ($n === 0) {
+        Log::info('deep', [], levelsBack: 20);  // skip all 20 descend frames
+    } else {
+        loggerfixture_descend($n - 1);
+    }
+}
+
+function loggerfixture_deep_top(): void
+{
+    loggerfixture_descend(19);  // 20 descend frames deep
+}
+
+function loggerfixture_negative_direct(): void
+{
+    Log::info('negative', [], levelsBack: -3);
+}
+
+function loggerfixture_negative_outer(): void
+{
+    loggerfixture_negative_direct();
+}
+
+function loggerfixture_context_direct(): void
+{
+    Log::info('payload', ['levels_back' => 7]);
+}
+
+function loggerfixture_context_outer(): void
+{
+    loggerfixture_context_direct();
+}
+
 class LoggerFixtureContractTest extends TestCase
 {
     private string $tempDir;
@@ -530,6 +623,98 @@ class LoggerFixtureContractTest extends TestCase
         $this->assertSame(['a' => ['b' => 3, 'y' => 2], 'z' => 1], $entry['context']);
         $this->assertSame(['a', 'z'], array_keys($entry['context']));
         $this->assertSame(['b', 'y'], array_keys($entry['context']['a']));
+    }
+
+    public function testCallerDepthOverrideNamesTheWrappersCaller(): void
+    {
+        putenv('TINA4_LOG_FUNC=true');
+        Log::configure(format: 'json', output: 'file', logDir: $this->tempDir);
+        loggerfixture_wrapper_caller();
+        $entry = json_decode($this->linesOf($this->tempDir . '/tina4.log')[0], true);
+        $this->assertSame('loggerfixture_wrapper_caller', $entry['function']);       // the wrapper's caller
+        $this->assertNotSame('loggerfixture_log_via_wrapper', $entry['function']);   // not the wrapper itself
+    }
+
+    public function testCallerDepthBeyondTheStackOmitsTheFunction(): void
+    {
+        putenv('TINA4_LOG_FUNC=true');
+        Log::configure(format: 'json', output: 'file', logDir: $this->tempDir);
+        loggerfixture_log_off_the_top();  // must not throw
+        $entry = json_decode($this->linesOf($this->tempDir . '/tina4.log')[0], true);
+        $this->assertSame('off the top', $entry['message']);
+        $this->assertArrayNotHasKey('function', $entry);  // walked off the top: no name, no crash
+    }
+
+    private function firstCallerEntry(callable $call): array
+    {
+        putenv('TINA4_LOG_FUNC=true');
+        Log::configure(format: 'json', output: 'file', logDir: $this->tempDir);
+        $call();
+        return json_decode($this->linesOf($this->tempDir . '/tina4.log')[0], true);
+    }
+
+    public function testCallerDepthWrapperNamedLikeALogMethodNamesItsCaller(): void
+    {
+        $entry = $this->firstCallerEntry(fn () => loggerfixture_outer_a());
+        // not outer_a: the facade's `info` is one application frame
+        $this->assertSame('loggerfixture_handler_a', $entry['function']);
+    }
+
+    public function testCallerDepthApplicationFunctionNamedLikeALogMethodIsStamped(): void
+    {
+        $entry = $this->firstCallerEntry(fn () => loggerfixture_app_error_caller());
+        // the app's own `error`, not skipped as a logger frame
+        $this->assertSame('error', $entry['function']);
+    }
+
+    public function testCallerDepthCountsALambdaWrapperAsAFrame(): void
+    {
+        $entry = $this->firstCallerEntry(fn () => loggerfixture_outer_b());
+        $this->assertSame('loggerfixture_handler_b', $entry['function']);  // the closure is one frame in the skip
+    }
+
+    public function testCallerDepthReachesDeepStacks(): void
+    {
+        $entry = $this->firstCallerEntry(fn () => loggerfixture_deep_top());
+        $this->assertSame('loggerfixture_deep_top', $entry['function']);  // 20 frames up, past any fixed frame cap
+    }
+
+    public function testCallerDepthNegativeValueClampsToZero(): void
+    {
+        $entry = $this->firstCallerEntry(fn () => loggerfixture_negative_outer());
+        $this->assertSame('loggerfixture_negative_direct', $entry['function']);  // -3 behaves as 0
+    }
+
+    public function testCallerDepthContextFieldNamedLevelsBackStaysData(): void
+    {
+        $entry = $this->firstCallerEntry(fn () => loggerfixture_context_outer());
+        $this->assertSame('loggerfixture_context_direct', $entry['function']);  // the field did not move the stamp
+        $this->assertSame(['levels_back' => 7], $entry['context']);            // it is logged as ordinary data
+    }
+
+    public static function nonIntegerLevelsBackProvider(): array
+    {
+        return [
+            'numeric string' => ['1'],
+            'float' => [1.5],
+            'bool' => [true],
+            'null' => [null],
+            'word' => ['abc'],
+        ];
+    }
+
+    #[DataProvider('nonIntegerLevelsBackProvider')]
+    public function testCallerDepthNonIntegerValueRaisesAnArgumentError(mixed $bad): void
+    {
+        putenv('TINA4_LOG_FUNC=true');
+        Log::configure(format: 'json', output: 'file', logDir: $this->tempDir);
+        try {
+            Log::info('never written', [], levelsBack: $bad);
+            $this->fail('a non-integer levelsBack must raise LogArgumentError');
+        } catch (LogArgumentError $e) {
+            $this->assertSame('levels_back', $e->argument);
+        }
+        $this->assertSame([], $this->linesOf($this->tempDir . '/tina4.log'));  // rejected before anything is written
     }
 
     public function testNativeScalarMessagesUseJsonSpelling(): void
