@@ -470,15 +470,15 @@ class Log
     // REFERENCE so the one unavoidable copy stays fixed at exactly this
     // boundary and does not compound hop over hop; see normalize()'s
     // docblock for why that matters for circular-reference detection.
-    public static function debug(mixed $message, array $context = []): void { self::emit('DEBUG', $message, $context); }
-    public static function info(mixed $message, array $context = []): void { self::emit('INFO', $message, $context); }
-    public static function warning(mixed $message, array $context = []): void { self::emit('WARNING', $message, $context); }
-    public static function error(mixed $message, array $context = []): void { self::emit('ERROR', $message, $context); }
+    public static function debug(mixed $message, array $context = [], int $levelsBack = 0): void { self::emit('DEBUG', $message, $context, $levelsBack); }
+    public static function info(mixed $message, array $context = [], int $levelsBack = 0): void { self::emit('INFO', $message, $context, $levelsBack); }
+    public static function warning(mixed $message, array $context = [], int $levelsBack = 0): void { self::emit('WARNING', $message, $context, $levelsBack); }
+    public static function error(mixed $message, array $context = [], int $levelsBack = 0): void { self::emit('ERROR', $message, $context, $levelsBack); }
 
-    /** Critical -- the highest severity. Always emitted, subject only to the configured threshold. */
-    public static function critical(mixed $message, array $context = []): void { self::emit('CRITICAL', $message, $context); }
+    /** Critical -- the highest severity. Always emitted, subject only to the configured threshold. `$levelsBack` skips extra caller frames, as on every event method. */
+    public static function critical(mixed $message, array $context = [], int $levelsBack = 0): void { self::emit('CRITICAL', $message, $context, $levelsBack); }
 
-    private static function emit(string $level, mixed $message, array &$context): void
+    private static function emit(string $level, mixed $message, array &$context, int $levelsBack = 0): void
     {
         $snap = self::ensure();
         $consoleOk = $snap['stdout_enabled'] && self::LEVELS[$level] >= self::LEVELS[$snap['level']];
@@ -488,7 +488,7 @@ class Log
         }
 
         $requestId = self::$requestId;
-        $callerName = $snap['caller'] ? self::callerName() : null;
+        $callerName = $snap['caller'] ? self::callerName($levelsBack) : null;
         $event = self::buildEvent($level, $message, $requestId, $callerName, $context);
 
         if ($consoleOk) {
@@ -550,11 +550,17 @@ class Log
 
     private const OWN_FRAMES = ['callerName', 'buildEvent', 'emit', 'debug', 'info', 'warning', 'error', 'critical'];
 
-    public static function callerName(): ?string
+    public static function callerName(int $levelsBack = 0): ?string
     {
         try {
             $frames = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS);
-            $cap = min(16, count($frames));
+            // The logger's own frames are always skipped. `$levelsBack` then
+            // skips that many ADDITIONAL application frames above the direct
+            // caller, so a logging wrapper can pass levelsBack: 1 and have the
+            // log name its own caller. Walking past the top yields null, never
+            // an error. Default 0 is the original behaviour.
+            $skip = $levelsBack > 0 ? $levelsBack : 0;
+            $cap = min(16 + $skip, count($frames));
             for ($i = 0; $i < $cap; $i++) {
                 $frame = $frames[$i] ?? null;
                 if ($frame === null) {
@@ -565,6 +571,10 @@ class Log
                     continue;
                 }
                 if (in_array($function, self::OWN_FRAMES, true)) {
+                    continue;
+                }
+                if ($skip > 0) {
+                    $skip--;
                     continue;
                 }
                 if (str_starts_with($function, '{closure')) {

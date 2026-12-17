@@ -51,6 +51,22 @@ function loggerfixture_named_handle(): void
     Log::info('ready', ['z' => 1, 'a' => ['y' => 2, 'b' => 3]]);
 }
 
+// A logging wrapper that stamps its OWN caller, not itself (levelsBack: 1).
+function loggerfixture_log_via_wrapper(string $message): void
+{
+    Log::info($message, [], levelsBack: 1);
+}
+
+function loggerfixture_wrapper_caller(): void
+{
+    loggerfixture_log_via_wrapper('through a wrapper');
+}
+
+function loggerfixture_log_off_the_top(): void
+{
+    Log::info('off the top', [], levelsBack: 999);
+}
+
 class LoggerFixtureContractTest extends TestCase
 {
     private string $tempDir;
@@ -530,6 +546,26 @@ class LoggerFixtureContractTest extends TestCase
         $this->assertSame(['a' => ['b' => 3, 'y' => 2], 'z' => 1], $entry['context']);
         $this->assertSame(['a', 'z'], array_keys($entry['context']));
         $this->assertSame(['b', 'y'], array_keys($entry['context']['a']));
+    }
+
+    public function testCallerDepthOverrideNamesTheWrappersCaller(): void
+    {
+        putenv('TINA4_LOG_FUNC=true');
+        Log::configure(format: 'json', output: 'file', logDir: $this->tempDir);
+        loggerfixture_wrapper_caller();
+        $entry = json_decode($this->linesOf($this->tempDir . '/tina4.log')[0], true);
+        $this->assertSame('loggerfixture_wrapper_caller', $entry['function']);       // the wrapper's caller
+        $this->assertNotSame('loggerfixture_log_via_wrapper', $entry['function']);   // not the wrapper itself
+    }
+
+    public function testCallerDepthBeyondTheStackOmitsTheFunction(): void
+    {
+        putenv('TINA4_LOG_FUNC=true');
+        Log::configure(format: 'json', output: 'file', logDir: $this->tempDir);
+        loggerfixture_log_off_the_top();  // must not throw
+        $entry = json_decode($this->linesOf($this->tempDir . '/tina4.log')[0], true);
+        $this->assertSame('off the top', $entry['message']);
+        $this->assertArrayNotHasKey('function', $entry);  // walked off the top: no name, no crash
     }
 
     public function testNativeScalarMessagesUseJsonSpelling(): void
