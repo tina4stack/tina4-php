@@ -36,6 +36,7 @@
 namespace Tina4;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use Tina4\Graph\GraphAdapter;
 use Tina4\Graph\GraphConnectTimeout;
@@ -100,7 +101,9 @@ class GraphTest extends TestCase
     }
 
     /**
-     * The engine names the live matrix runs over.
+     * The engine names the live matrix runs over. Every case that uses it is in
+     * the graph_live group: CI runs those in its graph job, where the engines are
+     * provisioned, and excludes them from the test and php-compat jobs.
      *
      * @return array<int, array{0: string}>
      */
@@ -178,6 +181,7 @@ class GraphTest extends TestCase
 
     // ── the portable core + raw pass-through, per LIVE engine ────────────────
 
+    #[Group('graph_live')]
     #[DataProvider('engines')]
     public function testGraphConnectByUrlLive(string $engine): void
     {
@@ -185,6 +189,7 @@ class GraphTest extends TestCase
         $this->assertInstanceOf(GraphAdapter::class, $graph);
     }
 
+    #[Group('graph_live')]
     #[DataProvider('engines')]
     public function testGraphAddNode(string $engine): void
     {
@@ -197,6 +202,7 @@ class GraphTest extends TestCase
         $this->assertSame(36, $node->properties['age']);
     }
 
+    #[Group('graph_live')]
     #[DataProvider('engines')]
     public function testGraphAddEdge(string $engine): void
     {
@@ -212,6 +218,7 @@ class GraphTest extends TestCase
         $this->assertSame(2020, $edge->properties['since']);
     }
 
+    #[Group('graph_live')]
     #[DataProvider('engines')]
     public function testGraphGetNodeRoundtripAndMiss(string $engine): void
     {
@@ -226,6 +233,7 @@ class GraphTest extends TestCase
         $this->assertNull($graph->getNode($tmp->id));
     }
 
+    #[Group('graph_live')]
     #[DataProvider('engines')]
     public function testGraphUpdateDeleteNode(string $engine): void
     {
@@ -240,6 +248,29 @@ class GraphTest extends TestCase
         $this->assertNull($graph->getNode($a->id));
     }
 
+    #[Group('graph_live')]
+    #[DataProvider('engines')]
+    public function testGraphUpdateNodeAddsSeveralNewKeys(string $engine): void
+    {
+        // Ultipa 6.3 refused a SET of two or more keys a node lacks when the same
+        // statement returned properties(n) ("write conflict"); the update must land.
+        $graph = $this->liveGraph($engine);
+        $a = $graph->addNode(self::LABEL, ['name' => 'Grace']);
+        $out = $graph->updateNode($a->id, ['city' => 'New York', 'born' => 1906, 'navy' => true]);
+        $this->assertNotNull($out);
+        $this->assertSame($a->id, $out->id);
+        $this->assertSame('New York', $out->properties['city']);
+        $this->assertSame(1906, $out->properties['born']);
+        $this->assertTrue($out->properties['navy']);
+        $got = $graph->getNode($a->id)->properties;
+        $this->assertSame(
+            ['Grace', 'New York', 1906, true],
+            [$got['name'], $got['city'], $got['born'], $got['navy']]
+        );
+        $graph->deleteNode($a->id);
+    }
+
+    #[Group('graph_live')]
     #[DataProvider('engines')]
     public function testGraphNeighbors(string $engine): void
     {
@@ -254,6 +285,7 @@ class GraphTest extends TestCase
         $this->assertSame([], $graph->neighbors($a->id, 'both', 'NOPE'));
     }
 
+    #[Group('graph_live')]
     #[DataProvider('engines')]
     public function testGraphTraverseDepth(string $engine): void
     {
@@ -268,6 +300,7 @@ class GraphTest extends TestCase
         $this->assertContains($c->id, $reached);
     }
 
+    #[Group('graph_live')]
     #[DataProvider('engines')]
     public function testGraphRawQueryBoundParams(string $engine): void
     {
@@ -279,6 +312,7 @@ class GraphTest extends TestCase
         $this->assertSame('Bob', $result->records[0]['name']);
     }
 
+    #[Group('graph_live')]
     #[DataProvider('engines')]
     public function testGraphWriteFailsLoud(string $engine): void
     {
