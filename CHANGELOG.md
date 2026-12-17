@@ -95,6 +95,11 @@ Every response helper now only changes the request's response; the server commit
 - **CORS applies without `Router::use(CorsMiddleware::class)`.** `App::start()` registers it, as Python, Ruby and Node always have. An app with `TINA4_CORS_ORIGINS` set and no registration now sends CORS headers; the explicit call still works and can stay.
 - Under the built-in socket server (a child per request), a refused-origin warning is logged once per reason per serving process, as it already was with `TINA4_SERVE_FORK=false` (ADR-0066 s5). The forked children share a reason-only ledger in a private temp directory that the server removes when it stops.
 
+### Added: the logger can name a wrapper's caller
+
+- **`levelsBack` on every `Log` event method** (`debug`, `info`, `warning`, `error`, `critical`; third argument, or `levelsBack:` by name). A logging helper passes `levelsBack: 1` and the `function` field (`TINA4_LOG_FUNC=true`) names the helper's caller instead of the helper. The default of 0 stamps exactly as before, a negative value counts as 0, and a depth past the top of the stack leaves `function` out. A closure counts as a frame. The value must be an `int`: `'1'`, `1.5`, `true`, `null` or `'abc'` throws `LogArgumentError` naming `levels_back`, and nothing is written. The parameter is typed `mixed` and checked inside so every non-integer fails the same way, as in the other three frameworks. A context key called `levels_back` is still ordinary data. Started by Schalk in #488.
+- **The logger finds its own frames by class, not by function name.** An app function or facade method called `info` or `error` used to be skipped as if it were the logger: it was never stamped, and a facade that passed `levelsBack: 1` named one frame too high. Both are fixed.
+
 ## 3.13.170 - 2026-12-05
 
 ### Hardening and behaviour changes

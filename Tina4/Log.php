@@ -470,16 +470,84 @@ class Log
     // REFERENCE so the one unavoidable copy stays fixed at exactly this
     // boundary and does not compound hop over hop; see normalize()'s
     // docblock for why that matters for circular-reference detection.
-    public static function debug(mixed $message, array $context = [], int $levelsBack = 0): void { self::emit('DEBUG', $message, $context, $levelsBack); }
-    public static function info(mixed $message, array $context = [], int $levelsBack = 0): void { self::emit('INFO', $message, $context, $levelsBack); }
-    public static function warning(mixed $message, array $context = [], int $levelsBack = 0): void { self::emit('WARNING', $message, $context, $levelsBack); }
-    public static function error(mixed $message, array $context = [], int $levelsBack = 0): void { self::emit('ERROR', $message, $context, $levelsBack); }
+    //
+    // $levelsBack is declared `mixed` and checked in emit(), not typed `int`:
+    // PHP's coercive typing would take '1', 1.5 and true as integers and throw
+    // a bare \TypeError for 'abc', so the same mistake would behave four ways.
+    // Checking it here gives every non-integer one LogArgumentError, the same
+    // as Python, Ruby and Node (Decision 25).
 
-    /** Critical -- the highest severity. Always emitted, subject only to the configured threshold. `$levelsBack` skips extra caller frames, as on every event method. */
-    public static function critical(mixed $message, array $context = [], int $levelsBack = 0): void { self::emit('CRITICAL', $message, $context, $levelsBack); }
+    /**
+     * Logs a DEBUG event.
+     *
+     * @param mixed $message    The event message (any native value).
+     * @param array $context    Structured context, logged as data.
+     * @param mixed $levelsBack Extra application frames to skip when stamping the
+     *                          caller (`function`, with TINA4_LOG_FUNC on). An int;
+     *                          0 names the direct caller, a negative value counts as 0.
+     * @return void
+     * @throws LogArgumentError When $levelsBack is not an int.
+     */
+    public static function debug(mixed $message, array $context = [], mixed $levelsBack = 0): void { self::emit('DEBUG', $message, $context, $levelsBack); }
 
-    private static function emit(string $level, mixed $message, array &$context, int $levelsBack = 0): void
+    /**
+     * Logs an INFO event.
+     *
+     * @param mixed $message    The event message (any native value).
+     * @param array $context    Structured context, logged as data.
+     * @param mixed $levelsBack Extra application frames to skip when stamping the
+     *                          caller. An int; a negative value counts as 0.
+     * @return void
+     * @throws LogArgumentError When $levelsBack is not an int.
+     */
+    public static function info(mixed $message, array $context = [], mixed $levelsBack = 0): void { self::emit('INFO', $message, $context, $levelsBack); }
+
+    /**
+     * Logs a WARNING event.
+     *
+     * @param mixed $message    The event message (any native value).
+     * @param array $context    Structured context, logged as data.
+     * @param mixed $levelsBack Extra application frames to skip when stamping the
+     *                          caller. An int; a negative value counts as 0.
+     * @return void
+     * @throws LogArgumentError When $levelsBack is not an int.
+     */
+    public static function warning(mixed $message, array $context = [], mixed $levelsBack = 0): void { self::emit('WARNING', $message, $context, $levelsBack); }
+
+    /**
+     * Logs an ERROR event.
+     *
+     * @param mixed $message    The event message (any native value).
+     * @param array $context    Structured context, logged as data.
+     * @param mixed $levelsBack Extra application frames to skip when stamping the
+     *                          caller. An int; a negative value counts as 0.
+     * @return void
+     * @throws LogArgumentError When $levelsBack is not an int.
+     */
+    public static function error(mixed $message, array $context = [], mixed $levelsBack = 0): void { self::emit('ERROR', $message, $context, $levelsBack); }
+
+    /**
+     * Logs a CRITICAL event, the highest severity. Always emitted, subject only
+     * to the configured threshold.
+     *
+     * @param mixed $message    The event message (any native value).
+     * @param array $context    Structured context, logged as data.
+     * @param mixed $levelsBack Extra application frames to skip when stamping the
+     *                          caller. An int; a negative value counts as 0.
+     * @return void
+     * @throws LogArgumentError When $levelsBack is not an int.
+     */
+    public static function critical(mixed $message, array $context = [], mixed $levelsBack = 0): void { self::emit('CRITICAL', $message, $context, $levelsBack); }
+
+    private static function emit(string $level, mixed $message, array &$context, mixed $levelsBack = 0): void
     {
+        if (!is_int($levelsBack)) {
+            throw new LogArgumentError(
+                'levels_back must be an integer, got ' . get_debug_type($levelsBack),
+                'levels_back',
+                ['integer'],
+            );
+        }
         $snap = self::ensure();
         $consoleOk = $snap['stdout_enabled'] && self::LEVELS[$level] >= self::LEVELS[$snap['level']];
         $fileOk = $snap['file_enabled'] && self::LEVELS[$level] >= self::LEVELS[$snap['file_level']];
@@ -548,17 +616,26 @@ class Log
 
     // ── caller capture ───────────────────────────────────────────────
 
-    private const OWN_FRAMES = ['callerName', 'buildEvent', 'emit', 'debug', 'info', 'warning', 'error', 'critical'];
-
+    /**
+     * Returns the name of the application function that called the logger, or
+     * null when none can be resolved.
+     *
+     * The logger's own frames are always skipped. They are recognised by CLASS
+     * (`Log::class`), never by function name, so an application facade whose
+     * method is itself called `info` or `error` is an application frame like any
+     * other. `$levelsBack` then skips that many ADDITIONAL application frames
+     * above the direct caller, so a logging wrapper can pass `levelsBack: 1` and
+     * have the log name its own caller. A closure counts as a frame in the skip
+     * and is refused only as the landing frame. A negative value counts as 0;
+     * walking past the top yields null, never an error.
+     *
+     * @param int $levelsBack Extra application frames to skip.
+     * @return string|null The function name, or null.
+     */
     public static function callerName(int $levelsBack = 0): ?string
     {
         try {
             $frames = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS);
-            // The logger's own frames are always skipped. `$levelsBack` then
-            // skips that many ADDITIONAL application frames above the direct
-            // caller, so a logging wrapper can pass levelsBack: 1 and have the
-            // log name its own caller. Walking past the top yields null, never
-            // an error. Default 0 is the original behaviour.
             $skip = $levelsBack > 0 ? $levelsBack : 0;
             $cap = min(16 + $skip, count($frames));
             for ($i = 0; $i < $cap; $i++) {
@@ -570,7 +647,7 @@ class Log
                 if ($function === null || $function === '') {
                     continue;
                 }
-                if (in_array($function, self::OWN_FRAMES, true)) {
+                if (($frame['class'] ?? null) === self::class) {
                     continue;
                 }
                 if ($skip > 0) {
