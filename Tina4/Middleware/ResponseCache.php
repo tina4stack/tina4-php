@@ -258,7 +258,7 @@ class ResponseCache
      *
      * Stores the response through the singleton and returns nothing, because
      * an after* hook that keeps the response returns null (ADR-0045 after
-     * table; a returned pair would be a protocol error and a 500).
+     * table; the pair would be kept too, with a warning in the log).
      *
      * @param object $request  Tina4 request
      * @param object $response Tina4 response

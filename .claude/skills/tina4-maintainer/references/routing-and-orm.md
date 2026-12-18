@@ -105,7 +105,8 @@ the contract is `plan/v3/fixtures/middleware_contract.json`):
 | before | anything else (`true`, a string, a pair of other objects) | logged protocol error, clean 500 |
 | after | a Response | replaces the current response |
 | after | nothing | keeps it |
-| after | `false`, the pair, anything else | logged protocol error, clean 500 |
+| after | the pair | keeps the response, warns once per hook (3.13.172; a 500 in 3.13.171) |
+| after | `false`, a pair of other objects, anything else | logged protocol error, clean 500 |
 
 After a before hook returns nothing or the pair, a response left at 400 or more stops the
 chain as it stands (fail closed). The after chain never stops on a return value, and has no
@@ -126,13 +127,16 @@ class AuthCheck:
     @staticmethod
     def after_headers(request, response):      # MUST be `after_*`, not `after`
         response.header("X-Checked", "1")      # change the response in place...
-        return None                            # ...and return nothing (the pair here is a 500)
+        return None                            # ...and return nothing (the pair only warns)
 
 @middleware(AuthCheck)
 @get("/protected")
 async def protected_route(request, response):
     return response({"data": "secret"})
 ```
+
+A middleware class with no hook at all stops the boot (`MiddlewareConfigError`, ADR-0123). One
+attached after the boot refuses its requests with a logged 500.
 
 ## ORM
 

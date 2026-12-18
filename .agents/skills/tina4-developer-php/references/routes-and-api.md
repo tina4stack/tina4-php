@@ -137,8 +137,13 @@ class exposes static `before*` / `after*` methods, and what each returns decides
   not swap objects: change the request and response in place. A response left at 400 or more after
   the hook stops the chain. Anything else is a logged 500.
 - `after*`: change the response in place and return `null`, or return a `Response` to replace it.
-  Returning `[$request, $response]`, `false` or anything else is a logged 500. Every `after*` runs,
+  The `[$request, $response]` pair also keeps it, with a logged warning (it was a 500 in 3.13.171
+  only). `false` or anything else is a logged 500. Every `after*` runs,
   whatever an earlier one returned.
+
+A hook is a `public static` method whose name starts with `before` or `after`. A middleware class with none would never
+run, so the app refuses to start and names the class and its route (`MiddlewareConfigError`,
+ADR-0123, 3.13.172).
 
 ```php
 // src/app/AuthCheck.php
