@@ -58,10 +58,6 @@ Router::get('/fine', fn($request, $response) => $response('fine'))->middleware([
     fn($request, $response, $next) => $next($request, $response),
     'ResponseCache:1',
 ]);
-Router::get('/attach', function ($request, $response) use ($page) {
-    Router::get('/late', $page)->middleware([HookContractGuard::class]);
-    return $response('attached');
-});
 if ($mode === 'global') {
     Middleware::use(HookContractGuard::class);
 }
@@ -69,4 +65,14 @@ if ($mode === 'route') {
     Router::get('/admin', $page)->middleware([HookContractGuard::class]);
 }
 
-(new \Tina4\App(basePath: $basePath))->run('127.0.0.1', (int) $port);
+$app = new \Tina4\App(basePath: $basePath);
+if ($mode === 'fine') {
+    // Attached by a background task, so after the boot check and in the server's
+    // own process: on Linux each request runs in a fork, and a route a handler
+    // adds is gone with it.
+    $task = $app->background(function () use (&$task, $page): void {
+        Router::get('/late', $page)->middleware([HookContractGuard::class]);
+        $task->stop();
+    }, 0.1);
+}
+$app->run('127.0.0.1', (int) $port);

@@ -116,8 +116,10 @@ class MiddlewareHooksContractTest extends TestCase
     public function testAClassWithoutAHookAttachedAfterTheBootRefusesItsRequests(): void
     {
         $this->boot('fine');
-        $this->assertStringStartsWith('HTTP/1.1 200', $this->ask('/attach'));
-        $answer = $this->ask('/late');
+        $deadline = microtime(true) + 20;
+        do {
+            $answer = $this->ask('/late');
+        } while (str_starts_with($answer, 'HTTP/1.1 404') && microtime(true) < $deadline);
         $this->assertStringStartsWith('HTTP/1.1 500', $answer);
         $this->assertStringNotContainsString('the page', $answer);
         $this->assertStringContainsString('INTERNAL_SERVER_ERROR', $answer);
