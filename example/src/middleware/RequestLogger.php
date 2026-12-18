@@ -22,6 +22,6 @@ class RequestLogger
     {
         $duration = (microtime(true) - ($request->startTime ?? microtime(true))) * 1000;
         \Tina4\Log::info(sprintf("<-- %s %s %d %.1fms", $request->method, $request->url, $response->statusCode ?? 200, $duration));
-        return [$request, $response];
+        return null;   // keep the response; an after* hook never returns the pair
     }
 }

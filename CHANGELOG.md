@@ -8,6 +8,12 @@ https://tina4.com/php/36-releases
 
 ## 3.13.171 - 2026-12-17
 
+### Breaking: middleware hooks answer from one table (ADR-0045)
+
+- **An `after*` hook that returns the `[$request, $response]` pair now answers 500.** It returns `null` to keep the response, or a `Response` to replace it. Anything else, the pair and `false` included, is logged as `middleware protocol error` and the request gets a 500. When the hook is global that is every routed page, health checks you route yourself included. Up to 3.13.170 the pair was accepted.
+- **Upgrading:** in every `after*` hook, change `return [$request, $response];` to `return null;` (or drop the return). Changes the hook made to the response are kept.
+- `before*` hooks still accept the pair. Returning something outside their table (`true`, a string, a pair carrying a different response) is now a logged 500 as well, instead of carrying on. `Middleware::applyHookResult()` is replaced by `applyBeforeResult()` and `applyAfterResult()`.
+
 ### `->cache()` really caches
 
 - `Router::get(...)->cache()` set a flag nothing read, so the route was never cached unless `ResponseCache` was also listed as middleware. Now it puts the route behind the response cache with no middleware listed, on every method an `any()` registered. `->cache($ttl)` takes an optional TTL; with none it is `TINA4_CACHE_TTL` (default 60). It is the same `ResponseCache` with the same rules (no-store, RFC 9111 freshness, per-credential entries, never a page with a cookie-bound form token). A route that also lists `ResponseCache` runs one cache, in either order: a `ResponseCache` listed before `->cache()` is kept (a TTL given to `->cache()` replaces its TTL), and one listed after `->cache()` replaces the one `->cache()` added. `->noCache()` takes the route off the cache again.
@@ -1983,7 +1989,8 @@ where it meant "carry on" now ends the chain. Hooks that return
 built-in middleware and the documented convention. PHP's fluent `Response`
 methods return `$this`, so the shape to check for is a hook whose last statement
 is `return $response->header(...)` or similar; change it to
-`return [$request, $response];`.
+`return [$request, $response];`. (Since 3.13.171 this holds for `before*` hooks only: an
+`after*` hook returns `null`.)
 
 **Breaking:** `false` no longer renders 403 unconditionally. A hook that set a
 status or body before returning `false` now sends what it set (a deliberate 402
