@@ -142,8 +142,8 @@ class Middleware
                 $response = self::missing500($response, $class, $request);
                 return [$request, $response, $response];
             }
-            if (!self::hasHooks($class)) {
-                $response = self::hookless500($response, $class, $request);
+            if (!Middleware\HookCheck::hasHooks($class)) {
+                $response = Middleware\HookCheck::refuse($response, $class, $request);
                 return [$request, $response, $response];
             }
             $methods = self::discoverMethods($class, 'before');
@@ -316,67 +316,6 @@ class Middleware
         $short = (new \ReflectionClass($class))->getShortName();
         Log::warning("Middleware {$short}.{$method} returned the request/response pair; the response was kept. "
             . 'An after hook returns null, or a Response to replace it (ADR-0045).');
-    }
-
-    /**
-     * Whether the dispatcher finds any before* / after* hook on the class.
-     *
-     * @param string $class Fully-qualified class name
-     */
-    public static function hasHooks(string $class): bool
-    {
-        return self::discoverMethods($class, 'before') !== [] || self::discoverMethods($class, 'after') !== [];
-    }
-
-    /**
-     * Refuse a middleware class that would never run, at boot (ADR-0123).
-     *
-     * A guard whose hook is misnamed, or not `public static`, is never called, so
-     * the route it was attached to was served to everybody. Covers the global
-     * middleware and every route's own. A name that resolves to no class keeps its
-     * own rule: the request is refused ({@see missing500()}).
-     *
-     * @throws MiddlewareConfigError Naming the class, where it is used and what it has
-     */
-    public static function assertHooks(): void
-    {
-        $used = array_fill_keys(self::$globalMiddleware, 'global') + Router::classMiddlewareInUse();
-        foreach ($used as $class => $where) {
-            if (class_exists($class) && !self::hasHooks($class)) {
-                throw self::hooklessError($class, $where);
-            }
-        }
-    }
-
-    /**
-     * The error for a class nothing would ever call, naming what it does have.
-     *
-     * @param string $class Fully-qualified class name
-     * @param string $where The route it is attached to, or "global"; '' when unknown
-     */
-    private static function hooklessError(string $class, string $where = ''): MiddlewareConfigError
-    {
-        $found = array_slice(get_class_methods($class), 0, 5);
-        return new MiddlewareConfigError(
-            'Middleware ' . (new \ReflectionClass($class))->getShortName() . ($where === '' ? '' : " ({$where})")
-            . ' has no public static before* or after* hook, so it would never run and would guard nothing. '
-            . 'Name a hook such as beforeCheck'
-            . ($found === [] ? '.' : '; its methods are: ' . implode(', ', $found) . '.')
-        );
-    }
-
-    /**
-     * Build the 500 for a class without a hook that the boot did not see: one
-     * registered later, or dispatched without App::start(). It must not open the
-     * route. Same log line and generic body as {@see middleware500()}.
-     *
-     * @param Response     $response The response to build the 500 on
-     * @param string       $class    The middleware class
-     * @param Request|null $request  The request, for HTML/JSON negotiation
-     */
-    public static function hookless500(Response $response, string $class, ?Request $request = null): Response
-    {
-        return self::middleware500($response, $class, 'before*', self::hooklessError($class), $request);
     }
 
     /**

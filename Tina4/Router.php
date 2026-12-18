@@ -2411,8 +2411,8 @@ class Router
         Response &$response,
         string $className
     ): ?Response {
-        if (!Middleware::hasHooks($className)) {
-            return Middleware::hookless500($response, $className, $request);
+        if (!Middleware\HookCheck::hasHooks($className)) {
+            return Middleware\HookCheck::refuse($response, $className, $request);
         }
         foreach (Middleware::discoverMethods($className, 'before') as $method) {
             try {

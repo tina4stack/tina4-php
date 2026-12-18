@@ -9,6 +9,9 @@
  */
 
 use PHPUnit\Framework\TestCase;
+use Tina4\Middleware;
+use Tina4\Middleware\HookCheck;
+use Tina4\MiddlewareConfigError;
 
 /**
  * ADR-0123: a middleware without a hook never opens a route.
@@ -118,5 +121,21 @@ class MiddlewareHooksContractTest extends TestCase
         $this->assertStringStartsWith('HTTP/1.1 500', $answer);
         $this->assertStringNotContainsString('the page', $answer);
         $this->assertStringContainsString('INTERNAL_SERVER_ERROR', $answer);
+    }
+
+    /** The same check in process: what App::start() calls, and what it throws. */
+    public function testTheCheckThrowsMiddlewareConfigErrorForAClassWithoutAHook(): void
+    {
+        $before = Middleware::getGlobal();
+        try {
+            Middleware::use(\stdClass::class);
+            $this->assertFalse(HookCheck::hasHooks(\stdClass::class));
+            $this->expectException(MiddlewareConfigError::class);
+            $this->expectExceptionMessage('Middleware stdClass (global) has no public static before* or after* hook');
+            HookCheck::assertAll();
+        } finally {
+            Middleware::reset();
+            array_map(Middleware::use(...), $before);
+        }
     }
 }

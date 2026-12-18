@@ -705,7 +705,7 @@ class App
 
         // A middleware class without a hook would never run: a guard that guards
         // nothing. Refuse it at boot instead (ADR-0123).
-        Middleware::assertHooks();
+        Middleware\HookCheck::assertAll();
 
         // Apply pending DB migrations on startup (after DB bind + route
         // discovery, before serving) — NON-BREAKING. See autoMigrateOnStartup().
