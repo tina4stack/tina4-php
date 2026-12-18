@@ -2337,6 +2337,30 @@ class Router
     }
 
     /**
+     * The middleware classes the routes attach, each with the first route using it.
+     *
+     * @return array<string, string> Class name => "METHOD /path"
+     */
+    public static function classMiddlewareInUse(): array
+    {
+        $used = [];
+        foreach (self::$routes as $method => $routes) {
+            foreach ($routes as $route) {
+                foreach ($route['middleware'] as $mw) {
+                    // A string spec ("ResponseCache:300") and a callable are not classes.
+                    $class = is_string($mw) && self::resolveStringMiddleware($mw) === null
+                        ? self::resolveMiddlewareClass($mw)
+                        : null;
+                    if ($class !== null) {
+                        $used += [$class => "{$method} {$route['pattern']}"];
+                    }
+                }
+            }
+        }
+        return $used;
+    }
+
+    /**
      * Invoke a callable middleware, converting a throw into a clean 500.
      *
      * Both call sites in {@see runRouteMiddleware()} had this try/catch
@@ -2387,6 +2411,9 @@ class Router
         Response &$response,
         string $className
     ): ?Response {
+        if (!Middleware::hasHooks($className)) {
+            return Middleware::hookless500($response, $className, $request);
+        }
         foreach (Middleware::discoverMethods($className, 'before') as $method) {
             try {
                 $mwResult = $className::$method($request, $response);

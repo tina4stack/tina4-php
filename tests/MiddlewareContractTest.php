@@ -294,7 +294,7 @@ PHP;
             }
             if (!empty($then['logged'])) {
                 usleep(100_000);
-                $wanted = self::PROBE_CLASS[$scope] . '.' . $case['given']['phase'] . 'Probe';
+                $wanted = self::PROBE_CLASS[$scope] . '.' . $case['given']['phase'] . 'Probe' . (isset($then['log_contains']) ? ' ' . $then['log_contains'] : '');
                 $this->assertStringContainsString($wanted, self::$server->log(), "{$where}: the log does not name {$wanted}");
             }
         }
@@ -308,7 +308,7 @@ PHP;
         $fixture = json_decode((string) file_get_contents(self::FIXTURE), true);
         $this->assertStringContainsString('tina4-php/tests/fixtures/middleware_contract.json', implode("\n", $fixture['_comment']));
         $this->assertSame(['route', 'global', 'pre_match'], $fixture['scopes']);
-        $this->assertCount(23, self::cases());
+        $this->assertCount(24, self::cases());
     }
 
     // ── before-hook-result-table ────────────────────────────────────────────
@@ -400,7 +400,7 @@ PHP;
         $this->runCase('MW-A03');
     }
 
-    public function testMwA04AnAfterHookThatReturnsTheRequestAndResponsePairIsAProtocolErrorAClean500AndTheAfterChainContinues(): void
+    public function testMwA04AnAfterHookThatReturnsTheRequestAndResponsePairKeepsTheResponseLogsAWarningAndTheAfterChainContinues(): void
     {
         $this->runCase('MW-A04');
     }
@@ -428,5 +428,10 @@ PHP;
     public function testMwA09AClean500FromAnAfterHookKeepsTheFieldsTheRequestSetAndDropsTheFailedBodys(): void
     {
         $this->runCase('MW-A09');
+    }
+
+    public function testMwA10AnAfterHookThatReturnsAPairWithAnotherResponseIsAProtocolErrorAClean500AndTheAfterChainContinues(): void
+    {
+        $this->runCase('MW-A10');
     }
 }

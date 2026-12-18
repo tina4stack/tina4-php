@@ -703,6 +703,10 @@ class App
         // tier answers those paths first (ADR-0046). Refuse it at boot instead.
         Health::assertNoReservedConflicts();
 
+        // A middleware class without a hook would never run: a guard that guards
+        // nothing. Refuse it at boot instead (ADR-0123).
+        Middleware::assertHooks();
+
         // Apply pending DB migrations on startup (after DB bind + route
         // discovery, before serving) — NON-BREAKING. See autoMigrateOnStartup().
         $this->autoMigrateOnStartup();
@@ -971,7 +975,7 @@ class App
     {
         try {
             $this->start();
-        } catch (DiscoveryError | \Tina4\Middleware\RateLimitConfigError | SystemRouteError | ShutdownConfigError $e) {
+        } catch (DiscoveryError | \Tina4\Middleware\RateLimitConfigError | SystemRouteError | MiddlewareConfigError | ShutdownConfigError $e) {
             $stderr = defined('STDERR') ? \STDERR : fopen('php://stderr', 'wb');
             fwrite($stderr, "\n  " . $e->getMessage() . "\n\n");
             exit(1);
