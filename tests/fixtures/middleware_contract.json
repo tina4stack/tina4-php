@@ -19,8 +19,10 @@
     "",
     "  AFTER   a Response      replaces the current response; the after chain continues",
     "          nothing         keeps it; the after chain continues",
-    "          anything else   (false and the pair included) protocol error: logged,",
-    "                          clean 500, the after chain continues",
+    "          the pair        keeps it, as nothing does, and logs a warning once per",
+    "                          hook; the after chain continues (owner, 2026-12-18)",
+    "          anything else   (false and a foreign pair included) protocol error:",
+    "                          logged, clean 500, the after chain continues",
     "          no status rule: a 4xx must not stop the after chain",
     "",
     "HOW A RUNNER EXECUTES A CASE. The runner boots the REAL framework over a real",
@@ -70,8 +72,8 @@
   "version": 1,
   "feature": 33,
   "adr": "ADR-0045",
-  "decided": "2026-12-08",
-  "takes_effect": "the next 3.13 release (3.13.171)",
+  "decided": "2026-12-08, after-hook pair amended 2026-12-18",
+  "takes_effect": "3.13.171; the after-hook pair 3.13.172",
   "contract": "plan/v3/features/033-middleware-pipeline.md",
   "scopes": [
     "route",
@@ -81,7 +83,7 @@
   "schema": {
     "given": "phase (before|after), optional handler_sets {header, cookie, content_disposition}, optional before_returns (false, after-phase only), optional sets {status, text, header:[name,value]} applied in place, returns (nothing|pair|foreign_pair|false|true|text|own_response|response), response {status, text, location} when returns is response",
     "when": "one GET /mw/<scope>/<case id lower-cased> per scope, Accept: application/json, over a real socket",
-    "then": "status; body (exact text) or json_body (parsed, exact) or json_code (the canonical envelope's code); location; header_values; headers_present / headers_absent; cookies_present (Set-Cookie names); logged"
+    "then": "status; body (exact text) or json_body (parsed, exact) or json_code (the canonical envelope's code); location; header_values; headers_present / headers_absent; cookies_present (Set-Cookie names); logged; log_contains (text that follows the hook name on its log line)"
   },
   "invariants": [
     {
@@ -421,7 +423,7 @@
     {
       "id": "after-hook-result-table",
       "adr": "ADR-0045",
-      "rule": "An after hook's return value: a Response replaces the current response; nothing keeps it; false, the pair or anything else is a protocol error that is logged and turns the response into a clean 500. In every row the remaining after hooks still run, and there is no status rule.",
+      "rule": "An after hook's return value: a Response replaces the current response; nothing keeps it; the framework's own pair keeps it too and logs a warning once per hook; false, a pair carrying another response or anything else is a protocol error that is logged and turns the response into a clean 500. In every row the remaining after hooks still run, and there is no status rule.",
       "why": "An after hook runs while cleanup is still owed to the other layers and must not be able to cancel it. Before ADR-0045, Python, PHP and Node ended the after chain on a returned Response or false, Ruby ignored false, and all four let the pair rebind.",
       "suites": {
         "python": "tests/test_middleware_contract.py",
@@ -497,20 +499,34 @@
         },
         {
           "id": "MW-A04",
-          "name": "an after hook that returns the request and response pair is a protocol error, a clean 500, and the after chain continues",
+          "name": "an after hook that returns the request and response pair keeps the response, logs a warning, and the after chain continues",
           "given": {
             "phase": "after",
+            "sets": {
+              "header": [
+                "X-Probe",
+                "after"
+              ]
+            },
             "returns": "pair"
           },
           "then": {
-            "status": 500,
-            "json_code": "INTERNAL_SERVER_ERROR",
+            "status": 200,
+            "json_body": {
+              "handler": "ran"
+            },
             "logged": true,
+            "log_contains": "returned the request/response pair",
+            "header_values": {
+              "X-Probe": "after"
+            },
             "headers_present": [
+              "X-Handler",
+              "X-W1-After",
               "X-W2-After"
             ]
           },
-          "witness": "the pair is a before-table row only"
+          "witness": "the pair was the documented after-hook return until 3.13.171 made it a 500, which took every page of an app with one such global hook down; it says the same as returning nothing"
         },
         {
           "id": "MW-A05",
@@ -633,6 +649,23 @@
             ]
           },
           "witness": "the 500 replaces the representation (Content-Type, Content-Length, Content-Disposition) and nothing else: a cookie, a security or CORS header and any field the handler or an earlier hook set still reach the client. Node used to restore the headers to their state before the handler, so the handler's cookie and every after hook's header vanished from the 500"
+        },
+        {
+          "id": "MW-A10",
+          "name": "an after hook that returns a pair with another response is a protocol error, a clean 500, and the after chain continues",
+          "given": {
+            "phase": "after",
+            "returns": "foreign_pair"
+          },
+          "then": {
+            "status": 500,
+            "json_code": "INTERNAL_SERVER_ERROR",
+            "logged": true,
+            "headers_present": [
+              "X-W2-After"
+            ]
+          },
+          "witness": "only the framework's own pair is accepted: dropping a response the hook built would lose it without a word"
         }
       ]
     }

@@ -3434,7 +3434,15 @@ class Server
             if ($hk === '' || $hk[0] === '_') {
                 continue;
             }
-            $_SERVER['HTTP_' . strtoupper(str_replace('-', '_', $hk))] = $hv;
+            $key = 'HTTP_' . strtoupper(str_replace('-', '_', $hk));
+            // HTTP_PROXY is configuration, not a header: under the CLI SAPI,
+            // HTTP clients read it as the operator's outgoing proxy, so a
+            // request never sets it (the CGI servers leave it out too). The
+            // header itself stays on $request->headers['proxy'].
+            if ($key === 'HTTP_PROXY') {
+                continue;
+            }
+            $_SERVER[$key] = $hv;
         }
     }
 

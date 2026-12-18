@@ -6,7 +6,25 @@ number means the same thing everywhere.
 **The authoritative release notes for every shipped version live in the documentation:**
 https://tina4.com/php/36-releases
 
+## 3.13.172 - 2026-12-18
+
+### Breaking: a middleware class without a hook stops the boot (ADR-0123)
+
+- A middleware class with no public static `before*` or `after*` hook was accepted and never ran, so a guard with a misnamed hook let every request through: a hook that is not `public static` is not called. The app now refuses to start with `MiddlewareConfigError`, naming the class, the route it is on and the methods it has. A class attached after the boot refuses its requests with a logged 500 instead of letting them through.
+- **Upgrading:** if the boot stops, give the class a hook such as `beforeCheck`, or remove it. If it was meant to guard a route, that route has been open: check what was reachable.
+
+### Fixed
+
+- An `after*` hook that returns the `[$request, $response]` pair keeps the response again, as it did up to 3.13.170, and logs a warning once per hook. 3.13.171 answered 500, which took down every page of an app with one such global hook. `null`, or a Response to replace it, is still the form to write. A pair carrying a different response stays a logged 500.
+- Security: the built-in server no longer copies a request header into `$_SERVER['HTTP_PROXY']`, which command-line HTTP clients read as the outgoing proxy setting. The header stays on `$request->headers`. Apps served by Apache, nginx or PHP-FPM were not affected by this server.
+
 ## 3.13.171 - 2026-12-17
+
+### Breaking: middleware hooks answer from one table (ADR-0045)
+
+- **An `after*` hook that returns the `[$request, $response]` pair now answers 500.** It returns `null` to keep the response, or a `Response` to replace it. Anything else, the pair and `false` included, is logged as `middleware protocol error` and the request gets a 500. When the hook is global that is every routed page, health checks you route yourself included. Up to 3.13.170 the pair was accepted, and 3.13.172 accepts it again.
+- **Upgrading:** in every `after*` hook, change `return [$request, $response];` to `return null;` (or drop the return). Changes the hook made to the response are kept.
+- `before*` hooks still accept the pair. Returning something outside their table (`true`, a string, a pair carrying a different response) is now a logged 500 as well, instead of carrying on. `Middleware::applyHookResult()` is replaced by `applyBeforeResult()` and `applyAfterResult()`.
 
 ### `->cache()` really caches
 
@@ -1983,7 +2001,8 @@ where it meant "carry on" now ends the chain. Hooks that return
 built-in middleware and the documented convention. PHP's fluent `Response`
 methods return `$this`, so the shape to check for is a hook whose last statement
 is `return $response->header(...)` or similar; change it to
-`return [$request, $response];`.
+`return [$request, $response];`. (Since 3.13.171 this holds for `before*` hooks only: an
+`after*` hook returns `null`.)
 
 **Breaking:** `false` no longer renders 403 unconditionally. A hook that set a
 status or body before returning `false` now sends what it set (a deliberate 402

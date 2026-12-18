@@ -188,4 +188,103 @@ class ServerSuperglobalLeakTest extends TestCase
         $this->assertArrayNotHasKey('HTTP__PATH', $_SERVER);
         $this->assertArrayNotHasKey('HTTP__METHOD', $_SERVER);
     }
+
+    /**
+     * HTTP_PROXY is the one HTTP_* name that is configuration, not a header:
+     * under the CLI SAPI, HTTP clients read $_SERVER['HTTP_PROXY'] as the
+     * operator's outgoing proxy. A request must never be able to set it.
+     */
+    public function testProxyRequestHeaderIsNotMappedToServer(): void
+    {
+        $this->populate(['proxy' => 'http://127.0.0.1:9', 'host' => 'localhost:7145']);
+        $this->assertArrayNotHasKey('HTTP_PROXY', $_SERVER);
+    }
+
+    public function testOtherProxyNamedHeadersAreStillMapped(): void
+    {
+        $this->populate([
+            'proxy-authorization' => 'Basic abc',
+            'x-proxy' => 'edge-1',
+            'host' => 'localhost:7145',
+        ]);
+        $this->assertSame('Basic abc', $_SERVER['HTTP_PROXY_AUTHORIZATION']);
+        $this->assertSame('edge-1', $_SERVER['HTTP_X_PROXY']);
+    }
+
+    /**
+     * The same rule on the real built-in server: App::run() in a child process,
+     * asked over a socket, with the operator's own HTTP_PROXY in its environment.
+     */
+    public function testRealServerNeverTakesItsProxyFromARequest(): void
+    {
+        $dir = \TempPath::dir('tina4_server_globals_');
+        file_put_contents(
+            $dir . '/index.php',
+            "<?php\nrequire " . var_export(dirname(__DIR__) . '/vendor/autoload.php', true) . ";\n"
+            . "\\Tina4\\Router::get('/globals', fn(\$request, \$response) => \$response->json([\n"
+            . "    'server' => \$_SERVER['HTTP_PROXY'] ?? null,\n"
+            . "    'env' => getenv('HTTP_PROXY'),\n"
+            . "    'header' => \$request->headers['proxy'] ?? null,\n"
+            . "    'custom' => \$_SERVER['HTTP_X_CUSTOM'] ?? null,\n"
+            . "]));\n"
+            . "(new \\Tina4\\App(basePath: __DIR__))->run('127.0.0.1', (int) \$argv[1]);\n"
+        );
+        $port = \FreePort::get();
+        $log = $dir . '/server.log';
+        $proc = proc_open(
+            [PHP_BINARY, $dir . '/index.php', (string) $port],
+            [0 => ['file', \Tina4\Shell::nullDevice(), 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']],
+            $pipes,
+            $dir,
+            array_replace(getenv() ?: [], [
+                'HTTP_PROXY' => 'http://operator.test:3128',
+                'TINA4_DEBUG' => 'false',
+                'TINA4_SECRET' => 'server-globals-php-secret-0123456789abcdef',
+                'TINA4_OVERRIDE_CLIENT' => 'true',
+                'TINA4_NO_BROWSER' => 'true',
+                'TINA4_SUPPRESS' => 'true',
+                'TINA4_AUTO_MIGRATE' => 'false',
+            ])
+        );
+        $this->assertIsResource($proc);
+
+        $answers = [];
+        try {
+            foreach (['Proxy', 'proxy', 'PROXY'] as $name) {
+                $answers[$name] = $this->askServer($port, "{$name}: http://127.0.0.1:9\r\nX-Custom: kept\r\n");
+            }
+        } finally {
+            proc_terminate($proc, \PosixSignal::KILL);
+            proc_close($proc);
+            $output = (string) @file_get_contents($log);
+        }
+
+        foreach ($answers as $name => $answer) {
+            $this->assertIsArray($answer, "no JSON answer for {$name}: {$output}");
+            $this->assertNotSame('http://127.0.0.1:9', $answer['server'], "{$name} reached \$_SERVER['HTTP_PROXY']");
+            $this->assertSame('http://operator.test:3128', $answer['env'], "{$name} changed the process environment");
+            // The header itself stays readable where request data belongs.
+            $this->assertSame('http://127.0.0.1:9', $answer['header']);
+            $this->assertSame('kept', $answer['custom']);
+        }
+    }
+
+    /** Send one GET /globals, retrying while the server boots, and decode its JSON body. */
+    private function askServer(int $port, string $headers): mixed
+    {
+        $deadline = microtime(true) + 20;
+        while (microtime(true) < $deadline) {
+            $client = @stream_socket_client("tcp://127.0.0.1:{$port}", $errno, $errstr, 0.2);
+            if ($client === false) {
+                usleep(50000);
+                continue;
+            }
+            fwrite($client, "GET /globals HTTP/1.1\r\nHost: 127.0.0.1\r\n{$headers}Connection: close\r\n\r\n");
+            stream_set_timeout($client, 10);
+            $response = (string) stream_get_contents($client);
+            fclose($client);
+            return json_decode((string) strstr($response, '{'), true);
+        }
+        return null;
+    }
 }

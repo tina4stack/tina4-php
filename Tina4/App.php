@@ -43,7 +43,7 @@ class App
      *
      * @var string
      */
-    public static string $VERSION = '3.13.171';
+    public static string $VERSION = '3.13.172';
 
     /**
      * The health path that is served no matter what TINA4_HEALTH_PATH says.
@@ -703,6 +703,10 @@ class App
         // tier answers those paths first (ADR-0046). Refuse it at boot instead.
         Health::assertNoReservedConflicts();
 
+        // A middleware class without a hook would never run: a guard that guards
+        // nothing. Refuse it at boot instead (ADR-0123).
+        Middleware\HookCheck::assertAll();
+
         // Apply pending DB migrations on startup (after DB bind + route
         // discovery, before serving) — NON-BREAKING. See autoMigrateOnStartup().
         $this->autoMigrateOnStartup();
@@ -971,7 +975,7 @@ class App
     {
         try {
             $this->start();
-        } catch (DiscoveryError | \Tina4\Middleware\RateLimitConfigError | SystemRouteError | ShutdownConfigError $e) {
+        } catch (DiscoveryError | \Tina4\Middleware\RateLimitConfigError | SystemRouteError | MiddlewareConfigError | ShutdownConfigError $e) {
             $stderr = defined('STDERR') ? \STDERR : fopen('php://stderr', 'wb');
             fwrite($stderr, "\n  " . $e->getMessage() . "\n\n");
             exit(1);

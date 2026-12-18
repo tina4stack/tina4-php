@@ -43,8 +43,10 @@ namespace Tina4;
  *
  *   AFTER   | a Response object       | replaces the current response
  *           | null                    | keeps it
+ *           | [$request, $response]   | keeps it, and logs a warning once per hook
+ *           | (the framework's own)   |
  *           | anything else (false    | protocol error: logged, clean 500
- *           | and the pair included)  |
+ *           | included)               |
  *
  *   The after chain never stops: every remaining after* hook still runs, and
  *   there is no status rule (a 4xx is what an after* hook exists to decorate).
@@ -78,6 +80,9 @@ class Middleware
 {
     /** @var array<string> Fully-qualified class names of global middleware */
     private static array $globalMiddleware = [];
+
+    /** @var array<string, true> After hooks already warned about returning the pair */
+    private static array $pairWarned = [];
 
     /**
      * Register a middleware class to run on every request.
@@ -137,6 +142,10 @@ class Middleware
                 $response = self::missing500($response, $class, $request);
                 return [$request, $response, $response];
             }
+            if (!Middleware\HookCheck::hasHooks($class)) {
+                $response = Middleware\HookCheck::refuse($response, $class, $request);
+                return [$request, $response, $response];
+            }
             $methods = self::discoverMethods($class, 'before');
 
             foreach ($methods as $method) {
@@ -175,7 +184,8 @@ class Middleware
      *
      * Return values are read per the AFTER table on this class
      * ({@see applyAfterResult()}): a returned Response replaces the current
-     * one, null keeps it, and anything else is a logged 500. None of them ends
+     * one, null keeps it, so does the framework's own pair (with a logged
+     * warning), and anything else is a logged 500. None of them ends
      * the after pass.
      *
      * An after* method that THROWS is caught, LOGGED, and converted to a
@@ -281,7 +291,31 @@ class Middleware
         if ($result === null) {
             return $response;
         }
+        if (self::isOwnPair($result, $request, $response)) {
+            // What every after* hook was told to return before 3.13.171. It says
+            // the same thing as null, so it keeps the response (ADR-0045,
+            // amended 2026-12-18); the log asks for the current form, once.
+            self::warnPair($class, $method);
+            return $response;
+        }
         return self::protocolError($response, $class, $method, $result, $request);
+    }
+
+    /**
+     * Log the older after-hook return form, once per hook per process.
+     *
+     * @param string $class  The middleware class
+     * @param string $method The after* hook that returned the pair
+     */
+    private static function warnPair(string $class, string $method): void
+    {
+        if (isset(self::$pairWarned["{$class}::{$method}"])) {
+            return;
+        }
+        self::$pairWarned["{$class}::{$method}"] = true;
+        $short = (new \ReflectionClass($class))->getShortName();
+        Log::warning("Middleware {$short}.{$method} returned the request/response pair; the response was kept. "
+            . 'An after hook returns null, or a Response to replace it (ADR-0045).');
     }
 
     /**
