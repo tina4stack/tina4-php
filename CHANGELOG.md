@@ -6,6 +6,17 @@ number means the same thing everywhere.
 **The authoritative release notes for every shipped version live in the documentation:**
 https://tina4.com/php/36-releases
 
+## 3.13.173 - 2026-12-21
+
+### Security
+
+- **A template calls only the functions the application gave it.** `{{ fmt(x) }}` used to call any PHP function whose name was in the render data under `fmt`, so an app that passes request values into `render()` could be made to run a function of the visitor's choice. A string or an array from the data is never called now, and it no longer hides a helper registered with `addGlobal`. A closure or an invokable object still works.
+- **Mail refuses a line break in an address, a header name or value, the reply-to, the subject, the from name or an attachment name.** These values were written into the message and the SMTP conversation as given, so one taken from a contact form could add headers or recipients, or send a message of its own. The send returns a failure naming the field, before it connects. A header value may still be folded: a line break, then a space or tab, then more text.
+
+### Upgrading
+
+- `addGlobal('up', 'strtoupper')`, a function given by name, no longer runs. Register `strtoupper(...)` or a closure.
+
 ## 3.13.172 - 2026-12-18
 
 ### Breaking: a middleware class without a hook stops the boot (ADR-0123)
