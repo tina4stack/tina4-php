@@ -144,4 +144,131 @@ class FrondEscapingHardeningTest extends TestCase
         $out = $f->renderString("{{ u.n('hi') }}", ['u' => ['n' => fn($x) => strtoupper($x)]]);
         $this->assertSame('HI', $out);
     }
+
+    /** @var array<int, mixed> Arguments seen by recordCall(). */
+    public static array $calls = [];
+
+    public static function recordCall(mixed $arg = null): string
+    {
+        self::$calls[] = $arg;
+        return 'CALLED';
+    }
+
+    /**
+     * The shapes PHP's is_callable() accepts that render data can carry and
+     * that record a call: a "Class::method" string and a [class, method] array
+     * (a query string such as fmt[]=Class&fmt[]=method builds the latter).
+     * A plain function name is covered by the strtoupper tests below.
+     *
+     * @return array<string, array{mixed}>
+     */
+    public static function dataCallableShapes(): array
+    {
+        return [
+            'static method string' => [__CLASS__ . '::recordCall'],
+            'class method array' => [[__CLASS__, 'recordCall']],
+        ];
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function callSites(): array
+    {
+        return [
+            'bare call' => ['{{ fmt(v) }}'],
+            'bare call with filter' => ['{{ fmt(v)|upper }}'],
+            'bare call in condition' => ['{% if fmt(v) %}y{% endif %}'],
+            'bare call in concat' => ['{{ "a" ~ fmt(v) }}'],
+            'bare call then member' => ['{{ fmt(v).x }}'],
+            'dotted call then member' => ['{{ u.fmt(v).x }}'],
+            'dotted call then index' => ['{{ u.fmt(v)[0] }}'],
+        ];
+    }
+
+    /**
+     * F6 at the remaining call sites: a bare {{ name(...) }} and a method
+     * segment inside a longer path must not run a string or array from data.
+     */
+    public function testDataCallableShapesAreNotInvokedAtAnyCallSite(): void
+    {
+        foreach (self::dataCallableShapes() as $shapeName => [$shape]) {
+            foreach (self::callSites() as $siteName => [$source]) {
+                foreach ([false, true] as $sandboxed) {
+                    self::$calls = [];
+                    $f = $this->frond();
+                    if ($sandboxed) {
+                        $f->sandbox(null, null, ['fmt', 'u', 'v']);
+                    }
+                    $f->renderString($source, ['fmt' => $shape, 'u' => ['fmt' => $shape], 'v' => 'x']);
+                    $this->assertSame(
+                        [],
+                        self::$calls,
+                        "$shapeName via $siteName" . ($sandboxed ? ' (sandboxed)' : '') . ' was invoked'
+                    );
+                }
+            }
+        }
+    }
+
+    public function testDataStringIsNotCalledThroughFileRender(): void
+    {
+        $dir = sys_get_temp_dir() . '/frond-f6-' . bin2hex(random_bytes(4));
+        mkdir($dir);
+        file_put_contents($dir . '/page.twig', 'Created: {{ fmt(created) }}');
+        try {
+            $out = (new Frond($dir))->render('page.twig', ['fmt' => 'strtoupper', 'created' => 'marker']);
+        } finally {
+            unlink($dir . '/page.twig');
+            rmdir($dir);
+        }
+        $this->assertSame('Created: ', $out);
+    }
+
+    public function testDataValueDoesNotHideOrReplaceGlobal(): void
+    {
+        self::$calls = [];
+        $f = $this->frond();
+        $f->addGlobal('fmt', fn($v) => "[$v]");
+        $this->assertSame('[x]', $f->renderString('{{ fmt(v) }}', ['v' => 'x']));
+        $this->assertSame('[x]', $f->renderString('{{ fmt(v) }}', ['fmt' => 'strtoupper', 'v' => 'x']));
+        $this->assertSame('[x]', $f->renderString('{{ fmt(v) }}', ['fmt' => [__CLASS__, 'recordCall'], 'v' => 'x']));
+        $this->assertSame([], self::$calls);
+    }
+
+    public function testDataStringDoesNotHideClassGlobal(): void
+    {
+        Frond::addGlobal('f6_class_helper', fn($v) => "<$v>");
+        try {
+            $out = $this->frond()->renderString('{{ f6_class_helper(v)|raw }}', ['f6_class_helper' => 'strtoupper', 'v' => 'x']);
+        } finally {
+            Frond::clearRegistry();
+        }
+        $this->assertSame('<x>', $out);
+    }
+
+    public function testDataClosureStillOverridesGlobal(): void
+    {
+        $f = $this->frond();
+        $f->addGlobal('fmt', fn($v) => "[$v]");
+        $this->assertSame('(x)', $f->renderString('{{ fmt(v) }}', ['fmt' => fn($v) => "($v)", 'v' => 'x']));
+    }
+
+    public function testInvokableObjectAndGlobalsStillCallable(): void
+    {
+        $f = $this->frond();
+        $f->addGlobal('now', fn() => 'NOW');
+        $f->addGlobal('wrap', fn($v) => "<$v>");
+        $invokable = new class {
+            public function __invoke(string $v): string
+            {
+                return strtoupper($v);
+            }
+        };
+        $out = $f->renderString(
+            '{{ now() }} {{ now }} {{ wrap(v)|raw }} {{ inv(v) }} {{ u.n(v)|upper }}',
+            ['v' => 'x', 'inv' => $invokable, 'u' => ['n' => fn($v) => "n$v"]]
+        );
+        $this->assertSame('NOW NOW <x> X NX', $out);
+    }
 }

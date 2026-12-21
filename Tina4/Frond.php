@@ -2734,9 +2734,18 @@ class Frond
             return $this->evaluateDottedCall($funcName, $argsStr, $data);
         }
 
-        if (isset($data[$funcName]) && is_callable($data[$funcName])) {
+        if (isset($data[$funcName]) && self::isContextCallable($data[$funcName])) {
             $args = trim($argsStr) !== '' ? $this->parseFilterArgs($argsStr, $data) : [];
             return ($data[$funcName])(...$args);
+        }
+
+        // A render-data value that cannot be called must not hide a helper the
+        // application registered with addGlobal under the same name: request
+        // parameters merged into the data would otherwise switch the helper off.
+        $global = $this->registeredGlobalCallable($funcName);
+        if ($global !== null) {
+            $args = trim($argsStr) !== '' ? $this->parseFilterArgs($argsStr, $data) : [];
+            return $global(...$args);
         }
 
         if ($funcName === 'range') {
@@ -2795,6 +2804,37 @@ class Frond
     }
 
     /**
+     * Whether a context value may be invoked as a template function.
+     *
+     * Only an object the application placed in the context qualifies: a
+     * Closure, an addGlobal wrapper, or any other invokable object. A string
+     * or an array never does, even when PHP's is_callable() accepts it
+     * ('shell_exec', 'Class::method', ['Class', 'method']): render data is
+     * often built from request input, and a query string can supply both
+     * shapes, so treating them as callables let a visitor name any PHP
+     * function or static method to run (same rule as evaluateDottedCall).
+     */
+    private static function isContextCallable(mixed $value): bool
+    {
+        return is_object($value) && is_callable($value);
+    }
+
+    /**
+     * The callable registered as a global under $name, looked up in the same
+     * order withGlobals() layers them (this instance, then class, then
+     * built-in), or null when that layer holds no callable object.
+     */
+    private function registeredGlobalCallable(string $name): ?callable
+    {
+        foreach ([$this->globals, self::$classGlobals, $this->builtinGlobals] as $layer) {
+            if (array_key_exists($name, $layer)) {
+                return self::isContextCallable($layer[$name]) ? $layer[$name] : null;
+            }
+        }
+        return null;
+    }
+
+    /**
      * Wrap a bare zero-parameter Closure so a bare reference to it auto-calls
      * (ADR-0085). Anything else — a value, or a Closure that declares
      * parameters — is returned unchanged, matching Node, which only auto-calls
@@ -2849,7 +2889,7 @@ class Frond
                 $argsStr = $mc[2] ?? '';
                 $args = trim($argsStr) !== '' ? $this->parseFilterArgs($argsStr, $data) : [];
 
-                if (is_array($current) && isset($current[$methodName]) && is_callable($current[$methodName])) {
+                if (is_array($current) && isset($current[$methodName]) && self::isContextCallable($current[$methodName])) {
                     $current = ($current[$methodName])(...$args);
                 } elseif (is_object($current) && method_exists($current, $methodName)) {
                     $current = $current->$methodName(...$args);
