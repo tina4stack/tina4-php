@@ -191,6 +191,25 @@
         "name": "{{ 7*7 }}{% if 1 %}X{% endif %}{# c #}"
       },
       "expected": "<b> {{ 7*7 }}{% if 1 %}X{% endif %}{# c #}</b><i>d</i>"
+    },
+    {
+      "name": "parent() in the layout's own block prints nothing, in a live region too",
+      "templates": {
+        "base.twig": "{% live \"no-parent\" poll 5 %}[{% block c %}D{{ parent() }}{{ n }}{% endblock %}]{% endlive %}{% block d %}E{{ parent() }}{% endblock %}",
+        "page.twig": "{% extends \"base.twig\" %}{% block c %}C{{ parent() }}{% endblock %}"
+      },
+      "render": "page.twig",
+      "data": {
+        "n": 1
+      },
+      "contains": ">[CD1]</div>E",
+      "refresh": {
+        "fragment": "no-parent",
+        "data": {
+          "n": 2
+        },
+        "expected": "[CD2]"
+      }
     }
   ]
 }
