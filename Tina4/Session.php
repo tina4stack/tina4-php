@@ -963,27 +963,9 @@ class Session
             return false;
         }
 
-        $record = null;
-        if ($this->stored) {
-            $current = $this->read($this->sessionId);
-            if ($this->backendReadFailed) {
-                // Whether the record still exists is unknown, so nothing is
-                // written; dirty is kept for a later retry.
-                return false;
-            }
-            if ($current === null) {
-                $this->forget();
-                $this->ended = true;
-                return true;
-            }
-            if (!$this->cleared) {
-                $record = $this->merged($current);
-            }
-        }
-
-        $written = $this->persist($record, $this->stored);
+        $written = $this->stored ? $this->saveStored() : $this->safeWrite();
         if ($written === null) {
-            // Another request ended the session after the read above.
+            // Another request ended the session.
             $this->forget();
             $this->ended = true;
             return true;
@@ -993,10 +975,27 @@ class Session
             $this->stored = true;
             $this->cleared = false;
             $this->loaded = self::fingerprints($this->data);
-            return true;
         }
-        // Write failed — keep dirty set for a later retry (do not crash).
-        return false;
+        return $written;
+    }
+
+    /**
+     * Save a session the store already holds: this request's changes onto the
+     * record as it is stored now. Null when another request ended the session,
+     * before the read here or after it; false when the store could not be read or
+     * written (the dirty flag is kept for a later retry).
+     */
+    private function saveStored(): ?bool
+    {
+        $current = $this->read($this->sessionId);
+        if ($this->backendReadFailed) {
+            // Whether the record still exists is unknown, so nothing is written.
+            return false;
+        }
+        if ($current === null) {
+            return null;
+        }
+        return $this->persist($this->cleared ? null : $this->merged($current));
     }
 
     /**
@@ -1030,15 +1029,15 @@ class Session
      * for the write only, the way write() does it: the request keeps its own
      * view of the session, and later saves keep comparing against that view.
      */
-    private function persist(?array $record, bool $resumed): ?bool
+    private function persist(?array $record): ?bool
     {
         if ($record === null) {
-            return $resumed ? $this->safeUpdate() : $this->safeWrite();
+            return $this->safeUpdate();
         }
         $mine = $this->data;
         $this->data = $record;
         try {
-            return $resumed ? $this->safeUpdate() : $this->safeWrite();
+            return $this->safeUpdate();
         } finally {
             $this->data = $mine;
         }
