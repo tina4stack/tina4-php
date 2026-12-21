@@ -1,0 +1,95 @@
+{
+  "_comment": [
+    "SHARED FIXTURE - identical bytes in all four frameworks.",
+    "A runner sends every refused field with every line break (append the break and 'X-Injected: 1' to `value`) through the real mailer to a real local SMTP listener that records what arrives.",
+    "The send must report failure with a message holding `refusal`, and the listener must have seen no byte of it.",
+    "Accepted cases must send, and the recorded message must hold `wire`."
+  ],
+  "version": 1,
+  "feature": "messenger",
+  "takes_effect": "3.13.173",
+  "invariants": [
+    {
+      "id": "a-line-break-never-leaves-its-header",
+      "rule": "A CR or LF in an address, a header name or value, the reply-to, the subject, the from name or an attachment name refuses the send before connecting. A header value may be folded: a line break, then a space or tab, then more text.",
+      "why": "The mailers wrote these values into the message and the SMTP dialogue as given, so a value taken from a contact form could add headers, recipients or a whole message.",
+      "suites": {
+        "python": "tests/test_mail_line_break_contract.py",
+        "php": "tests/MailLineBreakContractTest.php",
+        "ruby": "spec/mail_line_break_contract_spec.rb",
+        "nodejs": "test/mailLineBreakContract.test.ts"
+      },
+      "cases": [
+        "a line break in any field refuses the send before connecting",
+        "a folded header value and plain values still send"
+      ]
+    }
+  ],
+  "breaks": [
+    "\r\n",
+    "\n",
+    "\r"
+  ],
+  "refused": [
+    {
+      "field": "to",
+      "value": "v@x.test",
+      "refusal": "a recipient address"
+    },
+    {
+      "field": "cc",
+      "value": "v@x.test",
+      "refusal": "a recipient address"
+    },
+    {
+      "field": "bcc",
+      "value": "v@x.test",
+      "refusal": "a recipient address"
+    },
+    {
+      "field": "reply_to",
+      "value": "v@x.test",
+      "refusal": "the reply-to address"
+    },
+    {
+      "field": "header_value",
+      "value": "one",
+      "refusal": "the X-Note header"
+    },
+    {
+      "field": "header_name",
+      "value": "X-Note",
+      "refusal": "a header name"
+    },
+    {
+      "field": "from_address",
+      "value": "a@b.test",
+      "refusal": "the from address"
+    },
+    {
+      "field": "subject",
+      "value": "Hello",
+      "refusal": "the subject"
+    },
+    {
+      "field": "from_name",
+      "value": "Shop",
+      "refusal": "the from name"
+    }
+  ],
+  "accepted": [
+    {
+      "header_value": "one\r\n two",
+      "wire": [
+        "X-Note: one",
+        " two"
+      ]
+    },
+    {
+      "header_value": "plain",
+      "wire": [
+        "X-Note: plain"
+      ]
+    }
+  ]
+}

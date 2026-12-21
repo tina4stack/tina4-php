@@ -220,7 +220,7 @@ Access the session through `$request->session`:
 });
 
 \Tina4\Router::get("/logout", function ($request, $response) {
-    $request->session->clear();
+    $request->session->destroy();
     return $response->redirect("/");
 });
 ```

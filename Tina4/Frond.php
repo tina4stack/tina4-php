@@ -1267,7 +1267,7 @@ class Frond
                     $node['body'] = $this->replaceBlocks($node['body'], $childBlocks);
                 }
             }
-            // Also recurse into if/for branches
+            // Also recurse into the tags that hold a body
             if ($node['type'] === 'if') {
                 foreach ($node['branches'] as &$branch) {
                     $branch['body'] = $this->replaceBlocks($branch['body'], $childBlocks);
@@ -1279,6 +1279,9 @@ class Frond
                 if (!empty($node['elseBody'])) {
                     $node['elseBody'] = $this->replaceBlocks($node['elseBody'], $childBlocks);
                 }
+            }
+            if (in_array($node['type'], ['live', 'spaceless', 'autoescape', 'cache', 'set_block'], true)) {
+                $node['body'] = $this->replaceBlocks($node['body'], $childBlocks);
             }
             $result[] = $node;
         }
@@ -2734,9 +2737,10 @@ class Frond
             return $this->evaluateDottedCall($funcName, $argsStr, $data);
         }
 
-        if (isset($data[$funcName]) && is_callable($data[$funcName])) {
+        $callable = $this->contextFunction($funcName, $data);
+        if ($callable !== null) {
             $args = trim($argsStr) !== '' ? $this->parseFilterArgs($argsStr, $data) : [];
-            return ($data[$funcName])(...$args);
+            return $callable(...$args);
         }
 
         if ($funcName === 'range') {
@@ -2795,6 +2799,50 @@ class Frond
     }
 
     /**
+     * Whether a context value may be invoked as a template function.
+     *
+     * Only an object the application placed in the context qualifies: a
+     * Closure, an addGlobal wrapper, or any other invokable object. A string
+     * or an array never does, even when PHP's is_callable() accepts it
+     * ('shell_exec', 'Class::method', ['Class', 'method']): render data is
+     * often built from request input, and a query string can supply both
+     * shapes, so treating them as callables let a visitor name any PHP
+     * function or static method to run (same rule as evaluateDottedCall).
+     */
+    private static function isContextCallable(mixed $value): bool
+    {
+        return is_object($value) && is_callable($value);
+    }
+
+    /**
+     * What `name(...)` calls: the callable the render data carries, else the one
+     * registered with addGlobal, else null.
+     *
+     * A render-data value that cannot be called must not hide a helper of the same
+     * name: request parameters merged into the data would switch the helper off.
+     */
+    private function contextFunction(string $name, array $data): ?callable
+    {
+        $value = $data[$name] ?? null;
+        return self::isContextCallable($value) ? $value : $this->registeredGlobalCallable($name);
+    }
+
+    /**
+     * The callable registered as a global under $name, looked up in the same
+     * order withGlobals() layers them (this instance, then class, then
+     * built-in), or null when that layer holds no callable object.
+     */
+    private function registeredGlobalCallable(string $name): ?callable
+    {
+        foreach ([$this->globals, self::$classGlobals, $this->builtinGlobals] as $layer) {
+            if (array_key_exists($name, $layer)) {
+                return self::isContextCallable($layer[$name]) ? $layer[$name] : null;
+            }
+        }
+        return null;
+    }
+
+    /**
      * Wrap a bare zero-parameter Closure so a bare reference to it auto-calls
      * (ADR-0085). Anything else — a value, or a Closure that declares
      * parameters — is returned unchanged, matching Node, which only auto-calls
@@ -2849,7 +2897,7 @@ class Frond
                 $argsStr = $mc[2] ?? '';
                 $args = trim($argsStr) !== '' ? $this->parseFilterArgs($argsStr, $data) : [];
 
-                if (is_array($current) && isset($current[$methodName]) && is_callable($current[$methodName])) {
+                if (is_array($current) && isset($current[$methodName]) && self::isContextCallable($current[$methodName])) {
                     $current = ($current[$methodName])(...$args);
                 } elseif (is_object($current) && method_exists($current, $methodName)) {
                     $current = $current->$methodName(...$args);

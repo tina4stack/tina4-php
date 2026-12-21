@@ -183,18 +183,36 @@ class MemcachedSessionHandler
      */
     public function write(string $sessionId, array $data, int $ttl = 0): void
     {
+        $this->store('set', $sessionId, $data, $ttl);
+    }
+
+    /**
+     * Write a session only if it is still there (`replace`): false when another
+     * request ended it.
+     */
+    public function update(string $sessionId, array $data, int $ttl = 0): bool
+    {
+        return $this->store('replace', $sessionId, $data, $ttl);
+    }
+
+    private function store(string $verb, string $sessionId, array $data, int $ttl): bool
+    {
         $effectiveTtl = $this->expTime($ttl > 0 ? $ttl : $this->ttl);
         $payload = json_encode($data, JSON_UNESCAPED_SLASHES);
-        $cmd = sprintf("set %s 0 %d %d\r\n", $this->key($sessionId), $effectiveTtl, strlen($payload));
+        $cmd = sprintf("%s %s 0 %d %d\r\n", $verb, $this->key($sessionId), $effectiveTtl, strlen($payload));
 
         $resp = $this->command(
             $cmd . $payload . "\r\n",
             ["STORED\r\n", "ERROR\r\n", "SERVER_ERROR", "CLIENT_ERROR"]
         );
 
+        if ($verb === 'replace' && str_starts_with($resp, 'NOT_STORED')) {
+            return false;
+        }
         if (!str_starts_with($resp, 'STORED')) {
             throw new \RuntimeException('Memcached did not store the session: ' . substr($resp, 0, 80));
         }
+        return true;
     }
 
     /**

@@ -286,32 +286,53 @@ class DatabaseSessionHandler
     {
         $this->ensureTable();
 
-        $encoded = json_encode($data, JSON_UNESCAPED_SLASHES);
-        // A per-call $ttl WINS over the handler default; a ttl of 0 means "never
-        // expires" and is stored as the absolute 0 that read() guards out.
-        $effectiveTtl = $ttl > 0 ? $ttl : $this->ttl;
-        $expiresAt = $effectiveTtl > 0 ? microtime(true) + $effectiveTtl : 0.0;
+        if ($this->isStored($sessionId)) {
+            $this->update($sessionId, $data, $ttl);
+            return;
+        }
+        $this->db()->execute(
+            "INSERT INTO tina4_session (session_id, data, expires_at) VALUES (?, ?, ?)",
+            [$sessionId, json_encode($data, JSON_UNESCAPED_SLASHES), $this->deadline($ttl)]
+        );
+        $this->db()->commit();
+    }
 
-        // Check if session already exists — parameterised.
-        $existing = $this->db()->fetch(
+    /**
+     * Write a session only if it is still there: false when another request
+     * ended it.
+     *
+     * An UPDATE never creates a row, so a session deleted meanwhile stays
+     * deleted. Whether it was there is read back: the drivers do not all report
+     * how many rows a statement touched.
+     */
+    public function update(string $sessionId, array $data, int $ttl = 0): bool
+    {
+        $this->ensureTable();
+        $this->db()->execute(
+            "UPDATE tina4_session SET data = ?, expires_at = ? WHERE session_id = ?",
+            [json_encode($data, JSON_UNESCAPED_SLASHES), $this->deadline($ttl), $sessionId]
+        );
+        $this->db()->commit();
+        return $this->isStored($sessionId);
+    }
+
+    /**
+     * A per-call $ttl WINS over the handler default; a ttl of 0 means "never
+     * expires" and is stored as the absolute 0 that read() guards out.
+     */
+    private function deadline(int $ttl): float
+    {
+        $effectiveTtl = $ttl > 0 ? $ttl : $this->ttl;
+        return $effectiveTtl > 0 ? microtime(true) + $effectiveTtl : 0.0;
+    }
+
+    private function isStored(string $sessionId): bool
+    {
+        return $this->firstRow($this->db()->fetch(
             "SELECT session_id FROM tina4_session WHERE session_id = ?",
             [$sessionId],
             1
-        );
-
-        if ($this->firstRow($existing) !== null) {
-            $this->db()->execute(
-                "UPDATE tina4_session SET data = ?, expires_at = ? WHERE session_id = ?",
-                [$encoded, $expiresAt, $sessionId]
-            );
-        } else {
-            $this->db()->execute(
-                "INSERT INTO tina4_session (session_id, data, expires_at) VALUES (?, ?, ?)",
-                [$sessionId, $encoded, $expiresAt]
-            );
-        }
-
-        $this->db()->commit();
+        )) !== null;
     }
 
     /**

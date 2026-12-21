@@ -207,6 +207,21 @@ class MongoSessionHandler
      */
     public function write(string $sessionId, array $data, int $ttl = 0): void
     {
+        $this->store($sessionId, $data, $ttl, true);
+    }
+
+    /**
+     * Write a session only if it is still there (the same write without the
+     * upsert): false when another request ended it.
+     */
+    public function update(string $sessionId, array $data, int $ttl = 0): bool
+    {
+        return $this->store($sessionId, $data, $ttl, false) > 0;
+    }
+
+    /** @return int how many documents the server matched (or created) */
+    private function store(string $sessionId, array $data, int $ttl, bool $upsert): int
+    {
         $this->ensureConnected();
 
         // The ttl is consumed HERE, at write time, and baked into an absolute
@@ -222,14 +237,14 @@ class MongoSessionHandler
         ];
 
         if ($this->hasLogin) {
-            $this->driver()->replaceOne(['_id' => $sessionId], $doc, ['upsert' => true]);
-            return;
+            return $this->driver()->replaceOne(['_id' => $sessionId], $doc, ['upsert' => $upsert])->getMatchedCount();
         }
-        $this->upsert(
-            $this->database . '.' . $this->collection,
-            ['_id' => $sessionId],
-            $doc
-        );
+        $reply = $this->command([
+            'update' => $this->collection,
+            'updates' => [['q' => ['_id' => $sessionId], 'u' => $doc, 'upsert' => $upsert]],
+            '$db' => $this->database,
+        ]);
+        return (int) ($reply['n'] ?? 0);
     }
 
     /**
@@ -450,22 +465,6 @@ class MongoSessionHandler
 
         $docs = $result['cursor']['firstBatch'] ?? [];
         return !empty($docs) ? $docs[0] : null;
-    }
-
-    private function upsert(string $namespace, array $filter, array $doc): void
-    {
-        $parts = explode('.', $namespace, 2);
-        $this->command([
-            'update' => $parts[1],
-            'updates' => [
-                [
-                    'q' => $filter,
-                    'u' => $doc,
-                    'upsert' => true,
-                ],
-            ],
-            '$db' => $parts[0],
-        ]);
     }
 
     private function deleteOne(string $namespace, array $filter): void

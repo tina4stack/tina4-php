@@ -1,0 +1,215 @@
+{
+  "_comment": [
+    "SHARED FIXTURE - identical bytes in all four frameworks.",
+    "For every case: write `templates` to a real directory, render `render` with `data`, and compare with `expected` (the whole output) or `contains`.",
+    "`refresh`: then re-render the live fragment with fresh data, as the live endpoint does, and compare with its `expected`.",
+    "Data must come out as the text it is. It never becomes template code, however many blocks it passes through."
+  ],
+  "version": 1,
+  "feature": "frond",
+  "takes_effect": "3.13.173",
+  "invariants": [
+    {
+      "id": "block-output-is-never-template-code",
+      "rule": "The output of a block is put into the page as text. A value that looks like a template tag prints as that text in every inheritance shape, and a live region holding a block refreshes from the block's own source.",
+      "why": "Rendered blocks were pasted into the layout's source and the result was rendered again, so a visitor's text could run as template code.",
+      "suites": {
+        "python": "tests/test_frond_block_output_contract.py",
+        "php": "tests/FrondBlockOutputContractTest.php",
+        "ruby": "spec/frond_block_output_contract_spec.rb",
+        "nodejs": "test/frondBlockOutputContract.test.ts"
+      },
+      "cases": [
+        "block output is text, never template code"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "a value printed in a block",
+      "templates": {
+        "base.twig": "<p>{% block c %}{% endblock %}</p>",
+        "page.twig": "{% extends \"base.twig\" %}{% block c %}{{ name }}{% endblock %}"
+      },
+      "render": "page.twig",
+      "data": {
+        "name": "{{ 7*7 }}{% if 1 %}X{% endif %}{# c #}"
+      },
+      "expected": "<p>{{ 7*7 }}{% if 1 %}X{% endif %}{# c #}</p>"
+    },
+    {
+      "name": "a raw value printed in a block",
+      "templates": {
+        "base.twig": "<p>{% block c %}{% endblock %}</p>",
+        "page.twig": "{% extends \"base.twig\" %}{% block c %}{{ name|raw }}{% endblock %}"
+      },
+      "render": "page.twig",
+      "data": {
+        "name": "{{ 7*7 }}{% if 1 %}X{% endif %}{# c #}"
+      },
+      "expected": "<p>{{ 7*7 }}{% if 1 %}X{% endif %}{# c #}</p>"
+    },
+    {
+      "name": "the layout's own default block",
+      "templates": {
+        "base.twig": "<p>{% block c %}D{{ name }}{% endblock %}</p>",
+        "page.twig": "{% extends \"base.twig\" %}"
+      },
+      "render": "page.twig",
+      "data": {
+        "name": "{{ 7*7 }}{% if 1 %}X{% endif %}{# c #}"
+      },
+      "expected": "<p>D{{ 7*7 }}{% if 1 %}X{% endif %}{# c #}</p>"
+    },
+    {
+      "name": "parent()",
+      "templates": {
+        "base.twig": "<p>{% block c %}D{{ name }}{% endblock %}</p>",
+        "page.twig": "{% extends \"base.twig\" %}{% block c %}C{{ parent() }}{% endblock %}"
+      },
+      "render": "page.twig",
+      "data": {
+        "name": "{{ 7*7 }}{% if 1 %}X{% endif %}{# c #}"
+      },
+      "expected": "<p>CD{{ 7*7 }}{% if 1 %}X{% endif %}{# c #}</p>"
+    },
+    {
+      "name": "a block inside a block",
+      "templates": {
+        "base.twig": "[{% block outer %}({% block inner %}{% endblock %}){% endblock %}]",
+        "page.twig": "{% extends \"base.twig\" %}{% block inner %}{{ name }}{% endblock %}"
+      },
+      "render": "page.twig",
+      "data": {
+        "name": "{{ name }}"
+      },
+      "expected": "[({{ name }})]"
+    },
+    {
+      "name": "three levels",
+      "templates": {
+        "base.twig": "<p>{% block c %}{% endblock %}</p>",
+        "mid.twig": "{% extends \"base.twig\" %}{% block c %}M{% block sub %}{% endblock %}{% endblock %}",
+        "page.twig": "{% extends \"mid.twig\" %}{% block sub %}{{ name }}{% endblock %}"
+      },
+      "render": "page.twig",
+      "data": {
+        "name": "{{ 7*7 }}{% if 1 %}X{% endif %}{# c #}"
+      },
+      "expected": "<p>M{{ 7*7 }}{% if 1 %}X{% endif %}{# c #}</p>"
+    },
+    {
+      "name": "an include inside a block",
+      "templates": {
+        "base.twig": "<p>{% block c %}{% endblock %}</p>",
+        "part.twig": "I{{ name }}",
+        "page.twig": "{% extends \"base.twig\" %}{% block c %}{% include \"part.twig\" %}{% endblock %}"
+      },
+      "render": "page.twig",
+      "data": {
+        "name": "{{ 7*7 }}{% if 1 %}X{% endif %}{# c #}"
+      },
+      "expected": "<p>I{{ 7*7 }}{% if 1 %}X{% endif %}{# c #}</p>"
+    },
+    {
+      "name": "raw template text inside a block",
+      "templates": {
+        "base.twig": "<p>{% block c %}{% endblock %}</p>",
+        "page.twig": "{% extends \"base.twig\" %}{% block c %}{% raw %}{{ secret }}{% endraw %}{% endblock %}"
+      },
+      "render": "page.twig",
+      "data": {
+        "secret": "LEAKED"
+      },
+      "expected": "<p>{{ secret }}</p>"
+    },
+    {
+      "name": "a value that names another value",
+      "templates": {
+        "base.twig": "<p>{% block c %}{% endblock %}</p>",
+        "page.twig": "{% extends \"base.twig\" %}{% block c %}{{ name }}{% endblock %}"
+      },
+      "render": "page.twig",
+      "data": {
+        "name": "{{ secret }}",
+        "secret": "LEAKED"
+      },
+      "expected": "<p>{{ secret }}</p>"
+    },
+    {
+      "name": "a block inside a live region of the layout",
+      "templates": {
+        "base.twig": "{% live \"block-once\" poll 5 %}[{% raw %}{{ raw }}{% endraw %}{% block c %}B{{ n }}{% endblock %}]{% endlive %}",
+        "page.twig": "{% extends \"base.twig\" %}{% block c %}{{ name }}{{ n }}{{ parent() }}{% endblock %}"
+      },
+      "render": "page.twig",
+      "data": {
+        "name": "{{ 7*7 }}{% if 1 %}X{% endif %}{# c #}",
+        "n": 1,
+        "raw": "LEAKED"
+      },
+      "contains": ">[{{ raw }}{{ 7*7 }}{% if 1 %}X{% endif %}{# c #}1B1]</div>",
+      "refresh": {
+        "fragment": "block-once",
+        "data": {
+          "name": "{{ 7*7 }}{% if 1 %}X{% endif %}{# c #}",
+          "n": 2,
+          "raw": "LEAKED"
+        },
+        "expected": "[{{ raw }}{{ 7*7 }}{% if 1 %}X{% endif %}{# c #}2B2]"
+      }
+    },
+    {
+      "name": "a live region inside a child block",
+      "templates": {
+        "base.twig": "<p>{% block c %}{% endblock %}</p>",
+        "page.twig": "{% extends \"base.twig\" %}{% block c %}{% live \"live-in-block\" poll 5 %}{{ name }}{{ n }}{% endlive %}{% endblock %}"
+      },
+      "render": "page.twig",
+      "data": {
+        "name": "{{ 7*7 }}{% if 1 %}X{% endif %}{# c #}",
+        "n": 1
+      },
+      "contains": ">{{ 7*7 }}{% if 1 %}X{% endif %}{# c #}1</div></p>",
+      "refresh": {
+        "fragment": "live-in-block",
+        "data": {
+          "name": "{{ 7*7 }}{% if 1 %}X{% endif %}{# c #}",
+          "n": 2
+        },
+        "expected": "{{ 7*7 }}{% if 1 %}X{% endif %}{# c #}2"
+      }
+    },
+    {
+      "name": "a block inside spaceless and autoescape in the layout",
+      "templates": {
+        "base.twig": "{% spaceless %}<b> {% block c %}{% endblock %}</b> <i>{% autoescape false %}{% block d %}{% endblock %}{% endautoescape %}</i>{% endspaceless %}",
+        "page.twig": "{% extends \"base.twig\" %}{% block c %}{{ name }}{% endblock %}{% block d %}d{% endblock %}"
+      },
+      "render": "page.twig",
+      "data": {
+        "name": "{{ 7*7 }}{% if 1 %}X{% endif %}{# c #}"
+      },
+      "expected": "<b> {{ 7*7 }}{% if 1 %}X{% endif %}{# c #}</b><i>d</i>"
+    },
+    {
+      "name": "parent() in the layout's own block prints nothing, in a live region too",
+      "templates": {
+        "base.twig": "{% live \"no-parent\" poll 5 %}[{% block c %}D{{ parent() }}{{ n }}{% endblock %}]{% endlive %}{% block d %}E{{ parent() }}{% endblock %}",
+        "page.twig": "{% extends \"base.twig\" %}{% block c %}C{{ parent() }}{% endblock %}"
+      },
+      "render": "page.twig",
+      "data": {
+        "n": 1
+      },
+      "contains": ">[CD1]</div>E",
+      "refresh": {
+        "fragment": "no-parent",
+        "data": {
+          "n": 2
+        },
+        "expected": "[CD2]"
+      }
+    }
+  ]
+}

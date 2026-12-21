@@ -1,0 +1,41 @@
+{
+  "_comment": [
+    "SHARED FIXTURE - identical bytes in all four frameworks.",
+    "For every store: `sessions` signed-in sessions are created, then `savers` real processes save session i flat out during slot i while one more process ends it with destroy() in the middle of the slot. A fresh process reads them all back at the end.",
+    "No session may come back, and every saver must have saved at least once, so the race really ran.",
+    "The workers print READY and read the start time (epoch seconds) from standard input, so a slow boot cannot miss the slots.",
+    "A store that is not reachable skips, or fails under TINA4_REQUIRE_SERVICES."
+  ],
+  "version": 1,
+  "feature": "session",
+  "takes_effect": "3.13.173",
+  "invariants": [
+    {
+      "id": "a-save-never-brings-an-ended-session-back",
+      "rule": "A save of a session the store already holds writes it only while the store still holds it, in one step the store makes atomic (`update`). A session another process ended stays ended, on every store.",
+      "why": "save() read the record and then wrote it. A logout that landed between the two was undone, so whoever held a copied cookie stayed signed in by keeping requests in flight.",
+      "suites": {
+        "python": "tests/test_session_logout_contract.py",
+        "php": "tests/SessionLogoutContractTest.php",
+        "ruby": "spec/session_logout_contract_spec.rb",
+        "nodejs": "test/sessionLogoutContract.test.ts"
+      },
+      "cases": [
+        "a logout holds while other processes keep saving the session",
+        "update writes a stored session and refuses an ended one",
+        "gc removes the marker of a session that ended long ago"
+      ]
+    }
+  ],
+  "stores": [
+    "file",
+    "redis",
+    "valkey",
+    "memcached",
+    "mongodb",
+    "database"
+  ],
+  "sessions": 12,
+  "savers": 2,
+  "slot_seconds": 0.12
+}
