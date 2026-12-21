@@ -1186,14 +1186,16 @@ class Session
      */
     private function fileRecordHasExpired(array $meta): bool
     {
-        $expiresAt = (int)($meta['expires_at'] ?? 0);
-        if ($expiresAt > 0) {
-            return $expiresAt < time();
+        if (isset($meta['expires_at'])) {
+            // 0 is the stamp TINA4_SESSION_TTL=0 writes: never expires.
+            $expiresAt = (int)$meta['expires_at'];
+            return $expiresAt > 0 && $expiresAt < time();
         }
 
         // Legacy record (pre-expires_at): fall back to the relative comparison.
+        // A lifetime of 0 means never expires here too.
         $lastAccessed = (int)($meta['last_accessed'] ?? 0);
-        return $lastAccessed > 0 && (time() - $lastAccessed) > $this->ttl;
+        return $this->ttl > 0 && $lastAccessed > 0 && (time() - $lastAccessed) > $this->ttl;
     }
 
     /**

@@ -256,6 +256,9 @@ class SessionHandlingTest extends TestCase
             glob($this->store . '/*.json') ?: []
         );
         $this->assertSame([0], $stored);
+        // Past the first second: a 0 stamp was compared as a lifetime of 0 seconds,
+        // so the record was read once and deleted.
+        sleep(2);
         $again = $this->send('/session-handling/read', ['Cookie' => self::pair($line)]);
         $this->assertSame(['seen' => 1], $again->json());
     }
