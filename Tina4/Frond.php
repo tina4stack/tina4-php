@@ -2734,18 +2734,10 @@ class Frond
             return $this->evaluateDottedCall($funcName, $argsStr, $data);
         }
 
-        if (isset($data[$funcName]) && self::isContextCallable($data[$funcName])) {
+        $callable = $this->contextFunction($funcName, $data);
+        if ($callable !== null) {
             $args = trim($argsStr) !== '' ? $this->parseFilterArgs($argsStr, $data) : [];
-            return ($data[$funcName])(...$args);
-        }
-
-        // A render-data value that cannot be called must not hide a helper the
-        // application registered with addGlobal under the same name: request
-        // parameters merged into the data would otherwise switch the helper off.
-        $global = $this->registeredGlobalCallable($funcName);
-        if ($global !== null) {
-            $args = trim($argsStr) !== '' ? $this->parseFilterArgs($argsStr, $data) : [];
-            return $global(...$args);
+            return $callable(...$args);
         }
 
         if ($funcName === 'range') {
@@ -2817,6 +2809,19 @@ class Frond
     private static function isContextCallable(mixed $value): bool
     {
         return is_object($value) && is_callable($value);
+    }
+
+    /**
+     * What `name(...)` calls: the callable the render data carries, else the one
+     * registered with addGlobal, else null.
+     *
+     * A render-data value that cannot be called must not hide a helper of the same
+     * name: request parameters merged into the data would switch the helper off.
+     */
+    private function contextFunction(string $name, array $data): ?callable
+    {
+        $value = $data[$name] ?? null;
+        return self::isContextCallable($value) ? $value : $this->registeredGlobalCallable($name);
     }
 
     /**

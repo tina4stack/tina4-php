@@ -1410,60 +1410,52 @@ class Messenger
      */
     private function findLineBreak(string $subject, array $recipients, ?string $replyTo, array $headers, array $attachments): ?string
     {
-        $breaks = static fn($value): bool => is_scalar($value) && strpbrk((string)$value, "\r\n") !== false;
-        // Possessive, so a huge run of spaces cannot exhaust PCRE's backtrack
-        // limit; and a null from preg_replace() counts as a break (fail closed).
-        $breaksUnfolded = static function ($value) use ($breaks): bool {
+        foreach ($this->mailFields($subject, $recipients, $replyTo, $headers, $attachments) as [$label, $value, $mayFold]) {
             if (!is_scalar($value)) {
-                return false;
+                continue;
             }
-            $unfolded = preg_replace('/\r?\n[ \t]++(?=[^\s])/', ' ', (string)$value);
-            return $unfolded === null || $breaks($unfolded);
-        };
+            $text = (string)$value;
+            if ($mayFold) {
+                // Possessive, so a huge run of spaces cannot exhaust PCRE's backtrack
+                // limit; and a null from preg_replace() counts as a break (fail closed).
+                $text = preg_replace('/\r?\n[ \t]++(?=[^\s])/', ' ', $text) ?? "\n";
+            }
+            if (strpbrk($text, "\r\n") !== false) {
+                return $label;
+            }
+        }
+        return null;
+    }
 
-        if ($breaks($this->fromAddress)) {
-            return 'the from address';
-        }
-        if ($breaksUnfolded($this->fromName)) {
-            return 'the from name';
-        }
-        if ($breaksUnfolded($subject)) {
-            return 'the subject';
-        }
+    /**
+     * Every value send() writes into a header or an SMTP command, with the name a
+     * refusal gives it and whether it may be folded.
+     *
+     * @return \Generator<int, array{0: string, 1: mixed, 2: bool}>
+     */
+    private function mailFields(string $subject, array $recipients, ?string $replyTo, array $headers, array $attachments): \Generator
+    {
+        yield ['the from address', $this->fromAddress, false];
+        yield ['the from name', $this->fromName, true];
+        yield ['the subject', $subject, true];
         foreach ($recipients as $recipient) {
-            if ($breaks($recipient)) {
-                return 'a recipient address';
-            }
+            yield ['a recipient address', $recipient, false];
         }
-        if ($breaksUnfolded($replyTo)) {
-            return 'the reply-to address';
-        }
+        yield ['the reply-to address', $replyTo, true];
         foreach ($headers as $name => $value) {
-            if ($breaks($name)) {
-                return 'a header name';
-            }
-            if ($breaksUnfolded($value)) {
-                return "the {$name} header";
-            }
+            yield ['a header name', $name, false];
+            yield ["the {$name} header", $value, true];
         }
         foreach ($attachments as $attachment) {
-            if (is_string($attachment)) {
-                // Checked whether or not the file exists yet: buildMessage()
-                // looks again, and the file may be there by then.
-                $names = [basename($attachment)];
-            } elseif (is_array($attachment)) {
-                $names = [$attachment['filename'] ?? '', $attachment['mime'] ?? ''];
-            } else {
-                $names = [];
-            }
-            foreach ($names as $part) {
-                if ($breaks($part)) {
-                    return 'an attachment file name or type';
-                }
+            // A path is checked whether or not the file exists yet: buildMessage()
+            // looks again, and the file may be there by then.
+            $parts = is_array($attachment)
+                ? [$attachment['filename'] ?? '', $attachment['mime'] ?? '']
+                : [is_string($attachment) ? basename($attachment) : ''];
+            foreach ($parts as $part) {
+                yield ['an attachment file name or type', $part, false];
             }
         }
-
-        return null;
     }
 
     /**
