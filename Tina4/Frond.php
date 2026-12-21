@@ -1267,7 +1267,7 @@ class Frond
                     $node['body'] = $this->replaceBlocks($node['body'], $childBlocks);
                 }
             }
-            // Also recurse into if/for branches
+            // Also recurse into the tags that hold a body
             if ($node['type'] === 'if') {
                 foreach ($node['branches'] as &$branch) {
                     $branch['body'] = $this->replaceBlocks($branch['body'], $childBlocks);
@@ -1279,6 +1279,9 @@ class Frond
                 if (!empty($node['elseBody'])) {
                     $node['elseBody'] = $this->replaceBlocks($node['elseBody'], $childBlocks);
                 }
+            }
+            if (in_array($node['type'], ['live', 'spaceless', 'autoescape', 'cache', 'set_block'], true)) {
+                $node['body'] = $this->replaceBlocks($node['body'], $childBlocks);
             }
             $result[] = $node;
         }

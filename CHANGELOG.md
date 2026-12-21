@@ -17,6 +17,7 @@ https://tina4.com/php/36-releases
 
 ### Fixed
 
+- A child template's block replaces the layout's inside `{% spaceless %}`, `{% autoescape %}`, `{% cache %}`, `{% live %}` and a `{% set %}` body too. It was ignored there.
 - `TINA4_SESSION_TTL=0` keeps a session, as documented. The file store read the "never expires" stamp as a lifetime of 0 seconds and deleted the record a second later.
 
 ### Upgrading
