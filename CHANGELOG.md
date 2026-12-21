@@ -12,10 +12,16 @@ https://tina4.com/php/36-releases
 
 - **A template calls only the functions the application gave it.** `{{ fmt(x) }}` used to call any PHP function whose name was in the render data under `fmt`, so an app that passes request values into `render()` could be made to run a function of the visitor's choice. A string or an array from the data is never called now, and it no longer hides a helper registered with `addGlobal`. A closure or an invokable object still works.
 - **Mail refuses a line break in an address, a header name or value, the reply-to, the subject, the from name or an attachment name.** These values were written into the message and the SMTP conversation as given, so one taken from a contact form could add headers or recipients, or send a message of its own. The send returns a failure naming the field, before it connects. A header value may still be folded: a line break, then a space or tab, then more text.
+- **Login guards you copied from our docs need one more check.** The guards in the documentation accepted any valid token, and the form token a public page carries is one, so a visitor could pass them. The docs, the example app and the skills now check `Auth::isIdentityPayload($payload)`. The built-in guards always refused it.
+
+### Fixed
+
+- `TINA4_SESSION_TTL=0` keeps a session, as documented. The file store read the "never expires" stamp as a lifetime of 0 seconds and deleted the record a second later.
 
 ### Upgrading
 
 - `addGlobal('up', 'strtoupper')`, a function given by name, no longer runs. Register `strtoupper(...)` or a closure.
+- If you wrote your own login guard with `validToken()`, add the identity check above.
 
 ## 3.13.172 - 2026-12-18
 
