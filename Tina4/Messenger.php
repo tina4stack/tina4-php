@@ -343,6 +343,20 @@ class Messenger
             );
         }
 
+        // Read each Stringable once, here: the line-break check below and the
+        // message buildMessage() writes must see the same text, and a second
+        // __toString() call is free to return something else.
+        $asText = static fn($value) => $value instanceof \Stringable ? (string)$value : $value;
+        $recipients = array_map($asText, $recipients);
+        $ccList = array_map($asText, $ccList);
+        $bccList = array_map($asText, $bccList);
+        $headers = array_map($asText, $headers);
+        $attachments = array_map(
+            static fn($attachment) => is_array($attachment) ? array_map($asText, $attachment) : $asText($attachment),
+            $attachments
+        );
+        $originalRecipients = array_merge($recipients, $ccList, $bccList);
+
         // TINA4_MAIL_REDIRECT_TO (MAIL-DEC-01): the REAL-SEND path only --
         // capture already returned above, so this never touches the capture
         // branch. When the list is non-empty, replace every recipient with the
@@ -363,6 +377,24 @@ class Messenger
 
         if (empty($allRecipients)) {
             return ['success' => false, 'message' => 'At least one recipient is required', 'id' => null];
+        }
+
+        // The originals first: after a redirect they live on only in
+        // X-Tina4-Original-To, and the refusal should name the address, not that header.
+        $lineBreak = $this->findLineBreak(
+            $subject,
+            array_merge($originalRecipients, $allRecipients),
+            $replyTo,
+            $headers,
+            $attachments
+        );
+        if ($lineBreak !== null) {
+            return [
+                'success' => false,
+                'message' => "Refusing to send: {$lineBreak} contains a line break (CR or LF), "
+                    . 'which would add mail headers or SMTP commands',
+                'id' => null,
+            ];
         }
 
         $messageId = $this->generateMessageId();
@@ -1348,6 +1380,90 @@ class Messenger
             : gethostname();
 
         return bin2hex(random_bytes(8)) . '.' . time() . '@' . $domain;
+    }
+
+    /**
+     * Name the first value that would break out of its header line or SMTP
+     * command, or return null when there is none.
+     *
+     * buildMessage() writes every address, header and attachment name into the
+     * message as `Name: value` + CRLF, and send() writes the from and recipient
+     * addresses into `MAIL FROM:<...>` / `RCPT TO:<...>`. A CR or LF inside any
+     * of them starts a new header line or a new SMTP command, so a Reply-To
+     * taken from a contact form could add headers, replace the body, or add
+     * recipients. The subject and from name are base64 encoded-words and cannot
+     * break a line; they are refused all the same, so one rule holds in all four
+     * frameworks. Refused rather than stripped, as
+     * the Python master does (its email and smtplib modules raise). A reply-to
+     * or custom header value may still be folded: CRLF or LF, then spaces or
+     * tabs, then more text on that line continues the same header (the DATA loop
+     * sends LF as CRLF); the reply-to never reaches an SMTP command.
+     * tina4-python's messages (email module, compat32 policy) accept these folds
+     * too, and a few looser ones this refuses: a bare CR, or a continuation line
+     * holding only whitespace.
+     * send() has already turned every Stringable into a string.
+     *
+     * @param string     $subject     The subject as given
+     * @param array      $recipients  To, Cc and Bcc as given, then the redirect list if any
+     * @param array      $headers     Custom headers, including X-Tina4-Original-To
+     * @param array      $attachments As passed to send()
+     */
+    private function findLineBreak(string $subject, array $recipients, ?string $replyTo, array $headers, array $attachments): ?string
+    {
+        $breaks = static fn($value): bool => is_scalar($value) && strpbrk((string)$value, "\r\n") !== false;
+        // Possessive, so a huge run of spaces cannot exhaust PCRE's backtrack
+        // limit; and a null from preg_replace() counts as a break (fail closed).
+        $breaksUnfolded = static function ($value) use ($breaks): bool {
+            if (!is_scalar($value)) {
+                return false;
+            }
+            $unfolded = preg_replace('/\r?\n[ \t]++(?=[^\s])/', ' ', (string)$value);
+            return $unfolded === null || $breaks($unfolded);
+        };
+
+        if ($breaks($this->fromAddress)) {
+            return 'the from address';
+        }
+        if ($breaksUnfolded($this->fromName)) {
+            return 'the from name';
+        }
+        if ($breaksUnfolded($subject)) {
+            return 'the subject';
+        }
+        foreach ($recipients as $recipient) {
+            if ($breaks($recipient)) {
+                return 'a recipient address';
+            }
+        }
+        if ($breaksUnfolded($replyTo)) {
+            return 'the reply-to address';
+        }
+        foreach ($headers as $name => $value) {
+            if ($breaks($name)) {
+                return 'a header name';
+            }
+            if ($breaksUnfolded($value)) {
+                return "the {$name} header";
+            }
+        }
+        foreach ($attachments as $attachment) {
+            if (is_string($attachment)) {
+                // Checked whether or not the file exists yet: buildMessage()
+                // looks again, and the file may be there by then.
+                $names = [basename($attachment)];
+            } elseif (is_array($attachment)) {
+                $names = [$attachment['filename'] ?? '', $attachment['mime'] ?? ''];
+            } else {
+                $names = [];
+            }
+            foreach ($names as $part) {
+                if ($breaks($part)) {
+                    return 'an attachment file name or type';
+                }
+            }
+        }
+
+        return null;
     }
 
     /**
