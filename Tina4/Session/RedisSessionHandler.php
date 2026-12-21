@@ -127,6 +127,20 @@ class RedisSessionHandler
     }
 
     /**
+     * Write a session only if it is still there (SET ... XX): false when another
+     * request ended it.
+     */
+    public function update(string $sessionId, array $data, int $ttl = 0): bool
+    {
+        $this->ensureConnected();
+
+        $effectiveTtl = $ttl > 0 ? $ttl : $this->ttl;
+        $expiry = $effectiveTtl > 0 ? ['EX', (string)$effectiveTtl] : [];
+        $value = json_encode($data, JSON_UNESCAPED_SLASHES);
+        return $this->sendCommand('SET', $this->keyPrefix . $sessionId, $value, ...[...$expiry, 'XX']) !== null;
+    }
+
+    /**
      * Delete a session.
      *
      * @param string $sessionId The session ID

@@ -32,7 +32,7 @@ class SessionV3Test extends TestCase
     {
         // Clean up session files
         if (is_dir($this->testSessionPath)) {
-            $files = glob($this->testSessionPath . '/*.json');
+            $files = glob($this->testSessionPath . '/*');
             foreach ($files as $file) {
                 unlink($file);
             }

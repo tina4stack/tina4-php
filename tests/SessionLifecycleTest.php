@@ -48,7 +48,7 @@ class SessionLifecycleTest extends TestCase
     protected function tearDown(): void
     {
         if (is_dir($this->testSessionPath)) {
-            foreach (glob($this->testSessionPath . '/*.json') as $file) {
+            foreach (glob($this->testSessionPath . '/*') as $file) {
                 unlink($file);
             }
             rmdir($this->testSessionPath);

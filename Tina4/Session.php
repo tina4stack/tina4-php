@@ -189,6 +189,9 @@ class Session
         $this->strict = DotEnv::isTruthy(DotEnv::getEnv('TINA4_SESSION_STRICT', 'false'));
     }
 
+    /** How long gc() leaves the marker of an ended session on disk. */
+    private const ENDED_MARKER_SECONDS = 3600;
+
     /** @var array<string, true> TINA4_SESSION_TTL values already warned about */
     private static array $ttlWarned = [];
 
@@ -777,9 +780,26 @@ class Session
      */
     private function safeWrite(): bool
     {
-        try {
+        return $this->reported(function (): bool {
             $this->dispatchSave();
             return true;
+        });
+    }
+
+    /**
+     * Write a session the store already holds, only while it still does: null
+     * when another request ended it, false when the backend failed.
+     */
+    private function safeUpdate(): ?bool
+    {
+        return $this->reported(fn (): ?bool => $this->dispatchUpdate() ? true : null);
+    }
+
+    /** $write's answer, or false after logging its failure (re-raised when strict). */
+    private function reported(\Closure $write): ?bool
+    {
+        try {
+            return $write();
         } catch (\Throwable $e) {
             Log::error(
                 "Session write failed ({$this->handlerLabel()}): " . $e->getMessage()
@@ -961,7 +981,14 @@ class Session
             }
         }
 
-        if ($this->persist($record)) {
+        $written = $this->persist($record, $this->stored);
+        if ($written === null) {
+            // Another request ended the session after the read above.
+            $this->forget();
+            $this->ended = true;
+            return true;
+        }
+        if ($written) {
             $this->dirty = false;
             $this->stored = true;
             $this->cleared = false;
@@ -1003,15 +1030,15 @@ class Session
      * for the write only, the way write() does it: the request keeps its own
      * view of the session, and later saves keep comparing against that view.
      */
-    private function persist(?array $record): bool
+    private function persist(?array $record, bool $resumed): ?bool
     {
         if ($record === null) {
-            return $this->safeWrite();
+            return $resumed ? $this->safeUpdate() : $this->safeWrite();
         }
         $mine = $this->data;
         $this->data = $record;
         try {
-            return $this->safeWrite();
+            return $resumed ? $this->safeUpdate() : $this->safeWrite();
         } finally {
             $this->data = $mine;
         }
@@ -1063,6 +1090,26 @@ class Session
             'database', 'db' => $this->saveToDatabase(),
             default => $this->saveToFile(),
         };
+    }
+
+    /**
+     * Raw backend dispatch for a write that must not bring an ended session back:
+     * false when the store no longer holds it. May throw; the policy lives in
+     * safeUpdate().
+     */
+    private function dispatchUpdate(): bool
+    {
+        $handler = match ($this->backend) {
+            'redis' => $this->getRedisHandler(),
+            'valkey' => $this->getValkeyHandler(),
+            'mongodb', 'mongo' => $this->getMongoHandler(),
+            'memcached', 'memcache' => $this->getMemcachedHandler(),
+            'database', 'db' => $this->getDbHandler(),
+            default => null,
+        };
+        return $handler === null
+            ? $this->updateFile()
+            : $handler->update($this->sessionId, $this->data, $this->ttl);
     }
 
     /**
@@ -1131,6 +1178,12 @@ class Session
         }
 
         $now = time();
+        foreach (glob($this->storagePath . '/*.json.ended') as $marker) {
+            // A marker only has to outlast a save that was already writing.
+            if ($now - (int) @filemtime($marker) > self::ENDED_MARKER_SECONDS) {
+                @unlink($marker);
+            }
+        }
         foreach (glob($this->storagePath . '/*.json') as $file) {
             try {
                 $content = file_get_contents($file);
@@ -1258,7 +1311,7 @@ class Session
     {
         $this->loadFound = false;
         $path = $this->getFilePath();
-        if (!file_exists($path)) {
+        if (!file_exists($path) || file_exists($this->endedMarker())) {
             $this->data = ['_meta' => ['created_at' => time(), 'last_accessed' => time()]];
             return;
         }
@@ -1304,6 +1357,55 @@ class Session
      * Save session data to a JSON file.
      */
     private function saveToFile(): void
+    {
+        self::removeFile($this->endedMarker());
+        $this->storeFile();
+    }
+
+    /**
+     * Save the session file only if it is still there: false when another request
+     * ended the session.
+     *
+     * removeFromFile() leaves its marker BEFORE it removes the record. So a rename
+     * that landed after the removal always finds the marker here, and one that
+     * landed before it was removed with the record.
+     */
+    private function updateFile(): bool
+    {
+        $path = $this->getFilePath();
+        $marker = $this->endedMarker();
+        clearstatcache();
+        if (file_exists($marker) || !file_exists($path)) {
+            return false;
+        }
+        $this->storeFile();
+        clearstatcache();
+        if (!file_exists($marker)) {
+            return true;
+        }
+        self::removeFile($path);
+        return false;
+    }
+
+    /**
+     * The marker removeFromFile() leaves beside a record. A save that was already
+     * renaming its file into place finds it and takes the record away again.
+     */
+    private function endedMarker(): string
+    {
+        return $this->getFilePath() . '.ended';
+    }
+
+    /** Remove a file. True when it is gone, one that never existed included. */
+    private static function removeFile(string $path): bool
+    {
+        return self::retryOnWindows(static function () use ($path): bool {
+            clearstatcache();
+            return !file_exists($path) || @unlink($path);
+        });
+    }
+
+    private function storeFile(): void
     {
         if (!is_dir($this->storagePath)) {
             mkdir($this->storagePath, 0755, true);
@@ -1386,7 +1488,12 @@ class Session
     private function removeFromFile(): void
     {
         $path = $this->getFilePath();
-        if (file_exists($path) && !@unlink($path)) {
+        clearstatcache();
+        if (!file_exists($path)) {
+            return;
+        }
+        $marked = @file_put_contents($this->endedMarker(), '') !== false;
+        if (!self::removeFile($path) || !$marked) {
             // Reported through safeDestroy()'s log-and-degrade policy.
             throw new \RuntimeException('Failed to remove session file: ' . $path);
         }
