@@ -301,6 +301,7 @@ jobs:
       - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # v2
         with:
           php-version: '8.2'
+          coverage: none
           # pdo_pgsql + pgsql (live PostgreSQL), mysqli + pdo_mysql (live MySQL),
           # pdo_dblib (live MSSQL via FreeTDS), mongodb (queue/session/doc-store),
           # sockets (RabbitMQ AMQP frames), sqlite3 + pdo_sqlite (default engine),
@@ -746,6 +747,7 @@ jobs:
       - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # v2
         with:
           php-version: '8.2'
+          coverage: none
           # `redis` is the WHOLE POINT of this job (PECL phpredis). The rest are
           # what the cache suites touch: pdo_pgsql/pgsql for the database-identity
           # case, mongodb for the mongo backend, sqlite3/pdo_sqlite for the
@@ -865,6 +867,7 @@ jobs:
       - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # v2
         with:
           php-version: '8.2'
+          coverage: none
           # grpc: the Ultipa driver's transport.
           extensions: sockets, mbstring, curl, sqlite3, pdo_sqlite, grpc
 
@@ -921,6 +924,7 @@ jobs:
       - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # v2
         with:
           php-version: '8.2'
+          coverage: none
           extensions: sqlite3, pdo_sqlite
 
       # FAIL the job if the extension does not load, rather than letting the
