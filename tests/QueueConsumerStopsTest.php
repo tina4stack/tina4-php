@@ -9,6 +9,7 @@
  */
 
 use PHPUnit\Framework\TestCase;
+use Tina4\ServiceContext;
 use Tina4\ServiceRunner;
 
 /**
@@ -89,7 +90,10 @@ class QueueConsumerStopsTest extends TestCase
 
     public function testContextRunningFollowsTheRunnersStopState(): void
     {
-        $ctx = ServiceRunner::createContext('live-running');
+        $ctx = ServiceRunner::createContext('live-running', 1000);
+        $this->assertInstanceOf(ServiceContext::class, $ctx);
+        $this->assertSame('live-running', $ctx->name);
+        $this->assertSame(1000, $ctx->lastRun);
         $this->assertTrue($ctx->running);
         $this->assertTrue(isset($ctx->running));
 
