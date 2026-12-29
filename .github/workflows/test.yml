@@ -231,15 +231,21 @@ jobs:
       TINA4_TEST_ODBC_AUTH_DSN: 'DRIVER={PostgreSQL Unicode};SERVER=127.0.0.1;PORT=55432;DATABASE=tina4_odbc'
       TINA4_TEST_ODBC_USERNAME: tina4
       TINA4_TEST_ODBC_PASSWORD: tina4
+      # Live Firebird 5.0.2, started by "Start Firebird 5.0.2" below, reached
+      # through native ext-interbase and pdo_firebird. It used to run only in a
+      # separate firebird job over a hand-kept list of 20 files, so the Firebird
+      # legs of every other file (155 cases, among them
+      # Issue138PlaceholderLiteralTest, OrmFieldColumnReadbackTest and
+      # FirebirdProviderContractTest) skipped here and ran in no CI job at all.
+      TINA4_TEST_FIREBIRD_URL: firebird://SYSDBA:masterkey@localhost:3050//var/lib/firebird/data/test.fdb
+      # Real OIDC: Keycloak 26.0 with the lab's tina4-contract realm (a byte copy
+      # in tests/fixtures/keycloak), started by "Start Keycloak" below.
+      TINA4_TEST_OIDC_ISSUER: http://127.0.0.1:58080/realms/tina4-contract
+      TINA4_REQUIRE_OIDC: '1'
       # Turn a missing provisioned service into a hard failure (no green skips).
-      # NB: native Firebird lives in its OWN job (see `firebird:` below), NOT here —
-      # stacking a heavyweight Firebird container onto this already-8-service job
-      # destabilised the shared runner. Firebird is excluded from the
-      # REQUIRE_SERVICES keyword set, so its absence here stays a green skip. Only
-      # the ext-interbase SHARED OBJECT is built in this job (below) — no live
-      # server, no TINA4_TEST_FIREBIRD_URL — purely so
-      # DatabaseDriversTest::testFirebirdThrowsWithoutExtension has a real
-      # extension to remove; every URL-gated Firebird test still skips green here.
+      # Every optional engine's coordinate is set above, so the gate excuses none
+      # of them here, and --fail-on-skipped on each run below fails the job on
+      # any skip at all.
       TINA4_REQUIRE_SERVICES: '1'
 
     steps:
@@ -277,8 +283,10 @@ jobs:
           # The shivammathur runner image PRE-BUNDLES sqlsrv/pdo_sqlsrv, so the
           # MSSQL adapter would pick the sqlsrv backend and fail on the absent
           # Microsoft ODBC driver. Disable them (:ext) so the adapter uses the
-          # pdo_dblib (FreeTDS) backend the live MSSQL tests rely on.
-          extensions: pdo_pgsql, pgsql, mysqli, pdo_mysql, pdo_dblib, mongodb, sockets, sqlite3, pdo_sqlite, imap, pdo_odbc, :sqlsrv, :pdo_sqlsrv
+          # pdo_dblib (FreeTDS) backend the live MSSQL tests rely on; the sqlsrv
+          # backend has its own job (mssql-sqlsrv). pdo_firebird ships prebuilt
+          # as a shared extension on this runner image.
+          extensions: pdo_pgsql, pgsql, mysqli, pdo_mysql, pdo_dblib, mongodb, sockets, sqlite3, pdo_sqlite, imap, pdo_odbc, pdo_firebird, :sqlsrv, :pdo_sqlsrv
 
       # unixODBC + the PostgreSQL Unicode driver, so ODBCProviderContractTest
       # exercises a REAL ODBC source (TINA4_TEST_ODBC_DSN above) instead of
@@ -312,17 +320,44 @@ jobs:
           php -m | grep -qi '^PDO_ODBC$' || { echo "pdo_odbc failed to load"; php -m; exit 1; }
           echo "pdo_odbc ready, PostgreSQL Unicode driver registered at ${driver_so}"
 
-      # Native ext-interbase (ibase_*), EXTENSION ONLY — no live Firebird server in
-      # this job (that stays in the firebird: job below; see its comment on why a
-      # heavyweight container alongside 8 other services destabilised the shared
-      # runner). This job needs the shared object genuinely PRESENT so
-      # DatabaseDriversTest::testFirebirdThrowsWithoutExtension can remove it in a
-      # child process and prove the "install ext-interbase" error — a host that
-      # never had the extension makes that negative test prove nothing (see
-      # MissingExtensionCase::assertExtensionReallyAbsent). TINA4_TEST_FIREBIRD_URL
-      # stays UNSET here on purpose, so every URL-gated Firebird test keeps
-      # skipping green, unchanged from before.
-      - name: Build native ext-interbase from source (extension only, no live server)
+      # Keycloak 26.0 with the lab's tina4-contract realm (client tina4-app, user
+      # andre), the provider lab/compose.yaml runs, for the real OIDC login,
+      # refresh and logout cases (SsoContractTest, Issue134, Issue135,
+      # SecurityHeadersEveryResponseContractTest). Started here, before the slow
+      # builds below, and waited for in "Wait for Keycloak".
+      - name: Start Keycloak
+        run: |
+          docker run -d --name tina4-keycloak -p 58080:8080 \
+            -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+            -v "$GITHUB_WORKSPACE/tests/fixtures/keycloak/tina4-contract-realm.json:/opt/keycloak/data/import/tina4-contract-realm.json:ro" \
+            quay.io/keycloak/keycloak:26.0 start-dev --import-realm
+
+      # Firebird 5.0.2 as a plain container (GitHub `services:` cannot wait for
+      # Firebird's first-boot DB creation cleanly). FAIL the job if it never
+      # accepts a query, so the coverage has teeth.
+      - name: Start Firebird 5.0.2
+        run: |
+          docker run -d --name tina4-firebird -p 3050:3050 \
+            -e FIREBIRD_ROOT_PASSWORD=masterkey \
+            -e FIREBIRD_DATABASE=test.fdb \
+            firebirdsql/firebird:5.0.2
+          echo "Waiting for Firebird to accept connections on :3050 ..."
+          for i in $(seq 1 30); do
+            if docker exec tina4-firebird /opt/firebird/bin/isql -user SYSDBA -password masterkey \
+                 /var/lib/firebird/data/test.fdb -q -o /dev/null <<<'SELECT 1 FROM RDB$DATABASE;' 2>/dev/null; then
+              echo "Firebird ready after ${i} attempt(s)"; exit 0
+            fi
+            sleep 2
+          done
+          echo "Firebird did not become ready in time"; docker logs tina4-firebird | tail -40; exit 1
+
+      # Native ext-interbase (ibase_*) from the maintained FirebirdSQL fork,
+      # beside pdo_firebird. Both are asserted loaded: a missing driver would
+      # otherwise turn its legs into skips, which --fail-on-skipped then reports.
+      # DatabaseDriversTest::testFirebirdThrowsWithoutExtension also needs the
+      # shared object genuinely PRESENT, to remove it in a child process and
+      # prove the "install ext-interbase" error (MissingExtensionCase).
+      - name: Build native ext-interbase from source
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libfbclient2 firebird-dev
@@ -335,6 +370,8 @@ jobs:
           scan_dir="$(php -i | awk -F' => ' '/Scan this dir for additional .ini files/ {print $2; exit}')"
           echo "extension=interbase.so" | sudo tee "${scan_dir}/99-interbase.ini"
           php -m | grep -i interbase || { echo "ext-interbase failed to load"; exit 1; }
+          php -m | grep -qi '^PDO_Firebird$' || {
+            echo "pdo_firebird (requested from setup-php as a shared extension) failed to load"; php -m; exit 1; }
 
       # The postgres service only creates POSTGRES_DB (tina4_php). The two-database
       # routing test needs tina4_rb, the UUID-PK test connects to tina4, and
@@ -498,19 +535,48 @@ jobs:
           done
           echo "MinIO never became healthy"; docker logs tina4-minio; exit 1
 
-      # The live graph cases (group graph_live) need Neo4j, Memgraph and ArangoDB,
-      # which this job does not provision, so here they would only skip. They are
-      # excluded below and run in the `graph` job instead. Say so in the run
-      # summary, with the count, so the relocation is never silent.
-      - name: Graph live cases run in the graph job
+      - name: Wait for Keycloak (realm tina4-contract)
         run: |
-          n=$(vendor/bin/phpunit --list-tests --group graph_live tests/GraphTest.php | grep -c ' - ')
-          echo "::notice title=Graph live cases relocated::${n} graph_live cases are excluded here and run in the graph job"
+          for i in $(seq 1 90); do
+            if curl -sf http://127.0.0.1:58080/realms/tina4-contract/.well-known/openid-configuration | grep -q '"issuer"'; then
+              echo "Keycloak ready after ${i} attempt(s)"; exit 0
+            fi
+            sleep 2
+          done
+          echo "Keycloak never served the tina4-contract realm"; docker logs tina4-keycloak | tail -60; exit 1
+
+      # Three groups need what another job provides, so they are excluded here
+      # and run there: graph_live (Neo4j, Memgraph, ArangoDB and the Ultipa
+      # driver) in `graph`, swoole (openswoole) in `swoole`, sqlsrv (ext-sqlsrv
+      # and the Microsoft ODBC driver) in `mssql-sqlsrv`. Say so in the run
+      # summary, with the counts, so the relocation is never silent.
+      - name: Relocated groups run in their own jobs
+        run: |
+          for group in graph_live swoole sqlsrv; do
+            n=$(vendor/bin/phpunit --list-tests --group "$group" | grep -c ' - ' || true)
+            echo "::notice title=${group} relocated::${n} ${group} cases are excluded here and run in their own job"
+          done
 
       # ADR-0054: the framework owns only the handoff. CI installs the released
       # native engine above and proves that boundary instead of excluding it.
+      # --fail-on-skipped: every test this job selects must run. The Firebird
+      # step has a bound, so a wedged Firebird link fails the job rather than
+      # holding the runner for hours.
       - name: Run tests
-        run: vendor/bin/phpunit --exclude-group graph_live
+        timeout-minutes: 45
+        run: vendor/bin/phpunit --fail-on-skipped --exclude-group graph_live,swoole,sqlsrv
+
+      # The getNextId seed case on Firebird through pdo_firebird. The main run
+      # above takes the native driver (auto mode prefers ext-interbase); this
+      # pins the other one. FAIL unless exactly one test ran.
+      - name: Run the Firebird next-id seed case on pdo_firebird
+        run: |
+          out=$(TINA4_FIREBIRD_DRIVER=pdo timeout 120 vendor/bin/phpunit --colors=never --fail-on-skipped \
+            --filter 'testFirstNextIdOnATableWithRowsContinuesAfterTheMaxId@firebird' \
+            tests/NextIdContractTest.php 2>&1) || { printf '%s\n' "$out"; exit 1; }
+          printf '%s\n' "$out"
+          printf '%s\n' "$out" | grep -q '^OK (1 test' || {
+            echo "::error::the Firebird next-id seed case did not run on pdo_firebird."; exit 1; }
 
       - name: Run the Mongo suites against the MongoDB 8 replica set
         env:
@@ -520,177 +586,11 @@ jobs:
           TINA4_MONGO_URI: mongodb://127.0.0.1:27018
           TINA4_SESSION_MONGO_URI: mongodb://127.0.0.1:27018
         run: |
-          vendor/bin/phpunit tests/MongoWireBsonTypesTest.php tests/SessionHandlerTest.php tests/SessionMongoCollectionEnvTest.php tests/SessionZeroDependencyFallbackTest.php tests/SessionTtlContractTest.php tests/SessionExpiryContractTest.php tests/CacheNullRoundTripTest.php tests/CacheBackendsTest.php tests/DocStoreSubstitutabilityTest.php tests/QueueMongoRetryAndPurgeTest.php tests/MongoQueueDeadLetterLiveTest.php tests/MongoSqlFailClosedTest.php
+          vendor/bin/phpunit --fail-on-skipped tests/MongoWireBsonTypesTest.php tests/SessionHandlerTest.php tests/SessionMongoCollectionEnvTest.php tests/SessionZeroDependencyFallbackTest.php tests/SessionTtlContractTest.php tests/SessionExpiryContractTest.php tests/CacheNullRoundTripTest.php tests/CacheBackendsTest.php tests/DocStoreSubstitutabilityTest.php tests/QueueMongoRetryAndPurgeTest.php tests/MongoQueueDeadLetterLiveTest.php tests/MongoSqlFailClosedTest.php
 
       - name: Report results
         if: always()
         run: echo "Test run completed with exit code $?"
-
-  # Native Firebird runs in its OWN job (php #132). ext-interbase was removed from
-  # PHP core in 7.4, so it is built from source (FirebirdSQL/php-firebird) against a
-  # dedicated Firebird 5.0.2 — the native driver that the #132 reporter uses. Kept
-  # separate from the `test` job on purpose: stacking a heavyweight Firebird
-  # container onto that already-8-service runner destabilised the shared box, so
-  # Firebird gets its own clean runner with nothing else competing for resources.
-  # Only the Firebird-relevant test files run here; every other engine's tests stay
-  # in `test`. pdo_firebird IS enabled here too (requested from setup-php below,
-  # which ships it prebuilt as a SHARED extension on this runner image — no
-  # compile needed), so the pdo_firebird legs of PdoFirebirdAdapterTest /
-  # PdoFallbackFactoryTest / PdoFallbackParityTest run for real against the live
-  # server instead of skipping "UNVERIFIED".
-  firebird:
-    runs-on: ubuntu-latest
-    env:
-      TINA4_TEST_FIREBIRD_URL: firebird://SYSDBA:masterkey@localhost:3050//var/lib/firebird/data/test.fdb
-      # THE GATE HAS TEETH HERE because this is the one CI job that promises a
-      # Firebird. A Firebird skip in the job that HAS a Firebird is exactly the
-      # green pass the gate exists to stop, and for as long as this line was
-      # missing that is precisely what happened.
-      #
-      # Two things had to be true first, and both now are:
-      #
-      #   1. The SQL engines are keyed on their own URLs
-      #      (CONDITIONAL_SERVICE_KEYWORDS), so the NINE PostgreSQL/mysqli skip
-      #      sites across the files below stay green in a job that provisions
-      #      neither engine. Unconditional keywords would have failed this job
-      #      on all nine.
-      #   2. pdo_firebird is installed AND verified above, so the three
-      #      "pdo_firebird driver not present ... UNVERIFIED" skips cannot
-      #      occur. 'firebird' matches inside 'pdo_firebird' and both 'not
-      #      present' and 'unverified' are gate hints, so any one of them would
-      #      have failed the job.
-      #
-      # If this job ever reddens on a skip, read the skip rather than removing
-      # this line: it means something this job DOES provide was not exercised,
-      # which is the whole point.
-      TINA4_REQUIRE_SERVICES: '1'
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # v2
-        with:
-          php-version: '8.2'
-          # pdo_firebird ships PREBUILT as a shared extension on the setup-php
-          # ubuntu-24.04 runner image for PHP 8.2 (confirmed against the project's
-          # own extension-availability wiki — "PDO_Firebird (shared)"), so it is
-          # requested directly here instead of via the apt package a later step
-          # used to try: that package (php8.2-interbase) does not exist — PHP
-          # versions on Ubuntu Actions runners come from the ondrej/php PPA, which
-          # carries NO "interbase" package for any PHP version (Debian/Ubuntu's
-          # OWN php8.3-interbase, the one actually measured on the lab, belongs to
-          # Ubuntu's native PHP 8.3 packaging line, not ondrej's PPA's PHP 8.2).
-          extensions: sqlite3, pdo_sqlite, pdo_firebird
-
-      # Firebird 5.0.2 as a plain container (GitHub `services:` cannot wait for
-      # Firebird's first-boot DB creation cleanly). FAIL the job if it never
-      # accepts a query, so the coverage has teeth.
-      - name: Start Firebird 5.0.2
-        run: |
-          docker run -d --name tina4-firebird -p 3050:3050 \
-            -e FIREBIRD_ROOT_PASSWORD=masterkey \
-            -e FIREBIRD_DATABASE=test.fdb \
-            firebirdsql/firebird:5.0.2
-          echo "Waiting for Firebird to accept connections on :3050 ..."
-          for i in $(seq 1 30); do
-            if docker exec tina4-firebird /opt/firebird/bin/isql -user SYSDBA -password masterkey \
-                 /var/lib/firebird/data/test.fdb -q -o /dev/null <<<'SELECT 1 FROM RDB$DATABASE;' 2>/dev/null; then
-              echo "Firebird ready after ${i} attempt(s)"; exit 0
-            fi
-            sleep 2
-          done
-          echo "Firebird did not become ready in time"; docker logs tina4-firebird | tail -40; exit 1
-
-      # Build native ext-interbase (ibase_*) from the maintained FirebirdSQL fork.
-      # `php -m | grep interbase` FAILS the job if the build did not load, so a
-      # broken build can never silently downgrade the native tests to a green skip.
-      - name: Build native ext-interbase from source
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libfbclient2 firebird-dev
-          git clone --depth 1 https://github.com/FirebirdSQL/php-firebird.git /tmp/php-firebird
-          cd /tmp/php-firebird
-          phpize
-          ./configure --with-firebird
-          make -j"$(nproc)"
-          sudo make install
-          scan_dir="$(php -i | awk -F' => ' '/Scan this dir for additional .ini files/ {print $2; exit}')"
-          echo "extension=interbase.so" | sudo tee "${scan_dir}/99-interbase.ini"
-          php -m | grep -i interbase || { echo "ext-interbase failed to load"; exit 1; }
-          # THE VERIFICATION IS THE POINT (this used to be a separate step, back
-          # when pdo_firebird came from an apt package — php${ver}-interbase —
-          # that had to be picked apart from the native ext's own ini file. That
-          # package does not exist for an ondrej/php-PPA-sourced PHP version (see
-          # the setup-php step above), so pdo_firebird is now requested directly
-          # from setup-php as its own independent SHARED extension: there is no
-          # ini to collide with the source-built interbase.so here, but still
-          # assert both are genuinely loaded rather than assume it. Three files -
-          # PdoFirebirdAdapterTest, PdoFallbackFactoryTest, PdoFallbackParityTest -
-          # skip "pdo_firebird driver not present ... UNVERIFIED" when it is
-          # missing, which would silently downgrade them back to a green skip in
-          # the one job with a real Firebird to test against.
-          php -m | grep -qi '^PDO_Firebird$' || {
-            echo "pdo_firebird (requested from setup-php as a shared extension) failed to load"; php -m; exit 1; }
-          echo "both drivers present: native interbase (source build) + PDO_Firebird (setup-php shared extension)"
-
-      - name: Install dependencies
-        run: composer install --prefer-dist --no-progress
-
-      # Only the Firebird-relevant files (the native ORM/write/count/visibility
-      # behavioural suite + the cross-engine files' Firebird cases). Non-Firebird
-      # engines skip here (no server); the pdo_firebird legs of the three PDO
-      # files below RUN (both drivers are verified loaded in the step above).
-      #
-      # Each file runs in its OWN phpunit process on purpose. ext-interbase hands
-      # every connection with identical (path,user,pass,charset) args the SAME
-      # physical link, so running many Firebird files in one process shares one
-      # link across them; on native x86 Firebird 5.0.2 that shared link could
-      # block indefinitely at teardown. A fresh process per file gives each file
-      # its own link, so no file can wedge another. A per-file `timeout` FAILS the
-      # job (naming the file) rather than hanging the runner for hours.
-      - name: Run Firebird tests (native ext-interbase + pdo_firebird)
-        run: |
-          # Native ext-interbase tests, plus the pdo_firebird files — both
-          # drivers are genuinely loaded (verified in "Build native ext-interbase
-          # from source" above), so none of these skip for a missing driver.
-          files="tests/FirebirdCharsetTest.php tests/FirebirdNullParamBindingTest.php \
-            tests/FirebirdOrmCountTest.php tests/FirebirdOrmWriteTest.php \
-            tests/FirebirdReconnectTest.php tests/FirebirdUrlTest.php \
-            tests/FirebirdWriteVisibilityTest.php tests/MigrationV3Test.php \
-            tests/DatabaseDriversTest.php tests/BooleanParamBindingTest.php \
-            tests/SchemaQualifiedTest.php tests/PdoFirebirdAdapterTest.php \
-            tests/PdoFallbackFactoryTest.php tests/PdoFallbackParityTest.php \
-            tests/SessionDatabaseFirebirdTest.php tests/FirebirdLinkReleaseTest.php \
-            tests/FirebirdPrimaryKeyTest.php tests/BinaryEngineRoundTripTest.php \
-            tests/ForeignKeyContractTest.php tests/FirebirdOrmCreateTableSaveTest.php"
-          failed=""
-          for f in $files; do
-            echo "::group::$f"
-            if timeout 120 vendor/bin/phpunit --colors=never "$f"; then
-              echo "$f OK"
-            else
-              rc=$?
-              [ "$rc" -eq 124 ] && echo "!!! $f TIMED OUT (hang)" || echo "!!! $f failed rc=$rc"
-              failed="$failed $f"
-            fi
-            echo "::endgroup::"
-          done
-          if [ -n "$failed" ]; then echo "Firebird test files failed/hung:$failed"; exit 1; fi
-          echo "All Firebird test files passed (native ext-interbase)."
-
-      # The getNextId seed case on Firebird: rows 1..5 exist, the first id must be
-      # 6. Filtered to the Firebird data set because the rest of
-      # NextIdContractTest needs MongoDB/PostgreSQL/MySQL, which this job does not
-      # provide. Run once per driver, and FAIL unless exactly one test ran.
-      - name: Run Firebird next-id seed case (both drivers, no-silent-skip guard)
-        run: |
-          for driver in interbase pdo; do
-            out=$(TINA4_FIREBIRD_DRIVER=$driver timeout 120 vendor/bin/phpunit --colors=never \
-              --filter 'testFirstNextIdOnATableWithRowsContinuesAfterTheMaxId@firebird' \
-              tests/NextIdContractTest.php 2>&1) || { printf '%s\n' "$out"; exit 1; }
-            printf '%s\n' "$out"
-            printf '%s\n' "$out" | grep -q '^OK (1 test' || {
-              echo "::error::the Firebird next-id seed case did not run on $driver."; exit 1; }
-          done
 
   # The redis/valkey CACHE DRIVER path runs in its OWN job, because it is the one
   # transport nothing else in this pipeline exercises.
@@ -813,7 +713,7 @@ jobs:
 
       - name: Run cache suites on the ext-redis DRIVER transport
         run: |
-          vendor/bin/phpunit --colors=never \
+          vendor/bin/phpunit --colors=never --fail-on-skipped \
             tests/CacheTest.php \
             tests/CacheBackendsTest.php \
             tests/ResponseCacheTest.php \
@@ -837,12 +737,16 @@ jobs:
   # (laudis/neo4j-php-client for Bolt, triagens/arangodb) are composer DEV
   # dependencies only: for an app they stay optional `suggest` entries (ADR-0067).
   #
-  # Kept out of `test` for the same reason Firebird is: three JVM/C++ database
-  # servers on top of that job's services would crowd the shared runner.
+  # Kept out of `test`: three JVM/C++ database servers on top of that job's
+  # services would crowd the shared runner.
   #
   # TINA4_REQUIRE_SERVICES gives the job teeth: every engine URL below is set, so
-  # a neo4j/memgraph/arango skip (server down, driver missing) FAILS the run. Only
-  # the Ultipa cases skip, excused because TINA4_TEST_ULTIPA_URL is not set here.
+  # a neo4j/memgraph/arango skip (server down, driver missing) FAILS the run, and
+  # --fail-on-skipped fails it on any skip at all. The live Ultipa cases are not
+  # selected: Ultipa's community edition ships as a binary whose licence forbids
+  # a hosted environment such as a CI runner, so they run on the lab
+  # (lab/ultipa in tina4-documentation). The Ultipa DRIVER does run here: the
+  # connect-timeout case needs only the driver and ext-grpc, no server.
   graph:
     runs-on: ubuntu-latest
 
@@ -894,19 +798,33 @@ jobs:
       - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # v2
         with:
           php-version: '8.2'
-          extensions: sockets, mbstring, curl, sqlite3, pdo_sqlite
+          # grpc: the Ultipa driver's transport.
+          extensions: sockets, mbstring, curl, sqlite3, pdo_sqlite, grpc
 
-      - name: Install dependencies
-        run: composer install --prefer-dist --no-progress
+      # tina4stack/ultipa is a composer "suggest" entry, not a dev dependency: it
+      # needs ext-grpc, which would break a plain `composer install` anywhere
+      # without it. So it is added to this job's vendor/ only, the way the lab
+      # does it (scripts/lab-verify.sh), and the committed manifests are put back.
+      - name: Install dependencies (plus the Ultipa driver, this job only)
+        run: |
+          composer install --prefer-dist --no-progress
+          composer require --dev --no-interaction --no-scripts --no-progress tina4stack/ultipa
+          git checkout -- composer.json composer.lock
 
-      # Fail before the suite if either driver is missing, so a broken install
-      # can never look like a server problem.
+      # Fail before the suite if a driver is missing, so a broken install can
+      # never look like a server problem.
       - name: Assert the graph drivers are installed
         run: |
-          php -r 'require "vendor/autoload.php"; foreach (["Laudis\\Neo4j\\ClientBuilder", "ArangoDBClient\\Connection"] as $c) { if (!class_exists($c)) { echo "missing $c\n"; exit(1); } echo "$c ok\n"; }'
+          php -m | grep -qx grpc || { echo "ext-grpc is NOT loaded"; php -m; exit 1; }
+          php -r 'require "vendor/autoload.php"; foreach (["Laudis\\Neo4j\\ClientBuilder", "ArangoDBClient\\Connection", "Tina4\\Ultipa\\Client"] as $c) { if (!class_exists($c)) { echo "missing $c\n"; exit(1); } echo "$c ok\n"; }'
+
+      - name: The live Ultipa cases run on the lab
+        run: |
+          n=$(vendor/bin/phpunit --list-tests --filter '@ultipa' tests/GraphTest.php | grep -c ' - ' || true)
+          echo "::notice title=Ultipa live cases on the lab::${n} live Ultipa cases are not selected in CI (licence: no hosted environments); the lab runs them"
 
       - name: Run the graph contract suite against Neo4j, Memgraph and ArangoDB
-        run: vendor/bin/phpunit --colors=never --display-skipped tests/GraphTest.php
+        run: vendor/bin/phpunit --colors=never --fail-on-skipped --exclude-filter '@ultipa' tests/GraphTest.php
 
   # The SWOOLE transport runs in its OWN job, because App::__invoke() is a
   # documented integration point that nothing in this pipeline ever executed.
@@ -955,8 +873,97 @@ jobs:
       - name: Install dependencies
         run: composer install --prefer-dist --no-progress
 
+      # Every test in group swoole, wherever it lives (AppInvokeSwooleTest and
+      # the Swoole leg of AppInvokeSessionCookieTest). The other jobs exclude the
+      # group. FAIL if the group is empty, so a renamed group cannot pass here
+      # by running nothing.
       - name: Run the Swoole transport tests
-        run: vendor/bin/phpunit --colors=never tests/AppInvokeSwooleTest.php
+        run: |
+          n=$(vendor/bin/phpunit --list-tests --group swoole | grep -c ' - ' || true)
+          echo "group swoole: ${n} cases"
+          [ "$n" -ge 7 ] || { echo "::error::group swoole selects ${n} cases; expected at least 7"; exit 1; }
+          vendor/bin/phpunit --colors=never --fail-on-skipped --group swoole
+
+  # MSSQLAdapter's PRIMARY backend, ext-sqlsrv, in its own job. Every other job
+  # turns sqlsrv/pdo_sqlsrv off so the adapter takes the pdo_dblib (FreeTDS)
+  # backend, because the runner has no Microsoft ODBC driver, and the sqlsrv
+  # leg of ExecuteReturnsRowsContractTest skipped in all of them. This job
+  # installs ODBC Driver 18 from Microsoft's package repository, keeps the
+  # extensions setup-php ships, and runs group sqlsrv against a real SQL Server
+  # 2022. Its certificate is self-signed and ODBC Driver 18 encrypts by default,
+  # so the URL carries trustServerCertificate=true, the documented option for
+  # exactly that server.
+  mssql-sqlsrv:
+    runs-on: ubuntu-24.04
+    services:
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        ports:
+          - 1433:1433
+        env:
+          ACCEPT_EULA: 'Y'
+          SA_PASSWORD: 'TinaSQL123!Secure'
+          MSSQL_SA_PASSWORD: 'TinaSQL123!Secure'
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P 'TinaSQL123!Secure' -Q 'SELECT 1' || /opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P 'TinaSQL123!Secure' -Q 'SELECT 1'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      TINA4_REQUIRE_SERVICES: '1'
+      TINA4_TEST_MSSQL_URL: mssql://sa:TinaSQL123%21Secure@localhost:1433/tina4_test?trustServerCertificate=true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Microsoft ODBC Driver 18 for SQL Server
+        run: |
+          sudo apt-get update -qq
+          if ! apt-cache show msodbcsql18 >/dev/null 2>&1; then
+            curl -fsSL https://packages.microsoft.com/keys/microsoft.asc \
+              | sudo gpg --dearmor -o /usr/share/keyrings/microsoft-prod.gpg
+            curl -fsSL https://packages.microsoft.com/config/ubuntu/24.04/prod.list \
+              | sudo tee /etc/apt/sources.list.d/mssql-release.list
+            sudo apt-get update -qq
+          fi
+          sudo ACCEPT_EULA=Y apt-get install -y --no-install-recommends msodbcsql18
+          odbcinst -q -d | grep -q 'ODBC Driver 18 for SQL Server' \
+            || { echo "ODBC Driver 18 is not registered"; odbcinst -q -d; exit 1; }
+
+      - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # v2
+        with:
+          php-version: '8.2'
+          extensions: sqlsrv, pdo_sqlsrv, sockets, sqlite3, pdo_sqlite
+
+      # WITHOUT THIS THE JOB PROVES NOTHING: with no sqlsrv the leg would skip,
+      # and --fail-on-skipped would report it, but say why up front.
+      - name: Assert ext-sqlsrv is loaded
+        run: |
+          php -m | grep -qx sqlsrv || { echo "ext-sqlsrv is NOT loaded"; php -m; exit 1; }
+          php -r 'printf("sqlsrv %s loaded%s", phpversion("sqlsrv"), PHP_EOL);'
+
+      - name: Create MSSQL tina4_test database
+        run: |
+          for i in $(seq 1 30); do
+            if docker run --rm --network host mcr.microsoft.com/mssql-tools \
+                /opt/mssql-tools/bin/sqlcmd -S localhost,1433 -U sa -P 'TinaSQL123!Secure' \
+                -Q "IF DB_ID('tina4_test') IS NULL CREATE DATABASE tina4_test" 2>/dev/null; then
+              echo "tina4_test database ready after ${i} attempt(s)"; exit 0
+            fi
+            echo "Waiting for SQL Server to accept connections (${i}/30) ..."
+            sleep 2
+          done
+          echo "Could not create tina4_test on SQL Server in time"; exit 1
+
+      - name: Install dependencies
+        run: composer install --prefer-dist --no-progress
+
+      # FAIL if the group is empty, so a renamed group cannot pass by running nothing.
+      - name: Run the sqlsrv backend tests
+        run: |
+          n=$(vendor/bin/phpunit --list-tests --group sqlsrv | grep -c ' - ' || true)
+          echo "group sqlsrv: ${n} cases"
+          [ "$n" -ge 1 ] || { echo "::error::group sqlsrv selects no cases"; exit 1; }
+          vendor/bin/phpunit --colors=never --fail-on-skipped --group sqlsrv
 
   # PHP version compatibility: the floor (8.2), 8.5 and 8.6, with a PHP
   # deprecation on ANY of them failing the build. Every other job here pins 8.2,
@@ -1150,7 +1157,7 @@ jobs:
           vendor/bin/phpunit --colors=never \
             --display-deprecations --display-notices --display-warnings --fail-on-deprecation \
             --exclude-filter 'PortTakeoverContractTest::|DatabaseDriversTest::testFirebirdThrowsWithoutExtension' \
-            --exclude-group graph_live \
+            --exclude-group graph_live,swoole,sqlsrv \
             2>&1 | tee "$RUNNER_TEMP/phpunit.log"
           status=${PIPESTATUS[0]}
           if grep -aE '(^|PHP )Deprecated: ' "$RUNNER_TEMP/phpunit.log" | sort | uniq -c | sort -rn > "$RUNNER_TEMP/deprecated.txt"; then

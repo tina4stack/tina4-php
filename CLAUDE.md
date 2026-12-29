@@ -1599,13 +1599,18 @@ is authorised on the raw socket peer.
     now reads the canonical `TINA4_TEST_FIREBIRD_URL` like the other thirteen
     live Firebird tests and lets the CONNECTION be the existence check.
 
-  `RequireServicesGate` gates Firebird **per run** rather than by a flat keyword
-  (`CONDITIONAL_SERVICE_KEYWORDS`, armed by `TINA4_TEST_FIREBIRD_URL`). The
-  gated environments genuinely disagree: the lab and the CI `firebird:` job run
-  a live server, while the main CI `test:` job runs this same suite with the
-  gate armed and deliberately provides none. A flat include would fail that job
-  for a service it never claimed to provide; a flat exclude lets real Firebird
-  skips pass green where a server does exist.
+  `RequireServicesGate` gates each optional engine **per run** rather than by a
+  flat keyword (`OPTIONAL_ENGINES`, each armed by its own coordinate, e.g.
+  `TINA4_TEST_FIREBIRD_URL`). The gated environments genuinely disagree: the lab
+  and the CI `test:` job run a live Firebird, while `cache-driver:` runs with
+  the gate armed and only PostgreSQL. A flat include would fail that job for a
+  service it never claimed to provide; a flat exclude lets real Firebird skips
+  pass green where a server does exist. On top of the gate, the CI `test:`,
+  `cache-driver:`, `graph:`, `swoole:` and `mssql-sqlsrv:` jobs run PHPUnit
+  with `--fail-on-skipped`: a test that needs what another job provides is put
+  in a group (`graph_live`, `swoole`, `sqlsrv`) that the other jobs exclude, so
+  none of them reports a skip. `php-compat:` (PHP 8.2/8.5/8.6) still skips the
+  cases whose services it does not run.
 
   On a PHP build where an extension is compiled STATICALLY (measured: macOS
   Homebrew PHP 8.5.7 has pgsql and mysqli built in, no `extension=` line), its

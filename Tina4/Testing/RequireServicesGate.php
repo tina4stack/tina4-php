@@ -55,8 +55,9 @@ final class RequireServicesGate
     /**
      * Engines some gated runs provide and others deliberately do not, keyed by
      * the tag name, valued by the coordinate env var(s) that promise one. The
-     * CI `test:` job has no Firebird/Swoole, `firebird:` has no PG/MySQL/MSSQL,
-     * `cache-driver:` has only PostgreSQL; the lab sets every coordinate.
+     * CI `test:` job has every SQL engine, Firebird and OIDC but no graph engine
+     * or Swoole, `cache-driver:` has only PostgreSQL, `mssql-sqlsrv:` only SQL
+     * Server; the lab sets every coordinate.
      *
      * @var array<string, string[]>
      */

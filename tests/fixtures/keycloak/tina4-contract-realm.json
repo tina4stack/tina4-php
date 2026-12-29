@@ -1,0 +1,95 @@
+{
+  "realm": "tina4-contract",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "verifyEmail": false,
+  "loginWithEmailAllowed": false,
+  "accessTokenLifespan": 300,
+  "roles": {
+    "realm": [
+      {"name": "admin", "description": "SSO contract: expected in identity.roles"},
+      {"name": "developer", "description": "SSO contract: expected in identity.roles"}
+    ]
+  },
+  "groups": [
+    {"name": "engineering", "path": "/engineering"}
+  ],
+  "users": [
+    {
+      "username": "andre",
+      "enabled": true,
+      "email": "andre@tina4.test",
+      "emailVerified": true,
+      "firstName": "Andre",
+      "lastName": "Contract",
+      "requiredActions": [],
+      "credentials": [{"type": "password", "value": "tina4-pass", "temporary": false}],
+      "realmRoles": ["default-roles-tina4-contract", "admin", "developer"],
+      "groups": ["/engineering"]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "tina4-app",
+      "name": "Tina4 SSO contract app",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "tina4-secret",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["http://127.0.0.1*", "http://localhost*"],
+      "webOrigins": ["+"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "+"
+      },
+      "protocolMappers": [
+        {
+          "name": "realm roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "claim.name": "realm_access.roles",
+            "multivalued": "true",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        },
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "claim.name": "groups",
+            "full.path": "true",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "issue135-app",
+      "name": "Tina4 issue 135 first-visit cookie app",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "issue135-secret",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://127.0.0.1*", "http://localhost*"],
+      "webOrigins": ["+"],
+      "attributes": {"pkce.code.challenge.method": "S256", "post.logout.redirect.uris": "+"}
+    }
+  ]
+}
