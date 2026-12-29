@@ -138,31 +138,24 @@ class MySQLAdapter implements DatabaseAdapter
         $timeout = $this->beginConnectTimeout();
 
         try {
-            $connection = mysqli_init();
-            if ($timeout > 0) {
-                $connection->options(MYSQLI_OPT_CONNECT_TIMEOUT, $timeout);
-                $connection->options(MYSQLI_OPT_READ_TIMEOUT, $timeout);
+            // TLS whenever the server offers it, plaintext only when it does
+            // not: the Python master's behaviour (mysql-connector's default).
+            // The certificate is not checked, as in Python; a server MySQL set
+            // up itself has a self-signed one. A server without TLS answers a
+            // TLS request by closing the connection (CR_SERVER_GONE_ERROR).
+            $error = $this->connectOnce($host, $params, $timeout, true);
+            if ($error !== null && $error[0] === self::CR_SERVER_GONE_ERROR) {
+                $this->throwIfConnectTimedOut('MySQLAdapter', $host . ':' . $params['port'], $error[1]);
+                $error = $this->connectOnce($host, $params, $timeout, false);
+                if ($error !== null && $error[0] === self::ER_ACCESS_DENIED_ERROR) {
+                    $error[1] .= ' (over plaintext: the server offers no TLS, and a caching_sha2_password'
+                        . ' login needs TLS unless the server has cached it)';
+                }
             }
 
-            // The greeting-packet read aborted by READ_TIMEOUT raises a PHP
-            // warning of its own; we report the failure ourselves below.
-            @$connection->real_connect(
-                $host,
-                $params['username'],
-                $params['password'],
-                $params['database'],
-                $params['port']
-            );
-            $this->db = $connection;
-
-            if ($this->db->connect_error) {
-                $this->throwIfConnectTimedOut(
-                    'MySQLAdapter',
-                    $host . ':' . $params['port'],
-                    (string) $this->db->connect_error
-                );
-                $this->lastError = $this->db->connect_error;
-                $this->db = null;
+            if ($error !== null) {
+                $this->throwIfConnectTimedOut('MySQLAdapter', $host . ':' . $params['port'], $error[1]);
+                $this->lastError = $error[1];
                 throw new \RuntimeException("MySQLAdapter: Failed to connect: {$this->lastError}");
             }
 
@@ -174,6 +167,61 @@ class MySQLAdapter implements DatabaseAdapter
             $this->lastError = $e->getMessage();
             throw new \RuntimeException("MySQLAdapter: Failed to connect: {$e->getMessage()}");
         }
+    }
+
+    /** mysqlnd's answer when a TLS request reaches a server without TLS. */
+    private const CR_SERVER_GONE_ERROR = 2006;
+
+    /** The server refused the login. */
+    private const ER_ACCESS_DENIED_ERROR = 1045;
+
+    /**
+     * Open one connection into $this->db, over TLS or in plaintext.
+     *
+     * In plaintext the server's RSA public key is set to an empty one, so
+     * mysqlnd never asks the server for it: a key fetched over plaintext can
+     * be swapped by anyone on the path. A caching_sha2_password login that
+     * needs the key is refused instead, as Python's mysql-connector refuses it.
+     *
+     * @param string $host The host to connect to.
+     * @param array $params The parsed connection (username, password, database, port).
+     * @param int $timeout Connect and read timeout in seconds; 0 leaves the driver's own.
+     * @param bool $tls Ask for TLS without checking the certificate.
+     * @return array{0: int, 1: string}|null Null when connected, else the error number and message.
+     */
+    private function connectOnce(#[\SensitiveParameter] string $host, #[\SensitiveParameter] array $params, int $timeout, bool $tls): ?array
+    {
+        $this->db = null;
+        $connection = mysqli_init();
+        if ($timeout > 0) {
+            $connection->options(MYSQLI_OPT_CONNECT_TIMEOUT, $timeout);
+            $connection->options(MYSQLI_OPT_READ_TIMEOUT, $timeout);
+        }
+        if (!$tls) {
+            $connection->options(MYSQLI_SERVER_PUBLIC_KEY, 'data:,');
+        }
+
+        try {
+            // The greeting-packet read aborted by READ_TIMEOUT raises a PHP
+            // warning of its own; the caller reports the failure itself.
+            @$connection->real_connect(
+                $host,
+                $params['username'],
+                $params['password'],
+                $params['database'],
+                $params['port'],
+                null,
+                $tls ? MYSQLI_CLIENT_SSL | MYSQLI_CLIENT_SSL_DONT_VERIFY_SERVER_CERT : 0
+            );
+        } catch (\mysqli_sql_exception $e) {
+            return [(int) $e->getCode(), $e->getMessage()];
+        }
+
+        if ($connection->connect_error) {
+            return [(int) $connection->connect_errno, (string) $connection->connect_error];
+        }
+        $this->db = $connection;
+        return null;
     }
 
     public function close(): void
