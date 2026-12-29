@@ -6,6 +6,12 @@ number means the same thing everywhere.
 **The authoritative release notes for every shipped version live in the documentation:**
 https://tina4.com/php/36-releases
 
+## Unreleased
+
+### Fixed
+
+- A request child under `tina4 serve` (fork-per-request, the default on Linux and macOS) now closes every listening socket it inherited, not only the main port. It kept the `[::1]` sibling listener and every raw TCP service listener open, so after SIGTERM those ports still accepted new connections and then reset them while the request drained. It also kept its copy of each raw TCP client connection, so a device the server disconnected saw no close until that request finished.
+
 ## 3.13.173 - 2026-12-21
 
 ### Security
