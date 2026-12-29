@@ -6,6 +6,14 @@ number means the same thing everywhere.
 **The authoritative release notes for every shipped version live in the documentation:**
 https://tina4.com/php/36-releases
 
+## Unreleased
+
+### Fixed
+
+- The consumer `tina4php generate queue` writes processes its jobs. It gave `Queue::process()` a closure typed `array $job`, but `process()` passes a `Job`, so every job failed with a `TypeError` and went to retry and then dead-letter without reaching your handler. It also returned as soon as the queue was empty, so the daemon ended after one pass and a job pushed later was never taken. It now takes one job at a time with `pop()`, hands `$job->payload` to the handler, and keeps polling until the service stops. Existing consumer files are not rewritten: generate a new one or copy the loop across.
+- `$context->running` in a service handler turns false when the service is stopped. It was a plain `true` that nothing changed, so a daemon handler had no way to see a stop. The context is now a `Tina4\ServiceContext` whose `running` follows `ServiceRunner::stop()` (the stop file) and `ServiceRunner::shutdown()`, as `context.running` does in tina4-ruby and tina4-nodejs. A handler can still add its own properties, and setting `running` to false ends it. `name`, `lastRun` and `logger` are unchanged.
+- `tina4php generate queue send-email` prints `tina4php queue work send-email` and `tina4php queue stats send-email`. It printed the file slug (`send_email`), and a worker on that name watches an empty queue.
+
 ## 3.13.173 - 2026-12-21
 
 ### Security
