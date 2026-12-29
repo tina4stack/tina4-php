@@ -3,6 +3,7 @@
          xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
          bootstrap="tests/bootstrap.php"
          colors="true"
+         displayDetailsOnSkippedTests="true"
          stopOnFailure="false">
     <!--
       Real-service test gate (ADR-0069 addendum F; same rule in all four
