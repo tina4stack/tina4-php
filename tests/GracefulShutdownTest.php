@@ -77,13 +77,21 @@ class GracefulShutdownTest extends TestCase
     private const VERY_SLOW_SECONDS = 5.0;
 
     /**
-     * How long Windows takes to close the listeners, in microseconds. PHP's
-     * Windows socket close waits up to 500ms for the socket to become writable
-     * before closesocket(), and a listening socket never does, so each listener
-     * (127.0.0.1 plus the [::1] sibling) costs 500ms: measured 0.51s per fclose().
-     * Still far inside the 5s drain, so close-first and close-last stay distinct.
+     * How long the listeners may take to close once the signal is sent: half the
+     * drain still to run, as in the Python master. Closing first is refused
+     * within a few connects, closing last takes the whole drain, so the two can
+     * never be confused. Measured close times: 1-6ms on an idle Linux box for
+     * one process or a pool of 2, up to ~180ms with 192 busy loops on 24 cores,
+     * and about 1s on Windows, where PHP's socket close waits up to 500ms per
+     * listener (127.0.0.1 plus the [::1] sibling) before closesocket().
      */
-    private const WINDOWS_LISTENER_CLOSE_MICROS = 1_300_000;
+    private const REFUSAL_BUDGET_SECONDS = (self::VERY_SLOW_SECONDS - self::SIGNAL_DELAY_SECONDS) / 2;
+
+    /** connect() errno for a refused connection: Linux, BSD/macOS, Windows. */
+    private const ECONNREFUSED = [111, 61, 10061];
+
+    /** connect() errno for a handshake reset: Linux, BSD/macOS, Windows. */
+    private const ECONNRESET = [104, 54, 10054];
 
     /** Connect timeout for the refusal probe: past Windows' ~2s refusal of a closed port. */
     private const PROBE_CONNECT_SECONDS = 3.0;
@@ -154,15 +162,16 @@ class GracefulShutdownTest extends TestCase
     {
         $this->startServer(slowSeconds: self::VERY_SLOW_SECONDS);
         $inFlight = $this->beginSlowRequest();
+        $loopbacks = $this->listeningLoopbacks();
         usleep((int)(self::SIGNAL_DELAY_SECONDS * 1_000_000));
 
         $this->sendGracefulShutdown();
-        // Give the handler a beat to run, then knock on the door. The in-flight
-        // request is still being served at this point, which is exactly the
-        // window in which a listener left open accepts into the kernel backlog
-        // and then resets the client.
-        usleep(self::isWindows() ? self::WINDOWS_LISTENER_CLOSE_MICROS : 150000);
-        $verdict = $this->probeNewConnection();
+        // Knock until the door is shut, on every loopback listener. The
+        // in-flight request is still being served the whole time, which is
+        // exactly the window in which a listener left open accepts into the
+        // kernel backlog and then resets the client. Under fork-per-request the
+        // request runs in a child holding copies of every inherited socket.
+        $verdicts = $this->awaitRefusalOn($loopbacks, $this->serverPort);
         $stateAtVerdict = $this->readState();
         $aliveAtVerdict = (bool)proc_get_status($this->process)['running'];
 
@@ -178,11 +187,7 @@ class GracefulShutdownTest extends TestCase
             . 'a refusal from a process that already died proves nothing about closing the listener first'
         );
 
-        $this->assertStringStartsWith(
-            'refused',
-            $verdict,
-            "a connection arriving after the signal must get a clean CONNECTION REFUSED; got: {$verdict}"
-        );
+        $this->assertEveryListenerRefused($verdicts);
         $this->assertStringNotContainsString(
             'slow-finished',
             $stateAtVerdict,
@@ -222,6 +227,7 @@ class GracefulShutdownTest extends TestCase
     }
 
     /** SIGINT lets the in-flight request finish */
+    #[\PHPUnit\Framework\Attributes\Group('posix')]
     public function testSigintLetsTheInFlightRequestFinish(): void
     {
         if (self::isWindows()) {
@@ -231,6 +237,7 @@ class GracefulShutdownTest extends TestCase
     }
 
     /** SIGINT exits with code 0 */
+    #[\PHPUnit\Framework\Attributes\Group('posix')]
     public function testSigintExitsWithCodeZero(): void
     {
         if (self::isWindows()) {
@@ -245,6 +252,7 @@ class GracefulShutdownTest extends TestCase
      * Pins the deliberate non-handling so nobody "fixes" it by accident: the
      * process must be gone AND killed BY the signal, not exited cleanly.
      */
+    #[\PHPUnit\Framework\Attributes\Group('posix')]
     public function testSighupIsNotTrappedAndTerminatesTheProcess(): void
     {
         if (self::isWindows()) {
@@ -600,6 +608,7 @@ class GracefulShutdownTest extends TestCase
      * deliver it to PID 1. The server must stay up until the forked child has
      * written its response, then exit 0, leaving no request process behind.
      */
+    #[\PHPUnit\Framework\Attributes\Group('posix')]
     public function testForkModeSigtermToTheServerWaitsForTheInFlightRequest(): void
     {
         $this->startForkServer(flags: ['gated']);
@@ -632,6 +641,7 @@ class GracefulShutdownTest extends TestCase
      * exit 0 inside the budget AND take the overrunning request process with it.
      * A server that just exits leaves the child running with no bound at all.
      */
+    #[\PHPUnit\Framework\Attributes\Group('posix')]
     public function testForkModeShutdownTimeoutKillsAnOverrunningRequestProcess(): void
     {
         $this->startForkServer(slowSeconds: 5.0, env: ['TINA4_SHUTDOWN_TIMEOUT' => '1']);
@@ -662,6 +672,7 @@ class GracefulShutdownTest extends TestCase
      * shutdown, and the request finishes within its budget.
      *
      */
+    #[\PHPUnit\Framework\Attributes\Group('posix')]
     #[\PHPUnit\Framework\Attributes\DataProvider('groupSignals')]
     public function testForkModeProcessGroupSignalDrainsTheInFlightRequest(string $name): void
     {
@@ -691,6 +702,7 @@ class GracefulShutdownTest extends TestCase
      * The other half of the case above: surviving the group signal must not
      * make the request process unbounded. TINA4_SHUTDOWN_TIMEOUT still applies.
      */
+    #[\PHPUnit\Framework\Attributes\Group('posix')]
     public function testForkModeProcessGroupSignalIsStillBoundedByTheShutdownTimeout(): void
     {
         $this->startForkServer(slowSeconds: 5.0, flags: ['own-group'], env: ['TINA4_SHUTDOWN_TIMEOUT' => '1']);
@@ -728,6 +740,7 @@ class GracefulShutdownTest extends TestCase
      * Ctrl+C in a terminal reaches every worker as well as the supervisor. A
      * worker must finish the request it is serving, not die on the spot.
      */
+    #[\PHPUnit\Framework\Attributes\Group('posix')]
     #[\PHPUnit\Framework\Attributes\DataProvider('groupSignals')]
     public function testPoolModeProcessGroupSignalDrainsTheInFlightRequest(string $name): void
     {
@@ -759,6 +772,7 @@ class GracefulShutdownTest extends TestCase
      * or the supervisor alone, the server must exit 0 inside the budget and
      * take the worker with it, never leave it running as an orphan.
      */
+    #[\PHPUnit\Framework\Attributes\Group('posix')]
     #[\PHPUnit\Framework\Attributes\DataProvider('poolDeadlineSignals')]
     public function testPoolModeShutdownTimeoutKillsAWorkerStillServing(string $name, bool $toGroup): void
     {
@@ -788,30 +802,102 @@ class GracefulShutdownTest extends TestCase
      * a new connection is accepted into the kernel backlog and then reset when
      * that worker exits. It must be refused, as in the other modes.
      */
+    #[\PHPUnit\Framework\Attributes\Group('posix')]
     public function testPoolModeSigtermStopsAcceptingNewConnections(): void
     {
         $this->startPoolServer(slowSeconds: self::VERY_SLOW_SECONDS, flags: ['own-group']);
         $inFlight = $this->beginSlowRequest();
         $this->requestProcessPid();
+        $loopbacks = $this->listeningLoopbacks();
         usleep((int)(self::SIGNAL_DELAY_SECONDS * 1_000_000));
 
         $this->signalServer(SIGTERM);
-        usleep(300000);
-        $verdict = $this->probeNewConnection();
+        // Each listening socket is shared by the supervisor and both workers,
+        // so it closes only when all three have run their signal handlers.
+        $verdicts = $this->awaitRefusalOn($loopbacks, $this->serverPort);
         $stateAtVerdict = $this->readState();
         $response = $this->readResponse($inFlight);
 
-        $this->assertStringStartsWith(
-            'refused',
-            $verdict,
-            "a connection arriving after the signal must get a clean CONNECTION REFUSED; got: {$verdict}"
-        );
+        $this->assertEveryListenerRefused($verdicts);
         $this->assertStringNotContainsString(
             'slow-finished',
             $stateAtVerdict,
             'the refusal must arrive WHILE the in-flight request is still draining'
         );
         $this->assertStringContainsString('slow-done', $response, 'the in-flight request still gets its whole response');
+    }
+
+    /**
+     * A raw TCP service stops accepting at SIGTERM too, while a forked child
+     * is still serving an HTTP request.
+     *
+     * The child inherits the service's listening socket. If it keeps that copy,
+     * the port stays in LISTEN after the server closed its own, and a device
+     * connecting during the drain is accepted and then reset.
+     */
+    #[\PHPUnit\Framework\Attributes\Group('posix')]
+    public function testForkModeSigtermStopsAcceptingOnARawTcpService(): void
+    {
+        $tcpPort = self::freePort();
+        self::$portsUsed[] = $tcpPort;
+        $this->startForkServer(slowSeconds: self::VERY_SLOW_SECONDS, flags: ['tcp'], env: ['GS_TCP_PORT' => (string)$tcpPort]);
+        $this->assertSame("pong\n", $this->tcpRoundTrip($tcpPort), 'the raw TCP service must answer before the signal');
+        $inFlight = $this->beginSlowRequest();
+        $this->requestProcessPid();
+        usleep((int)(self::SIGNAL_DELAY_SECONDS * 1_000_000));
+
+        $this->signalServer(SIGTERM);
+        $verdicts = $this->awaitRefusalOn(['127.0.0.1'], $tcpPort);
+        $stateAtVerdict = $this->readState();
+        $response = $this->readResponse($inFlight);
+
+        $this->assertEveryListenerRefused($verdicts);
+        $this->assertStringNotContainsString(
+            'slow-finished',
+            $stateAtVerdict,
+            'the refusal must arrive WHILE the in-flight request is still draining'
+        );
+        $this->assertStringContainsString('slow-done', $response, 'the in-flight request still gets its whole response');
+    }
+
+    /**
+     * A raw TCP connection the server closes is closed for its peer at once,
+     * even while a forked request child that inherited it is still running.
+     */
+    #[\PHPUnit\Framework\Attributes\Group('posix')]
+    public function testForkModeRequestChildDoesNotHoldARawTcpConnectionOpen(): void
+    {
+        $tcpPort = self::freePort();
+        self::$portsUsed[] = $tcpPort;
+        $this->startForkServer(slowSeconds: self::VERY_SLOW_SECONDS, flags: ['tcp'], env: ['GS_TCP_PORT' => (string)$tcpPort]);
+        $device = @stream_socket_client("tcp://127.0.0.1:{$tcpPort}", $errno, $errstr, 2.0);
+        $this->assertIsResource($device, "could not connect to the raw TCP service: {$errstr} ({$errno})");
+        fwrite($device, "ping\n");
+        $this->assertSame("pong\n", $this->readLine($device, 2.0), 'the server must have accepted the device before the fork');
+
+        // Forked AFTER the device connected, so the child holds a copy of it.
+        $inFlight = $this->beginSlowRequest();
+        $this->requestProcessPid();
+
+        $sent = microtime(true);
+        fwrite($device, "bye\n");
+        $rest = $this->readUntilClose($device, 3.0);
+        $closedAfter = microtime(true) - $sent;
+        $closed = feof($device);
+        $stateAtClose = $this->readState();
+        fclose($device);
+        $this->readResponse($inFlight);
+
+        $this->assertSame('', $rest, 'the server sends nothing after closing the connection');
+        $this->assertTrue(
+            $closed,
+            sprintf('the peer must see the connection close while the request child runs; no EOF after %.2fs', $closedAfter)
+        );
+        $this->assertStringNotContainsString(
+            'slow-finished',
+            $stateAtClose,
+            'the close must reach the peer before the request child finishes, not when it exits'
+        );
     }
 
     /** @return array<string, array{string, bool}> */
@@ -1188,37 +1274,139 @@ class GracefulShutdownTest extends TestCase
     }
 
     /**
-     * What does a brand-new connection get right now?
+     * Connect to the server's port until a connect is refused or the budget runs out.
      *
-     * Returns one of: "refused: …", "accepted-then-reset", "accepted-and-served",
-     * or "accepted-and-answered: …". Naming the outcome rather than asserting a
-     * bare boolean makes the failure message say what actually happened —
-     * accept-then-RST and a clean refusal are very different bugs.
+     * The same probe as the Python master's _connect_refused. Each process
+     * closes its listeners in its own signal handler, and a worker pool's
+     * socket is gone only once the supervisor and every worker have closed
+     * their copies, so WHEN refusals start is up to the scheduler. One probe
+     * after a fixed sleep guessed that moment and lost on a loaded runner: the
+     * idle worker ran late and served the probe. A connection accepted while a
+     * listener is still open is closed unused and the port is tried again; a
+     * reset during the handshake (the close landing mid-handshake) is tried
+     * again up to three times. Anything else ends the probe and is reported.
+     *
+     * @param string $host A loopback address as a stream URL host: 127.0.0.1 or [::1].
+     * @param int    $port The port to probe.
+     * @return array{0: string, 1: float} The verdict ("refused: ...", "reset: ...",
+     *                                    "connect-failed: ..." or "still-accepting")
+     *                                    and the seconds it took.
      */
-    private function probeNewConnection(): string
+    private function awaitRefusal(string $host, int $port): array
     {
-        $socket = @stream_socket_client(
-            "tcp://127.0.0.1:{$this->serverPort}",
-            $errno,
-            $errstr,
-            self::PROBE_CONNECT_SECONDS
-        );
-        if ($socket === false) {
-            return "refused: {$errstr} ({$errno})";
+        $started = microtime(true);
+        $resets = 0;
+        while (true) {
+            $socket = @stream_socket_client(
+                "tcp://{$host}:{$port}",
+                $errno,
+                $errstr,
+                self::PROBE_CONNECT_SECONDS
+            );
+            $waited = microtime(true) - $started;
+            if ($socket === false) {
+                if (in_array($errno, self::ECONNREFUSED, true)) {
+                    return ["refused: {$errstr} ({$errno})", $waited];
+                }
+                if (in_array($errno, self::ECONNRESET, true) && ++$resets <= 3) {
+                    continue;
+                }
+
+                return [(in_array($errno, self::ECONNRESET, true) ? 'reset' : 'connect-failed')
+                    . ": {$errstr} ({$errno})", $waited];
+            }
+            fclose($socket);
+            if ($waited >= self::REFUSAL_BUDGET_SECONDS) {
+                return ['still-accepting', $waited];
+            }
+            usleep(20000);
+        }
+    }
+
+    /**
+     * Probe each host in turn with awaitRefusal().
+     *
+     * @param list<string> $hosts Loopback hosts, as listeningLoopbacks() returns them.
+     * @param int          $port  The port to probe.
+     * @return array<string, string> host:port => "verdict after N.NNs".
+     */
+    private function awaitRefusalOn(array $hosts, int $port): array
+    {
+        $verdicts = [];
+        foreach ($hosts as $host) {
+            [$verdict, $waited] = $this->awaitRefusal($host, $port);
+            $verdicts["{$host}:{$port}"] = sprintf('%s after %.2fs', $verdict, $waited);
         }
 
-        @fwrite($socket, "GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
-        $answer = $this->readUntilClose($socket, 2.0);
-        @fclose($socket);
+        return $verdicts;
+    }
 
-        if ($answer === '') {
-            return 'accepted-then-reset';
+    /**
+     * Every probed listener must have refused cleanly.
+     *
+     * @param array<string, string> $verdicts From awaitRefusalOn().
+     */
+    private function assertEveryListenerRefused(array $verdicts): void
+    {
+        foreach ($verdicts as $listener => $verdict) {
+            $this->assertStringStartsWith(
+                'refused',
+                $verdict,
+                "a connection to {$listener} arriving after the signal must get a clean CONNECTION REFUSED; "
+                . "got: {$verdict}; all: " . json_encode($verdicts)
+            );
         }
-        if (str_contains($answer, 'pong')) {
-            return 'accepted-and-served';
+    }
+
+    /**
+     * The loopback addresses the server answers on right now: 127.0.0.1, and
+     * [::1] when its sibling listener is bound (on a host with IPv6 loopback).
+     *
+     * @return list<string>
+     */
+    private function listeningLoopbacks(): array
+    {
+        $hosts = ['127.0.0.1'];
+        $sibling = @stream_socket_client("tcp://[::1]:{$this->serverPort}", $errno, $errstr, 1.0);
+        if ($sibling !== false) {
+            fclose($sibling);
+            $hosts[] = '[::1]';
         }
 
-        return 'accepted-and-answered: ' . str_replace("\r\n", ' ', substr($answer, 0, 120));
+        return $hosts;
+    }
+
+    /** Send "ping" to the raw TCP service on a new connection and return the reply line. */
+    private function tcpRoundTrip(int $port): string
+    {
+        $socket = @stream_socket_client("tcp://127.0.0.1:{$port}", $errno, $errstr, 2.0);
+        $this->assertIsResource($socket, "could not connect to the raw TCP service: {$errstr} ({$errno})");
+        fwrite($socket, "ping\n");
+        $line = $this->readLine($socket, 2.0);
+        fclose($socket);
+
+        return $line;
+    }
+
+    /** Read one newline-terminated line, or what arrived before the deadline. */
+    private function readLine($socket, float $timeoutSeconds): string
+    {
+        stream_set_blocking($socket, false);
+        $deadline = microtime(true) + $timeoutSeconds;
+        $line = '';
+        while (!str_ends_with($line, "\n") && microtime(true) < $deadline) {
+            $chunk = @fread($socket, 1);
+            if ($chunk === false || ($chunk === '' && feof($socket))) {
+                break;
+            }
+            if ($chunk === '') {
+                usleep(10000);
+                continue;
+            }
+            $line .= $chunk;
+        }
+
+        return $line;
     }
 
     /** Drain a socket until the peer closes it or the deadline passes. */

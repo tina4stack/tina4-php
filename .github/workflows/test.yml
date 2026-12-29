@@ -31,6 +31,30 @@ jobs:
       - name: No committed symlinks
         run: ./scripts/check-no-symlinks.sh
 
+  # The graceful-shutdown contract on Windows, where shutdown arrives as a
+  # console Ctrl+Break (sapi_windows_set_ctrl_handler) instead of SIGTERM and a
+  # connect to a closed loopback port is refused only after about 2s of SYN
+  # retries. Every other job is Linux, so without this one the Windows branch
+  # of GracefulShutdownTest ran nowhere. The POSIX-only cases (SIGINT to one
+  # child, SIGHUP, fork-per-request, the worker pool) are in group posix and
+  # run in the Linux jobs; this job excludes them and fails on any skip.
+  windows-shutdown:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # v2
+        with:
+          php-version: '8.2'
+          extensions: sockets, mbstring, sqlite3, pdo_sqlite
+
+      - name: Install dependencies
+        run: composer install --prefer-dist --no-progress
+
+      - name: Run the graceful-shutdown cases on Windows
+        shell: bash
+        run: php vendor/bin/phpunit --colors=never --fail-on-skipped --exclude-group posix tests/GracefulShutdownTest.php
+
   test:
     # Pinned to 24.04: the ubuntu-latest label migrated to Ubuntu 26.04 (from
     # 2026-10-19), where the mongo:8 (8.3.x rapid-release) replica-set container
