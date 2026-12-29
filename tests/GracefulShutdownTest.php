@@ -70,11 +70,13 @@ class GracefulShutdownTest extends TestCase
     private const EXIT_WAIT_SECONDS = 15.0;
 
     /**
-     * How long /slow blocks in the stop-accepting case. Windows answers a connect
-     * to a CLOSED loopback port only after about 2s of SYN retries, so the drain
-     * must outlast that or "refused" would arrive after the process had exited.
+     * How long /slow blocks in the stop-accepting cases. Windows answers a connect
+     * to a CLOSED loopback port only after about 2s of SYN retries, and the cases
+     * probe 127.0.0.1 and then [::1] after a listener close of about 1s, so the
+     * drain must outlast about 5s or "refused" would arrive after the process had
+     * exited. Measured on the windows-shutdown job: 5.0 was too short.
      */
-    private const VERY_SLOW_SECONDS = 5.0;
+    private const VERY_SLOW_SECONDS = 8.0;
 
     /**
      * How long the listeners may take to close once the signal is sent: half the
