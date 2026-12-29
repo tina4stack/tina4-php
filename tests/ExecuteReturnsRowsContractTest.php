@@ -29,6 +29,7 @@
  */
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 class ExecuteReturnsRowsContractTest extends TestCase
@@ -45,7 +46,6 @@ class ExecuteReturnsRowsContractTest extends TestCase
             'PdoSqliteAdapter' => ['sqlite-pdo'],
             'MySQLAdapter' => ['mysql'],
             'MSSQLAdapter (pdo_dblib)' => ['mssql-dblib'],
-            'MSSQLAdapter (sqlsrv)' => ['mssql-sqlsrv'],
             'FirebirdAdapter (ext-interbase)' => ['firebird-native'],
             'PdoFirebirdAdapter' => ['firebird-pdo'],
             'ODBCAdapter' => ['odbc'],
@@ -181,6 +181,24 @@ PHP
 
     #[DataProvider('legs')]
     public function testExecuteReturnsTheRowsOfEveryStatementThatProducesThem(string $leg): void
+    {
+        $this->assertExecuteReturnsTheRows($leg);
+    }
+
+    /**
+     * The same contract on MSSQLAdapter's primary backend, ext-sqlsrv. Group
+     * sqlsrv: CI runs it in the mssql-sqlsrv job, which installs ext-sqlsrv and
+     * the Microsoft ODBC driver; every other job keeps pdo_dblib (FreeTDS) as
+     * the MSSQL backend and excludes the group.
+     */
+    #[Group('sqlsrv')]
+    public function testExecuteReturnsTheRowsOnTheSqlsrvBackend(): void
+    {
+        $this->assertExecuteReturnsTheRows('mssql-sqlsrv');
+    }
+
+    /** Run one leg's scenario and assert every execute() return the contract names. */
+    private function assertExecuteReturnsTheRows(string $leg): void
     {
         $report = $this->runLeg($leg);
 
