@@ -564,7 +564,7 @@ jobs:
       # holding the runner for hours.
       - name: Run tests
         timeout-minutes: 45
-        run: vendor/bin/phpunit --fail-on-skipped --exclude-group graph_live,swoole,sqlsrv
+        run: vendor/bin/phpunit --fail-on-skipped --exclude-group graph_live --exclude-group swoole --exclude-group sqlsrv
 
       # The getNextId seed case on Firebird through pdo_firebird. The main run
       # above takes the native driver (auto mode prefers ext-interbase); this
@@ -1157,7 +1157,7 @@ jobs:
           vendor/bin/phpunit --colors=never \
             --display-deprecations --display-notices --display-warnings --fail-on-deprecation \
             --exclude-filter 'PortTakeoverContractTest::|DatabaseDriversTest::testFirebirdThrowsWithoutExtension' \
-            --exclude-group graph_live,swoole,sqlsrv \
+            --exclude-group graph_live --exclude-group swoole --exclude-group sqlsrv \
             2>&1 | tee "$RUNNER_TEMP/phpunit.log"
           status=${PIPESTATUS[0]}
           if grep -aE '(^|PHP )Deprecated: ' "$RUNNER_TEMP/phpunit.log" | sort | uniq -c | sort -rn > "$RUNNER_TEMP/deprecated.txt"; then
