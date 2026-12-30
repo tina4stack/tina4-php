@@ -1,12 +1,12 @@
 # Set Up Tina4 GraphQL Endpoint
 
-Create a GraphQL API endpoint with schema, resolvers, and route integration.
+Create a GraphQL API endpoint with a schema, resolvers, and the built-in route.
 
 ## Instructions
 
-1. Define your schema with types, queries, and mutations
-2. Register resolvers
-3. Create a route that handles GraphQL requests
+1. Define your types, queries, and mutations on a `Tina4\GraphQL` instance
+2. Give each query and mutation its resolver
+3. Mount the endpoint with `$gql->register()`; do not write the route by hand
 
 ## Schema & Resolvers (`src/app/GraphQLSchema.php`)
 
@@ -14,73 +14,70 @@ Create a GraphQL API endpoint with schema, resolvers, and route integration.
 <?php
 
 use Tina4\GraphQL;
-use Tina4\Schema;
 
-$schema = new Schema();
+$gql = new GraphQL();
 
-// Define types
-$schema->addType("User", [
+// Types: [fieldName => typeName]
+$gql->addType("User", [
     "id" => "ID!",
     "name" => "String!",
     "email" => "String!",
     "role" => "String",
 ]);
 
-// Define queries
-$schema->addQuery("user", "User", ["id" => "ID!"]);
-$schema->addQuery("users", "[User]", ["limit" => "Int", "offset" => "Int"]);
-
-// Define mutations
-$schema->addMutation("createUser", "User", ["name" => "String!", "email" => "String!"]);
-
-// Create engine and register resolvers
-$gql = new GraphQL($schema);
-
-$gql->resolver("user", function ($args, $context) {
-    $user = new User();
-    if ($user->load("id = ?", [$args["id"]])) {
-        return $user->asArray();
-    }
-    return null;
+// Queries: addQuery(name, args, returnType, resolver($root, $args, $context))
+$gql->addQuery("user", ["id" => "ID!"], "User", function ($root, $args, $context) {
+    $user = (new User())->findById($args["id"]);
+    return $user->toDict();
 });
 
-$gql->resolver("users", function ($args, $context) {
-    $limit = $args["limit"] ?? 20;
-    $offset = $args["offset"] ?? 0;
-    $user = new User();
-    return $user->select("*", $limit, $offset)->asArray();
+$gql->addQuery("users", ["limit" => "Int", "offset" => "Int"], "[User]", function ($root, $args, $context) {
+    return (new User())->all($args["limit"] ?? 20, $args["offset"] ?? 0);
 });
 
-$gql->resolver("createUser", function ($args, $context) {
+// Mutations: addMutation(name, args, returnType, resolver)
+$gql->addMutation("createUser", ["name" => "String!", "email" => "String!"], "User", function ($root, $args, $context) {
     $user = new User(["name" => $args["name"], "email" => $args["email"]]);
     $user->save();
-    return $user->asArray();
+    return $user->toDict();
 });
 ```
 
-## Route (`src/routes/graphql.php`)
+## Route: the built-in one
 
 ```php
-<?php
-
-use Tina4\Router;
-
-Router::post("/graphql", function ($request, $response) {
-    global $gql;
-    $result = $gql->executeJson($request->rawBody);
-    return $response->json($result);
-})->noAuth();
+$gql->register();              // POST /graphql (TINA4_GRAPHQL_ENDPOINT overrides the path)
+$gql->register("/api/graphql"); // or a path of your own
 ```
+
+`register()` mounts one POST route that reads `{"query": "...", "variables": {...}}` sent as
+`Content-Type: application/json` and answers the `{"data": ..., "errors": [...]}` envelope.
+There is no GET route and no GraphiQL IDE.
+
+The route is **public**. To require a valid Bearer token, chain `->secure()` on the route
+`register()` returns:
+
+```php
+$gql->register()->secure();
+```
+
+Every resolver gets the request as `$context["request"]`; on a secured route the verified
+token payload is `$context["request"]->user`.
 
 ## Auto-Generate Schema from ORM
 
 ```php
-<?php
+$gql = new \Tina4\GraphQL();
+$gql->fromOrm(new Product())   // a type, a single + list query, create/update/delete mutations
+    ->fromOrm(new Category());  // fromOrm() is chainable
+$gql->register();
+```
 
-use Tina4\Schema;
+## Run a query in code
 
-$schema = new Schema();
-$schema->fromOrm(new Product());  // Auto-creates type, query, list query
+```php
+$result = $gql->execute('{ users { id name } }');                    // ['data' => ..., 'errors' => ...]
+$result = $gql->execute('query ($id: ID!) { user(id: $id) { name } }', ['id' => 1]);
 ```
 
 ## GraphQL Query Syntax Reference
@@ -100,7 +97,7 @@ mutation CreateUser($name: String!, $email: String!) {
 }
 
 # Aliases
-{ admins: users(role: "admin") { name } guests: users(role: "guest") { name } }
+{ first: users(limit: 1) { name } next: users(limit: 1, offset: 1) { name } }
 
 # Fragments
 fragment UserFields on User { id name email }
@@ -114,7 +111,8 @@ query ($showEmail: Boolean!) {
 
 ## Key Rules
 
-- Put schema definition in `src/app/`, not in routes
-- Resolvers receive `($args, $context)` — use context for auth info
-- Use `executeJson()` for raw JSON string input, `execute()` for parsed arrays
-- For protected GraphQL, remove `->noAuth()` and pass token payload as context
+- Put the schema definition in `src/app/`, not in routes
+- Mount the endpoint with `$gql->register()`; never hand-write a `Router::post("/graphql", ...)`
+- Resolvers receive `($root, $args, $context)`; the request is `$context["request"]`
+- For protected GraphQL, chain `->secure()` on `register()`: `$gql->register()->secure()`
+- Selections are validated: a field the type does not declare is an error, and an object field needs a selection set
