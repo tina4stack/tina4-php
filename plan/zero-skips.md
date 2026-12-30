@@ -12,8 +12,10 @@ that needs what another job provides is relocated there by group, so no job repo
 - [x] graph: ext-grpc + the Ultipa driver for the connect-timeout case - 1 skip
 - [x] graph: live Ultipa cases left to the lab (licence forbids a hosted runner), announced - 10 skips
 - [x] firebird job retired: its files run in test, which has every engine - 99 skips
-- [x] `--fail-on-skipped` on test, cache-driver, graph, swoole, mssql-sqlsrv
-- [ ] php-compat (8.2 / 8.5 / 8.6 / 8.6 ZTS): ~550 skips per leg, see Bugs
+- [x] php-compat: groups `needs_services` / `needs_host` excluded, run in test - 548 skips
+- [x] php-compat: `TINA4_TEST_REDIS_HOST/_PORT`, `TINA4_TEST_VALKEY_HOST/_PORT` - 4 skips
+- [x] test: a step fails if a php-compat exclusion is also excluded from test
+- [x] `--fail-on-skipped` on every job
 
 ## Parity
 | Job | Before | After |
@@ -24,23 +26,24 @@ that needs what another job provides is relocated there by group, so no job repo
 | swoole | 0 | 0 |
 | cache-driver | 0 | 0 |
 | mssql-sqlsrv | - | 0 |
-| php-compat x4 | 561 | 552 (open) |
+| php-compat x4 | 561 | 0 |
 
 ## Tests
 - [x] Swoole leg of AppInvokeSessionCookieTest is its own method in group swoole
 - [x] sqlsrv leg of ExecuteReturnsRowsContractTest is its own method in group sqlsrv
 - [x] GraphTest data sets named after the engine (`--filter '@ultipa'`)
+- [x] 397 methods + MessengerImapGreenMailTest in needs_services, 2 in needs_host (758 cases)
 
 ## Bugs
-- [ ] php-compat runs the whole suite with only PostgreSQL, MySQL, Redis and Valkey. Getting
-  it to zero needs either the test job's whole service set in each of the four legs, or every
-  service-needing test in a group php-compat excludes (about 97 classes, several with
-  per-engine data sets). Owner decision needed.
+- [x] php-compat ran with only PostgreSQL, MySQL, Redis and Valkey (owner ruling 2026-12-30:
+  group the service-needing tests and exclude the groups from php-compat; they run in test).
 
 ## Commits
 - 4946fc62  tests: print every skipped test and its reason
 - ea30f18d  tests: give the swoole, sqlsrv and ultipa legs a selectable home
 - 5c91cacd  ci: run every selected test in every job, with no skips
 - 04306d6f  ci: pass each excluded group on its own --exclude-group
+- 5ec85727  tests: mark the cases that need the test job's services
+- 19be23d9  ci: run php-compat with no skips
 
-## Status: In Progress (php-compat open)
+## Status: Complete (pending the CI run at 19be23d9)
