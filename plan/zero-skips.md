@@ -45,5 +45,7 @@ that needs what another job provides is relocated there by group, so no job repo
 - 04306d6f  ci: pass each excluded group on its own --exclude-group
 - 5ec85727  tests: mark the cases that need the test job's services
 - 19be23d9  ci: run php-compat with no skips
+- 7c8ff9a2  merge origin/v3 (#504, #505)
+- f41ab4ed  tests: mark the no-TLS MySQL cases as needing the test job
 
-## Status: Complete (pending the CI run at 19be23d9)
+## Status: Complete (CI run 52663325850 at f41ab4ed: every job 0 skipped)
