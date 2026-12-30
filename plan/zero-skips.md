@@ -32,7 +32,7 @@ that needs what another job provides is relocated there by group, so no job repo
 - [x] Swoole leg of AppInvokeSessionCookieTest is its own method in group swoole
 - [x] sqlsrv leg of ExecuteReturnsRowsContractTest is its own method in group sqlsrv
 - [x] GraphTest data sets named after the engine (`--filter '@ultipa'`)
-- [x] 397 methods + MessengerImapGreenMailTest in needs_services, 2 in needs_host (758 cases)
+- [x] 399 methods + MessengerImapGreenMailTest in needs_services, 2 in needs_host (760 cases)
 
 ## Bugs
 - [x] php-compat ran with only PostgreSQL, MySQL, Redis and Valkey (owner ruling 2026-12-30:

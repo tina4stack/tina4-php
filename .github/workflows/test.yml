@@ -1201,7 +1201,8 @@ jobs:
           # Groups that need what this job does not run are excluded and run
           # elsewhere: graph_live in `graph`, swoole in `swoole`, sqlsrv in
           # `mssql-sqlsrv`, and needs_services (Mongo, MSSQL, Firebird, Kafka,
-          # MQTT, Memcached, RabbitMQ, mail, ODBC, OIDC, S3, PostGIS, Docker) and
+          # MQTT, Memcached, RabbitMQ, mail, ODBC, OIDC, S3, PostGIS, Docker, a
+          # MySQL without TLS) and
           # needs_host (a non-root user, no container) in `test`. The test job's
           # "Every group excluded from php-compat runs in test" step checks that.
           for group in graph_live swoole sqlsrv needs_services needs_host; do
