@@ -8,6 +8,11 @@ https://tina4.com/php/36-releases
 
 ## Unreleased
 
+### Changed
+
+- **MySQL connects over TLS when the server offers it**, and in plaintext only when it doesn't, as Python does. The certificate isn't checked.
+- **A `caching_sha2_password` login without TLS is refused.** mysqlnd used to ask the server for its RSA key over plaintext; it no longer does, which is what Python does too. A `mysql_native_password` account still works without TLS, and so does a `caching_sha2_password` one the server has already cached.
+
 ### Fixed
 
 - A request child under `tina4 serve` (fork-per-request, the default on Linux and macOS) now closes every listening socket it inherited, not only the main port. It kept the `[::1]` sibling listener and every raw TCP service listener open, so after SIGTERM those ports still accepted new connections and then reset them while the request drained. It also kept its copy of each raw TCP client connection, so a device the server disconnected saw no close until that request finished.
