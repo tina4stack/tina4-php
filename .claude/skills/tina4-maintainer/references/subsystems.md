@@ -222,10 +222,22 @@ gql.schema.from_orm(User)            # or gql.auto_register(User, Post) (honours
 gql.schema.from_orm(Post)
 GraphQL.set_default(gql)             # register as default so @GraphQL.resolve(...) decorators wire in
 
-# There is NO register_route(). The HTTP path is the `.endpoint` attribute
-# (default "/graphql", override via the TINA4_GRAPHQL_ENDPOINT env var).
-# Run a query with gql.execute(query_string) → {"data": ..., "errors": [...]}.
+route = gql.register_route()         # public POST <path>; path = argument, else TINA4_GRAPHQL_ENDPOINT, else /graphql
+route.secure()                       # optional: require a bearer token (last call wins against .no_auth())
+# Without a route: gql.execute(query_string) -> {"data": ..., "errors": [...]}.
 ```
+
+### The built-in route, all four
+- Python `gql.register_route(path=None)`, PHP `$gql->register($path)`, Node `gql.registerRoute(path?)`: POST only, and each returns its route, so `.secure()` / `->secure()` chains.
+- Ruby `gql.register_route(path = nil)`: POST plus GET. The GET runs queries only (a mutation is refused) and serves the GraphiQL page when there is no `query` parameter. It returns the GET route; lock the POST with `route, _params = Tina4::Router.find_route("POST", path); route.secure`.
+- The route is public (no bearer token) and stays behind the CSRF middleware when `TINA4_CSRF=true`.
+- It takes only the `application/json` media type: the `Content-Type` value before any `;`, trimmed, compared case-insensitively, must equal it exactly. Anything else gets 415 with `GraphQL requires a Content-Type of application/json` before any resolver runs (`graphql_transport_contract.json`, `F4-POST-content-type`).
+- The resolver context is `{request}` only, so `@auth` / `@role` / `@guest` (which read `user`) need a route of your own that adds it.
+
+### Field validation, all four
+- A field the type doesn't declare: `Cannot query field "x" on type "T".`
+- An object-typed field with no selection: `Field "x" of type "T" must have a selection of subfields.`
+- Nested fields are read off the value the parent resolver returned. `GraphQL.resolve("Type", "field", ...)` field resolvers are stored (and count as declared) but are not called for nested fields.
 
 ---
 
