@@ -115,6 +115,15 @@ class Request
     public mixed $handler = null;
 
     /**
+     * The clean data from the route's shape (ADR-0124): an instance of the
+     * shape named by ->accepts(), set just before the handler runs. Null on a
+     * route without a shape. $body still holds what was sent.
+     *
+     * @var Shape|null
+     */
+    public ?Shape $data = null;
+
+    /**
      * Create a Request from PHP superglobals (convenience factory).
      */
     /**

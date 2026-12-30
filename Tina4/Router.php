@@ -531,6 +531,62 @@ class Router
     }
 
     /**
+     * Read the last registered route's body against a shape before the handler runs (ADR-0124).
+     *
+     * The body is read after the auth gate and the route's middleware, right
+     * before the handler. Bad data is answered with the VALIDATION_FAILED 400
+     * envelope, every problem under `errors`, and the handler is not called.
+     * Good data is $request->data, an instance of the shape; $request->body
+     * still holds what was sent. Swagger shows the shape as the request body.
+     *
+     * @param string $shape A Shape subclass, e.g. OrderIn::class
+     * @return $this
+     * @throws \InvalidArgumentException When $shape is not a Shape subclass, or its
+     *         declaration names a type or a rule a shape cannot read
+     */
+    public function accepts(string $shape): self
+    {
+        Shape::declaration($shape);
+        foreach (self::$lastRouteTargets as [$m, $i]) {
+            self::$routes[$m][$i]['accepts'] = $shape;
+        }
+        return $this;
+    }
+
+    /**
+     * Put the clean data on $request->data, or build the route's 400.
+     *
+     * A JSON body is decoded again with objects kept as objects, because
+     * $request->body decodes {} and [] to the same empty array. A body no
+     * parser could read stays text, which the shape refuses as "data must be
+     * an object". Any other body is read as the request parsed it.
+     *
+     * @param string   $shape    The route's Shape subclass
+     * @param Request  $request  The request
+     * @param Response $response The response the 400 is built on
+     * @return Response|null The 400 to send, or null when the data fits
+     */
+    private static function readShape(string $shape, Request $request, Response $response): ?Response
+    {
+        $data = $request->body;
+        if ($request->rawBody !== '' && str_contains($request->contentType, 'application/json')) {
+            try {
+                $data = json_decode($request->rawBody, false, 512, JSON_THROW_ON_ERROR);
+            } catch (\JsonException) {
+                $data = $request->rawBody;
+            }
+        }
+        try {
+            $request->data = $shape::read($data);
+            return null;
+        } catch (ShapeError $e) {
+            $envelope = Response::errorResponse('VALIDATION_FAILED', $e->problems[0]['message'], 400);
+            $envelope['errors'] = $e->problems;
+            return $response->json($envelope, 400);
+        }
+    }
+
+    /**
      * The body cap of the route a request would reach, or null when that
      * route sets none or no route matches (TINA4_MAX_UPLOAD_SIZE applies).
      *
@@ -1189,6 +1245,16 @@ class Router
         // actual route callback. Iteration is reversed so the first
         // declared middleware ends up as the outermost wrapper.
         $invokeRouteHandler = function (Request $request, Response $response) use ($route): mixed {
+            // tina4: ADR-0124 - a route with a shape reads its body here, after
+            // the auth gate and every middleware, so bad data never reaches the
+            // handler. A route without one carries no 'accepts' key and takes no
+            // new step at all.
+            if (isset($route['accepts'])) {
+                $refused = self::readShape($route['accepts'], $request, $response);
+                if ($refused !== null) {
+                    return $refused;
+                }
+            }
             $args = self::bindHandlerArgs($request, $response, $route['callback']);
 
             return count($args) === 0
@@ -3200,6 +3266,11 @@ class Router
                     'callback' => $route['callback'],
                     'swagger' => $route['swagger'] ?? [],
                 ];
+                // The route's shape (ADR-0124), for Swagger. Only a route with
+                // one carries the key, so every other entry is what it was.
+                if (isset($route['accepts'])) {
+                    $list[array_key_last($list)]['accepts'] = $route['accepts'];
+                }
             }
         }
 

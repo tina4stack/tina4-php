@@ -187,6 +187,7 @@ Router::any(string $routePath, $function): Router
 ->secure(): Router
 ->noAuth(): Router
 ->maxBodySize(int $bytes): Router   // this route's body cap, in place of TINA4_MAX_UPLOAD_SIZE
+->accepts(string $shape): Router    // read the body against a Tina4\Shape first (ADR-0124): 400 VALIDATION_FAILED, or $request->data
 ```
 
 **Per-route body limit (ADR-0121).** `->maxBodySize($bytes)`, or `@maxBodySize <bytes>`

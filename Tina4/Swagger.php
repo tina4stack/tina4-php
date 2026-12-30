@@ -370,6 +370,8 @@ class Swagger
         $models = [];
         $usedTags = [];
         $seenIds = [];
+        // Shapes (ADR-0124) a route accepts, and every shape nested in them.
+        $shapes = [];
 
         foreach ($grouped as $pattern => $methods) {
             $openApiPath = self::convertPath($pattern);
@@ -386,7 +388,8 @@ class Swagger
                     $models,
                     $usedTags,
                     $seenIds,
-                    $refSchemas
+                    $refSchemas,
+                    $shapes
                 );
 
                 if (!isset($spec['paths'][$openApiPath])) {
@@ -398,6 +401,9 @@ class Swagger
         }
 
         self::buildComponentSchemas($spec, $models, $refSchemas);
+        foreach ($shapes as $name => $schema) {
+            $spec['components']['schemas'][$name] ??= $schema;
+        }
 
         // Top-level tags[] array (name-only is valid OpenAPI).
         if (!empty($usedTags)) {
@@ -514,6 +520,7 @@ class Swagger
      * @param array<int, string>                   $usedTags   by-ref accumulator
      * @param array<int, string>                   $seenIds    by-ref accumulator
      * @param array<string, bool>                  $refSchemas by-ref accumulator
+     * @param array<string, array<string, mixed>>  $shapes     by-ref accumulator: shape component schemas
      * @return array<string, mixed>
      */
     private static function buildOperation(
@@ -526,7 +533,8 @@ class Swagger
         array &$models,
         array &$usedTags,
         array &$seenIds,
-        array &$refSchemas
+        array &$refSchemas,
+        array &$shapes = []
     ): array {
         $tag = self::inferTag($pattern);
         $operationId = self::uniqueOperationId($method, $pattern, $seenIds);
@@ -591,7 +599,9 @@ class Swagger
             $bodyParts['bodyRequired'],
             $bodyParts['multipart'],
             $docMeta['examples'],
-            $refSchemas
+            $refSchemas,
+            $route['accepts'] ?? null,
+            $shapes
         );
 
         self::operationModelResponse($operation, $ref, $isModelList);
@@ -803,14 +813,20 @@ class Swagger
 
     /**
      * Add the requestBody for a body method: an explicit registered schema $ref
-     * (preferred), then an ORM-model $ref, else an object schema from @param
-     * properties. multipart/form-data when a file/binary @param was declared.
+     * (preferred), then the route's shape, then an ORM-model $ref, else an
+     * object schema from @param properties. multipart/form-data when a
+     * file/binary @param was declared.
+     *
+     * A route's shape (ADR-0124) is the whole request body: a $ref to its
+     * component and nothing more written.
      *
      * @param array<string, mixed>  $operation      by-ref
      * @param array<string, mixed>  $bodyProperties
      * @param array<int, string>    $bodyRequired
      * @param array<int, mixed>     $examples
      * @param array<string, bool>   $refSchemas     by-ref accumulator
+     * @param string|null           $shape          The route's Shape subclass, or null
+     * @param array<string, array<string, mixed>> $shapes by-ref accumulator: shape component schemas
      */
     private static function operationRequestBody(
         array &$operation,
@@ -821,9 +837,19 @@ class Swagger
         array $bodyRequired,
         bool $multipart,
         array $examples,
-        array &$refSchemas
+        array &$refSchemas,
+        ?string $shape = null,
+        array &$shapes = []
     ): void {
         if (!in_array($method, ['post', 'put', 'patch'], true)) {
+            return;
+        }
+        if ($requestSchemaName === null && $shape !== null) {
+            $media = ['schema' => self::shapeRef($shape, $shapes)];
+            if (!empty($examples)) {
+                $media['example'] = $examples[0];
+            }
+            $operation['requestBody'] = ['content' => ['application/json' => $media]];
             return;
         }
         if ($requestSchemaName !== null) {
@@ -1115,6 +1141,95 @@ class Swagger
         ];
         if (!empty($required)) {
             $schema['required'] = $required;
+        }
+        return $schema;
+    }
+
+    /**
+     * A $ref to a shape's component, registering it and every shape nested in it.
+     *
+     * @param string                              $shape  A Shape subclass
+     * @param array<string, array<string, mixed>> $shapes by-ref accumulator
+     * @return array{'$ref': string}
+     */
+    private static function shapeRef(string $shape, array &$shapes): array
+    {
+        $name = substr(strrchr('\\' . $shape, '\\'), 1);
+        if (!isset($shapes[$name])) {
+            $shapes[$name] = [];
+            $shapes[$name] = self::shapeSchema($shape, $shapes);
+        }
+        return ['$ref' => '#/components/schemas/' . $name];
+    }
+
+    /**
+     * A shape as a JSON Schema object: its fields in declaration order, nested
+     * shapes as $refs, lists as arrays, the rules as their JSON Schema
+     * keywords, the required fields listed, and additionalProperties false on
+     * a shape that refuses unknown fields.
+     *
+     * @param string                              $shape  A Shape subclass
+     * @param array<string, array<string, mixed>> $shapes by-ref accumulator
+     * @return array<string, mixed>
+     */
+    private static function shapeSchema(string $shape, array &$shapes): array
+    {
+        $declaration = Shape::declaration($shape);
+        $properties = [];
+        $required = [];
+        foreach ($declaration['fields'] as $name => $field) {
+            $properties[$name] = self::shapeFieldSchema($field, $shapes);
+            if ($field['required']) {
+                $required[] = $name;
+            }
+        }
+        $schema = ['type' => 'object', 'properties' => $properties === [] ? new \stdClass() : $properties];
+        if ($required !== []) {
+            $schema['required'] = $required;
+        }
+        if ($declaration['refuseUnknown']) {
+            $schema['additionalProperties'] = false;
+        }
+        return $schema;
+    }
+
+    /**
+     * One shape field as a JSON Schema fragment.
+     *
+     * @param array<string, mixed>                $field  A normalised field from Shape::declaration()
+     * @param array<string, array<string, mixed>> $shapes by-ref accumulator
+     * @return array<string, mixed>
+     */
+    private static function shapeFieldSchema(array $field, array &$shapes): array
+    {
+        if ($field['kind'] === 'shape') {
+            return self::shapeRef($field['of'], $shapes);
+        }
+        if ($field['kind'] === 'list') {
+            return ['type' => 'array', 'items' => self::shapeFieldSchema($field['of'], $shapes)];
+        }
+        $schema = self::mapFieldType($field['type'] === 'decimal' ? 'float' : $field['type']);
+        if ($schema['type'] === 'string' && !isset($schema['format'])) {
+            if ($field['maxLength'] !== null) {
+                $schema['maxLength'] = $field['maxLength'];
+            }
+            if ($field['minLength'] !== null) {
+                $schema['minLength'] = $field['minLength'];
+            }
+        }
+        if ($field['min'] !== null) {
+            $schema['minimum'] = $field['min'];
+        }
+        if ($field['max'] !== null) {
+            $schema['maximum'] = $field['max'];
+        }
+        // A PCRE pattern carries delimiters; JSON Schema's does not. Only a
+        // pattern with no modifiers says the same thing once they are taken off.
+        if ($field['pattern'] !== null && preg_match('/^([\/#~])(.*)\1$/sD', $field['pattern'], $m) === 1) {
+            $schema['pattern'] = $m[2];
+        }
+        if ($field['choices'] !== null && $field['choices'] !== []) {
+            $schema['enum'] = $field['choices'];
         }
         return $schema;
     }
