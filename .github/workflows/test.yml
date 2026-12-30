@@ -557,6 +557,19 @@ jobs:
             echo "::notice title=${group} relocated::${n} ${group} cases are excluded here and run in their own job"
           done
 
+      # php-compat excludes groups needs_services and needs_host, because it runs
+      # none of these services. This job is where they run, so none of them may
+      # also sit in a group this job excludes: a case tagged both ways would run
+      # in no job at all. FAIL if any does, or if the groups are empty.
+      - name: Every group excluded from php-compat runs in test
+        run: |
+          all=$(vendor/bin/phpunit --list-tests --group needs_services --group needs_host | grep -c ' - ' || true)
+          here=$(vendor/bin/phpunit --list-tests --group needs_services --group needs_host \
+            --exclude-group graph_live --exclude-group swoole --exclude-group sqlsrv | grep -c ' - ' || true)
+          echo "needs_services + needs_host: ${all} cases, ${here} of them selected by this job"
+          [ "$all" -gt 0 ] || { echo "::error::groups needs_services and needs_host select nothing"; exit 1; }
+          [ "$all" -eq "$here" ] || { echo "::error::$((all - here)) case(s) php-compat excludes are excluded here too, so no job runs them"; exit 1; }
+
       # ADR-0054: the framework owns only the handoff. CI installs the released
       # native engine above and proves that boundary instead of excluding it.
       # --fail-on-skipped: every test this job selects must run. The Firebird
@@ -1057,6 +1070,12 @@ jobs:
       TINA4_TEST_REDIS_URL: redis://redis:6379
       TINA4_TEST_VALKEY_URL: redis://valkey:6379
       TINA4_TEST_REDIS_AUTH_URL: redis://:s3cret@redis-auth:6379/0
+      # The session suites read host and port, not the URL (the lab exports both),
+      # and without these they dialled 127.0.0.1 and skipped beside a live Redis.
+      TINA4_TEST_REDIS_HOST: redis
+      TINA4_TEST_REDIS_PORT: '6379'
+      TINA4_TEST_VALKEY_HOST: valkey
+      TINA4_TEST_VALKEY_PORT: '6379'
       TINA4_TEST_PG_URL: postgres://tina4:tina4@postgres:5432/tina4_php
       TINA4_TEST_PG_HOST: postgres
       TINA4_TEST_PG_PORT: '5432'
@@ -1150,14 +1169,21 @@ jobs:
           # The checkout belongs to the runner user, the container runs as root;
           # NoSymlinksGuardTest runs git against the workspace.
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          # The live graph cases (group graph_live) run in the graph job, where
-          # the engines are provisioned; here they would only skip.
-          n=$(vendor/bin/phpunit --list-tests --group graph_live tests/GraphTest.php | grep -c ' - ')
-          echo "::notice title=Graph live cases relocated::${n} graph_live cases are excluded here and run in the graph job"
-          vendor/bin/phpunit --colors=never \
+          # Groups that need what this job does not run are excluded and run
+          # elsewhere: graph_live in `graph`, swoole in `swoole`, sqlsrv in
+          # `mssql-sqlsrv`, and needs_services (Mongo, MSSQL, Firebird, Kafka,
+          # MQTT, Memcached, RabbitMQ, mail, ODBC, OIDC, S3, PostGIS, Docker) and
+          # needs_host (a non-root user, no container) in `test`. The test job's
+          # "Every group excluded from php-compat runs in test" step checks that.
+          for group in graph_live swoole sqlsrv needs_services needs_host; do
+            n=$(vendor/bin/phpunit --list-tests --group "$group" | grep -c ' - ' || true)
+            echo "::notice title=${group} relocated::${n} ${group} cases are excluded here and run in another job"
+          done
+          vendor/bin/phpunit --colors=never --fail-on-skipped \
             --display-deprecations --display-notices --display-warnings --fail-on-deprecation \
             --exclude-filter 'PortTakeoverContractTest::|DatabaseDriversTest::testFirebirdThrowsWithoutExtension' \
             --exclude-group graph_live --exclude-group swoole --exclude-group sqlsrv \
+            --exclude-group needs_services --exclude-group needs_host \
             2>&1 | tee "$RUNNER_TEMP/phpunit.log"
           status=${PIPESTATUS[0]}
           if grep -aE '(^|PHP )Deprecated: ' "$RUNNER_TEMP/phpunit.log" | sort | uniq -c | sort -rn > "$RUNNER_TEMP/deprecated.txt"; then
