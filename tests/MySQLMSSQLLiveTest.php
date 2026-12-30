@@ -273,6 +273,7 @@ class MySQLMSSQLLiveTest extends TestCase
         $db->commit();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMSSQLBooleanRoundTrips(): void
     {
         $db = $this->mssqlDbOrSkip();
@@ -313,6 +314,7 @@ class MySQLMSSQLLiveTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMSSQLUnderlyingAdapterIsMSSQL(): void
     {
         $db = $this->mssqlDbOrSkip();
@@ -340,6 +342,7 @@ class MySQLMSSQLLiveTest extends TestCase
      * `... ORDER BY id` returns count === 3 (not 0) AND the rows are still
      * correctly ordered.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMSSQLCountWithTrailingOrderBy(): void
     {
         $db = $this->mssqlDbOrSkip();
@@ -381,6 +384,7 @@ class MySQLMSSQLLiveTest extends TestCase
      * the MySQL fix mirrors); this locks that contract in alongside the MySQL
      * getLastId test so a regression in either adapter is caught here.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMSSQLGetLastIdReturnsIdentity(): void
     {
         $db = $this->mssqlDbOrSkip();

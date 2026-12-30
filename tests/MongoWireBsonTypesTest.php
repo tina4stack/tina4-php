@@ -90,6 +90,7 @@ class MongoWireBsonTypesTest extends TestCase
      * maxBsonObjectSize intact. Sent through the session handler's own
      * command path.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testTheWireClientDecodesARealHelloReply(): void
     {
         $uri = getenv('TINA4_TEST_MONGO_URI') ?: 'mongodb://127.0.0.1:27017';

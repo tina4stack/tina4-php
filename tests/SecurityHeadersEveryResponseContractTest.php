@@ -138,6 +138,7 @@ class SecurityHeadersEveryResponseContractTest extends TestCase
     }
 
     #[DataProvider('entries')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testEveryEntryPointMountsTheSsoRoutes(string $entry): void
     {
         if (!getenv('TINA4_REQUIRE_OIDC')) {

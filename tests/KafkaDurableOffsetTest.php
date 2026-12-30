@@ -134,6 +134,7 @@ class KafkaDurableOffsetTest extends TestCase
      * across a restart. Produce three, consume + complete them with one Queue,
      * then resume with a FRESH Queue in the same group — it must read nothing.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testCompletedJobsDoNotReplayAcrossRestart(): void
     {
         $producer = new Queue('kafka', [], $this->topic);
@@ -167,6 +168,7 @@ class KafkaDurableOffsetTest extends TestCase
      * could pass simply because the broker had nothing to give — this proves the
      * committed offset, not an empty topic, is what suppresses the replay.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testUnacknowledgedJobReplaysAcrossRestart(): void
     {
         $nonce = bin2hex(random_bytes(6));
@@ -196,6 +198,7 @@ class KafkaDurableOffsetTest extends TestCase
      * to crash pop() — its payload delivered byte-for-byte, and its offset
      * committed durably on complete() so it does not replay after a restart.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testExternalRecordIsConsumableAndCommitsDurably(): void
     {
         $external = ['source' => 'debezium', 'op' => 'c', 'row' => ['id' => 42, 'name' => 'ext']];

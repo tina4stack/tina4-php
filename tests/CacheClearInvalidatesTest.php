@@ -473,6 +473,7 @@ class CacheClearInvalidatesTest extends TestCase
      * bump a shared counter and every previously-written key becomes
      * unreachable to EVERY instance at once.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMemcachedClearInvalidatesForASecondInstance(): void
     {
         $this->requireService($this->memcachedUrl(), 11211, 'memcached');
@@ -503,6 +504,7 @@ class CacheClearInvalidatesTest extends TestCase
      * flush_all wipes every key on the instance, including every other
      * application's. That is the failure mode the namespace generation avoids.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMemcachedClearLeavesAnotherTenantsKeysUntouched(): void
     {
         $this->requireService($this->memcachedUrl(), 11211, 'memcached');
@@ -535,6 +537,7 @@ class CacheClearInvalidatesTest extends TestCase
      * stale: after clear(), a brand-new backend instance (a fresh process) must
      * also miss, and a value written afterwards must be readable by everyone.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMemcachedEntriesWrittenBeforeAClearStayInvalid(): void
     {
         $this->requireService($this->memcachedUrl(), 11211, 'memcached');
@@ -568,6 +571,7 @@ class CacheClearInvalidatesTest extends TestCase
      * A generation bump must not break subsequent writes or reads (the classic
      * off-by-one where the reader and the writer disagree about the generation).
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMemcachedClearDoesNotStrandLiveEntriesFromOtherKeys(): void
     {
         $this->requireService($this->memcachedUrl(), 11211, 'memcached');

@@ -140,6 +140,7 @@ final class MongoSqlFailClosedTest extends TestCase
 
     // ── Guard 1: an unparseable / unsupported WHERE fails closed ─────────────
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAnUnparseableWhereDeleteRaisesAndDeletesNothing(): void
     {
         $this->seed([
@@ -163,6 +164,7 @@ final class MongoSqlFailClosedTest extends TestCase
         $this->assertSame(3, $this->documentCount());
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAPartiallyUnparseableWhereDeleteRaisesAndDeletesNothing(): void
     {
         // A COMPOUND WHERE where one AND-part is valid and one is unsupported. If
@@ -188,6 +190,7 @@ final class MongoSqlFailClosedTest extends TestCase
         $this->assertSame(['gone', 'keep'], $this->statuses());
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAnUnparseableWhereUpdateRaisesAndChangesNothing(): void
     {
         $this->seed([
@@ -208,6 +211,7 @@ final class MongoSqlFailClosedTest extends TestCase
 
     // ── Guard 2: a DELETE/UPDATE with NO WHERE is refused (mass-write guard) ──
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testANoWhereDeleteIsRejectedAndDeletesNothing(): void
     {
         $this->seed([
@@ -229,6 +233,7 @@ final class MongoSqlFailClosedTest extends TestCase
         $this->assertSame(3, $this->documentCount());
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testANoWhereUpdateIsRejectedAndChangesNothing(): void
     {
         $this->seed([
@@ -249,6 +254,7 @@ final class MongoSqlFailClosedTest extends TestCase
 
     // ── Positive: a real WHERE scopes the write to only the matching docs ────
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAValidWhereDeleteRemovesOnlyMatchingDocs(): void
     {
         $this->seed([
@@ -266,6 +272,7 @@ final class MongoSqlFailClosedTest extends TestCase
         $this->assertSame(['keep', 'keep'], $this->statuses());
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAValidWhereUpdateChangesOnlyMatchingDocs(): void
     {
         $this->seed([
@@ -282,6 +289,7 @@ final class MongoSqlFailClosedTest extends TestCase
 
     // ── Feature 14b: the explicit 1=1 tautology (truncate) empties the collection
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testATruncateEmptiesTheCollection(): void
     {
         // truncate() issues delete($table, '1 = 1', []). The explicit 1=1
@@ -302,6 +310,7 @@ final class MongoSqlFailClosedTest extends TestCase
         $this->assertSame(0, $this->documentCount());
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAScopedEqualityIsNotWidenedToMatchAll(): void
     {
         // The tautology fix must be TIGHT: only a lone "1 = 1" is match-all. An

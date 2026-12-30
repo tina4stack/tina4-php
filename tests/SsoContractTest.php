@@ -85,6 +85,7 @@ final class SsoContractTest extends TestCase
         return $query;
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testRealOidcPkceSessionRefreshAndLogout(): void
     {
         if (!getenv('TINA4_REQUIRE_OIDC')) {

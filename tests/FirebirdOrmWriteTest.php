@@ -97,6 +97,7 @@ class FirebirdOrmWriteTest extends TestCase
      * exist (an unqualified DatabaseResult inside namespace Tina4), so save()
      * back-filled 0.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testExecuteReturningKeepsTheLastInsertId(): void
     {
         $result = $this->db->execute("insert into t_orm_write_test (name) values (?) returning id", ["via execute"]);
@@ -106,6 +107,7 @@ class FirebirdOrmWriteTest extends TestCase
         $this->assertSame($returned, (int) $this->db->lastInsertId(), "lastInsertId() must answer the key RETURNING handed back");
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testSaveBackfillsGeneratedIdentity(): void
     {
         $a = new FbOrmWriteWidget();
@@ -122,6 +124,7 @@ class FirebirdOrmWriteTest extends TestCase
         $this->assertSame("two", $this->nameOf((int)$b->id));
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testDeletePersistsAndReadsFresh(): void
     {
         foreach (["alpha", "beta", "gamma"] as $n) {
@@ -139,6 +142,7 @@ class FirebirdOrmWriteTest extends TestCase
         $this->assertNull($this->nameOf($id));
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testUpdatePersistsAndReadsFresh(): void
     {
         $this->db->execute("insert into t_orm_write_test (name) values (?)", ["before"]);

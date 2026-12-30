@@ -33,7 +33,7 @@
  * declares no PSR dependency and probes PSR-7 structurally).
  */
 
-use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 class AppInvokeSessionCookieTest extends TestCase
@@ -112,12 +112,6 @@ PHP);
         }
     }
 
-    /** @return array<string, array{0: string}> */
-    public static function bridges(): array
-    {
-        return ['Swoole\Http\Request' => ['swoole'], 'PSR-7 ServerRequest' => ['psr7']];
-    }
-
     /** @return array{visits: list<int|null>, session_cookies: list<string>} */
     private function runWorker(string $kind): array
     {
@@ -148,13 +142,28 @@ PHP);
         return $result;
     }
 
-    #[DataProvider('bridges')]
-    public function testAFirstVisitGetsItsSessionCookieOnTheReturnedResponse(string $kind): void
+    /** Through a PSR-7 ServerRequest, the shape a RoadRunner or FrankenPHP bridge passes. */
+    public function testAFirstVisitGetsItsSessionCookieOnTheReturnedResponse(): void
     {
-        if ($kind === 'swoole' && !extension_loaded('openswoole') && !extension_loaded('swoole')) {
+        $this->assertFirstVisitGetsItsSessionCookie('psr7');
+    }
+
+    /**
+     * Through a genuine Swoole\Http\Request. Group swoole: CI runs it in the
+     * swoole job, the one that loads openswoole; every other job excludes it.
+     */
+    #[Group('swoole')]
+    public function testASwooleFirstVisitGetsItsSessionCookieOnTheReturnedResponse(): void
+    {
+        if (!extension_loaded('openswoole') && !extension_loaded('swoole')) {
             $this->markTestSkipped('[needs:swoole] swoole/openswoole is not loaded — run with PHP_INI_SCAN_DIR=/tmp/confd_nogrpc on the lab');
         }
+        $this->assertFirstVisitGetsItsSessionCookie('swoole');
+    }
 
+    /** One worker process, two visits: the first gets its cookie, the second resumes the session. */
+    private function assertFirstVisitGetsItsSessionCookie(string $kind): void
+    {
         $result = $this->runWorker($kind);
 
         // One tina4_session Set-Cookie per response: the first visit's, and the

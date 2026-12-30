@@ -891,6 +891,7 @@ class AdapterConformanceTest extends TestCase
         $this->proveStructuralSliceOn(self::mysqlDb(), 'mysql');
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testConfiguredProvidersRunWithoutSkipMssql(): void
     {
         if (!self::mssqlReachable()) {
@@ -899,6 +900,7 @@ class AdapterConformanceTest extends TestCase
         $this->proveStructuralSliceOn(self::mssqlDb(), 'mssql');
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testConfiguredProvidersRunWithoutSkipFirebird(): void
     {
         if (self::firebirdUrl() === '') {

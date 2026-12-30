@@ -38,9 +38,15 @@
  * from the same assumption would have passed against the bug.
  */
 
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use Tina4\App;
 
+/**
+ * Group swoole: CI runs these in the swoole job, the one that loads openswoole;
+ * every other job excludes the group.
+ */
+#[Group('swoole')]
 class AppInvokeSwooleTest extends TestCase
 {
     private string $appDir = '';

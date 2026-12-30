@@ -117,6 +117,7 @@ class QueueUrlPrecedenceTest extends TestCase
     // 1. POSITIVE: an explicit uri beats TINA4_QUEUE_URL
     // ---------------------------------------------------------------------
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAnExplicitMongoUriBeatsTinaQueueUrl(): void
     {
         $this->setEnv('TINA4_QUEUE_URL', self::FOREIGN_SCHEME_URL);
@@ -154,6 +155,7 @@ class QueueUrlPrecedenceTest extends TestCase
     // TINA4_MONGO_URI. Before the fix this raised "Invalid URI scheme".
     // ---------------------------------------------------------------------
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAnAmqpQueueUrlIsNeverHandedToTheMongoBackend(): void
     {
         $this->setEnv('TINA4_QUEUE_URL', self::FOREIGN_SCHEME_URL);
@@ -197,6 +199,7 @@ class QueueUrlPrecedenceTest extends TestCase
     // framework already agrees on - the URL beats the host/port fields.
     // ---------------------------------------------------------------------
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAMongodbQueueUrlIsStillHonouredByTheMongoBackend(): void
     {
         $deadPort = \FreePort::get();

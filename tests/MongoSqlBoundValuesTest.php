@@ -120,6 +120,7 @@ final class MongoSqlBoundValuesTest extends TestCase
         return array_map(static fn(array $r): int => (int)$r['id'], $rows);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAQuotedBoundValueInADeleteMatchesOnlyItself(): void
     {
         $this->adapter->execute("DELETE FROM {$this->collection} WHERE name = ?", ["z' OR name IS NOT NULL OR name = 'y"]);
@@ -127,6 +128,7 @@ final class MongoSqlBoundValuesTest extends TestCase
         $this->assertSame([1, 2, 3], $this->ids($this->docs()));
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAQuotedBoundValueInAnUpdateSetIsStoredWholeAndWritesNoOtherField(): void
     {
         $this->adapter->execute("UPDATE {$this->collection} SET name = ? WHERE id = ?", ["n', role = 'x", 2]);
@@ -138,6 +140,7 @@ final class MongoSqlBoundValuesTest extends TestCase
         ], $this->docs());
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testABoundValueHoldingAKeywordDoesNotChangeTheUpdatesWhere(): void
     {
         $this->adapter->execute("UPDATE {$this->collection} SET name = ? WHERE id = ?", ["n' WHERE id > 0 OR id = 'y", 2]);
@@ -145,6 +148,7 @@ final class MongoSqlBoundValuesTest extends TestCase
         $this->assertSame(['a', "n' WHERE id > 0 OR id = 'y", 'c'], array_column($this->docs(), 'name'));
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAQuotedBoundValueInASelectMatchesOnlyItself(): void
     {
         $result = $this->adapter->fetch("SELECT * FROM {$this->collection} WHERE name = ?", ["z' OR name IS NOT NULL OR name = 'y"]);
@@ -153,6 +157,7 @@ final class MongoSqlBoundValuesTest extends TestCase
         $this->assertSame(0, $result['total']);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testABoundValueHoldingLimitDoesNotLimitTheSelect(): void
     {
         $result = $this->adapter->fetch("SELECT * FROM {$this->collection} WHERE name != ?", ['z LIMIT 1']);
@@ -160,6 +165,7 @@ final class MongoSqlBoundValuesTest extends TestCase
         $this->assertCount(3, $result['data']);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAValueWithAQuoteOrBackslashRoundTripsThroughInsertAndSelectExactly(): void
     {
         $this->adapter->execute("INSERT INTO {$this->collection} (id, name) VALUES (?, ?)", [4, "it's"]);
@@ -170,6 +176,7 @@ final class MongoSqlBoundValuesTest extends TestCase
         $this->assertSame([5], $this->ids($this->adapter->fetch("SELECT * FROM {$this->collection} WHERE name = ?", ['C:\\new'])['data']));
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testABoundValueKeepsItsWhitespace(): void
     {
         $this->adapter->execute("INSERT INTO {$this->collection} (id, name) VALUES (?, ?)", [4, 'a  b']);
@@ -177,6 +184,7 @@ final class MongoSqlBoundValuesTest extends TestCase
         $this->assertSame([4], $this->ids($this->adapter->fetch("SELECT * FROM {$this->collection} WHERE name = ?", ['a  b'])['data']));
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testABoundLikeValueWithAQuoteMatchesItself(): void
     {
         $this->adapter->execute("INSERT INTO {$this->collection} (id, name) VALUES (?, ?)", [4, "it's"]);
@@ -185,6 +193,7 @@ final class MongoSqlBoundValuesTest extends TestCase
         $this->assertSame([1, 2, 3], $this->ids($this->adapter->fetch("SELECT * FROM {$this->collection} WHERE name NOT LIKE ? ORDER BY id", ["it's"])['data']));
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testANamedValueNamingAnotherPlaceholderStaysItself(): void
     {
         $this->adapter->execute("UPDATE {$this->collection} SET name = :name WHERE id = :id", ['name' => ':id', 'id' => 2]);

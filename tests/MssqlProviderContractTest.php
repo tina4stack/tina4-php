@@ -162,6 +162,7 @@ class MssqlProviderContractTest extends TestCase
 
     // ── mssql-nonid-pk-generated-id ─────────────────────────────────────────
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testANonIdPrimaryKeyInsertReturnsTheGeneratedLastId(): void
     {
         $this->freshNonid();
@@ -173,6 +174,7 @@ class MssqlProviderContractTest extends TestCase
         $this->assertSame('a', $rows[0]['code']);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testASecondNonIdPrimaryKeyInsertReturnsTheNextGeneratedId(): void
     {
         $this->freshNonid();
@@ -183,6 +185,7 @@ class MssqlProviderContractTest extends TestCase
         $this->assertNotEquals($first->lastId, $second->lastId);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testANonIdPrimaryKeyInsertReportsAffectedRowsOfOne(): void
     {
         $this->freshNonid();
@@ -192,6 +195,7 @@ class MssqlProviderContractTest extends TestCase
 
     // ── mssql-safe-params ───────────────────────────────────────────────────
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testABinaryParameterRoundTripsIntact(): void
     {
         $this->freshParams();
@@ -211,6 +215,7 @@ class MssqlProviderContractTest extends TestCase
         );
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testATextParameterRoundTripsIntact(): void
     {
         $this->freshParams();
@@ -229,6 +234,7 @@ class MssqlProviderContractTest extends TestCase
 
     // ── mssql-offset-fetch-pagination ───────────────────────────────────────
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAPaginatedQueryReturnsTheFirstPageWindow(): void
     {
         $this->freshPage();
@@ -237,6 +243,7 @@ class MssqlProviderContractTest extends TestCase
         $this->assertSame([1, 2], $ids, 'first page (limit 2, offset 0) must be [1, 2]');
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAPaginatedQueryReturnsALaterPageWindowWithOffset(): void
     {
         $this->freshPage();

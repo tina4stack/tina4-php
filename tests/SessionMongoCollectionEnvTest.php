@@ -170,6 +170,7 @@ class SessionMongoCollectionEnvTest extends TestCase
         return new MongoSessionHandler($config);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testSessionMongoCollectionEnvVarNamesTheCollectionOnTheServer(): void
     {
         $configured = 'itest' . bin2hex(random_bytes(4));
@@ -197,6 +198,7 @@ class SessionMongoCollectionEnvTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testSessionMongoCollectionOptionWinsOverTheEnvVar(): void
     {
         $fromEnv = 'fromenv' . bin2hex(random_bytes(4));
@@ -222,6 +224,7 @@ class SessionMongoCollectionEnvTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testSessionMongoCollectionDefaultsWhenNothingIsSet(): void
     {
         putenv(self::ENV_VAR);

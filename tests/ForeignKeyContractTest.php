@@ -405,6 +405,7 @@ class ForeignKeyContractTest extends TestCase
     // ── fk-index-by-default ───────────────────────────────────────────────
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFkColumnIsIndexedByDefault(string $engine): void
     {
         $this->open($engine);
@@ -424,6 +425,7 @@ class ForeignKeyContractTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testIndexFalseCreatesNoIndex(string $engine): void
     {
         $this->open($engine);
@@ -434,6 +436,7 @@ class ForeignKeyContractTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testCreateIndexIfNotExistsIsIdempotentInMigrations(string $engine): void
     {
         $this->open($engine);
@@ -455,6 +458,7 @@ class ForeignKeyContractTest extends TestCase
     // ── fk-constraint-opt-in ──────────────────────────────────────────────
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testDefaultFieldEmitsNoConstraint(string $engine): void
     {
         $this->open($engine);
@@ -467,6 +471,7 @@ class ForeignKeyContractTest extends TestCase
     }
 
     #[DataProvider('constraintEngines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testOptedInConstraintRefusesOrphanInsert(string $engine): void
     {
         $this->open($engine);
@@ -481,6 +486,7 @@ class ForeignKeyContractTest extends TestCase
     }
 
     #[DataProvider('constraintEngines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testOnDeleteCascadeDeletesChildren(string $engine): void
     {
         $this->open($engine);
@@ -491,6 +497,7 @@ class ForeignKeyContractTest extends TestCase
     }
 
     #[DataProvider('constraintEngines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testOnDeleteSetNullClearsTheReference(string $engine): void
     {
         $this->open($engine);
@@ -502,6 +509,7 @@ class ForeignKeyContractTest extends TestCase
     }
 
     #[DataProvider('constraintEngines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testOnDeleteRestrictRefusesParentDelete(string $engine): void
     {
         $this->open($engine);
@@ -514,6 +522,7 @@ class ForeignKeyContractTest extends TestCase
     }
 
     #[DataProvider('constraintEngines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testOnDeleteDefaultNoActionRefusesParentDelete(string $engine): void
     {
         $this->open($engine);
@@ -534,6 +543,7 @@ class ForeignKeyContractTest extends TestCase
         $this->assertSame(['idx_fkc_cascade_parent_id'], $this->indexesOn('fkc_cascade', 'parent_id'));
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFirebirdConstraintRaisesAtCreateTable(): void
     {
         $this->open('firebird');
@@ -552,6 +562,7 @@ class ForeignKeyContractTest extends TestCase
     }
 
     #[DataProvider('constraintEngines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMissingReferencedTableFailsClearly(string $engine): void
     {
         $this->open($engine);
@@ -645,6 +656,7 @@ class ForeignKeyContractTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testGeneratedFkMigrationIndexesWithoutConstraint(string $engine): void
     {
         $this->open($engine);
@@ -667,6 +679,7 @@ class ForeignKeyContractTest extends TestCase
     }
 
     #[DataProvider('constraintEngines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testGeneratedFkMigrationWithActionAddsConstraint(string $engine): void
     {
         $this->open($engine);

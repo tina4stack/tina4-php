@@ -38,6 +38,7 @@ class MqttSessionTest extends TestCase
         fclose($s);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testReplaysQos1MessagesPublishedWhileOfflineInOrder(): void
     {
         $this->requireBroker();
@@ -68,6 +69,7 @@ class MqttSessionTest extends TestCase
         $resumed->disconnect();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testReplayedPublishesStayOutOfTheSubackWait(): void
     {
         // On a cleanSession=false resume the broker starts replaying queued QoS 1
@@ -101,6 +103,7 @@ class MqttSessionTest extends TestCase
         $resumed->disconnect();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testCleanSessionTrueDoesNotReplay(): void
     {
         // The flag is real: a default cleanSession=true must NOT look like a

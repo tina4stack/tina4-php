@@ -141,6 +141,7 @@ class Issue138PlaceholderLiteralTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testALiteralPercentWithNoParameters(string $engine): void
     {
         $db = $this->connect($engine);
@@ -149,6 +150,7 @@ class Issue138PlaceholderLiteralTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testALikePatternLiteralBesideAParameter(string $engine): void
     {
         $db = $this->connect($engine);
@@ -158,6 +160,7 @@ class Issue138PlaceholderLiteralTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAQuestionMarkInsideAStringIsNotAPlaceholder(string $engine): void
     {
         $db = $this->connect($engine);
@@ -167,6 +170,7 @@ class Issue138PlaceholderLiteralTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testExecuteWithALiteralPercentAndAParameter(string $engine): void
     {
         $db = $this->connect($engine);
@@ -182,6 +186,7 @@ class Issue138PlaceholderLiteralTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAPatternPassedAsAParameter(string $engine): void
     {
         $db = $this->connect($engine);
@@ -190,6 +195,7 @@ class Issue138PlaceholderLiteralTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAQuestionMarkInsideALineCommentIsNotAPlaceholder(string $engine): void
     {
         $db = $this->connect($engine);
@@ -198,6 +204,7 @@ class Issue138PlaceholderLiteralTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAQuestionMarkInsideABlockCommentIsNotAPlaceholder(string $engine): void
     {
         $db = $this->connect($engine);
@@ -206,6 +213,7 @@ class Issue138PlaceholderLiteralTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAQuestionMarkInsideAQuotedIdentifierIsNotAPlaceholder(string $engine): void
     {
         $db = $this->connect($engine);
@@ -214,6 +222,7 @@ class Issue138PlaceholderLiteralTest extends TestCase
     }
 
     /** Firebird rewrites a NULL parameter to a literal NULL: it must count only real placeholders. */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFirebirdNullParameterBesideACommentedQuestionMark(): void
     {
         $db = $this->connect('firebird');
@@ -226,6 +235,7 @@ class Issue138PlaceholderLiteralTest extends TestCase
     }
 
     /** SQL Server splices binary values as 0x literals: only at real placeholders. */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testSqlServerBinaryParameterBesideACommentedQuestionMark(): void
     {
         $db = $this->connect('mssql');

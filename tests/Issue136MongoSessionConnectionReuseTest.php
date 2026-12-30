@@ -161,6 +161,7 @@ PHP);
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testOneMongoConnectionServesEveryRequestInALongLivedProcess(): void
     {
         $results = $this->serveRequests(12);
@@ -179,6 +180,7 @@ PHP);
             . implode(', ', $localPorts));
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testABrokenSharedConnectionIsReplacedAndTheSessionSurvives(): void
     {
         $results = $this->serveRequests(6, 3);

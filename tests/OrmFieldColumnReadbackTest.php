@@ -241,6 +241,7 @@ class OrmFieldColumnReadbackTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFieldColumnWriteLandsInTheDeclaredColumn(string $engine): void
     {
         $this->useEngine($engine, 'colrp_person');
@@ -249,6 +250,7 @@ class OrmFieldColumnReadbackTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFieldColumnReadsBackThroughFindByPrimaryKey(string $engine): void
     {
         $this->useEngine($engine, 'colrp_person');
@@ -260,6 +262,7 @@ class OrmFieldColumnReadbackTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFieldColumnReadsBackThroughAll(string $engine): void
     {
         $this->useEngine($engine, 'colrp_person');
@@ -275,6 +278,7 @@ class OrmFieldColumnReadbackTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFieldColumnReadsBackThroughWhere(string $engine): void
     {
         $this->useEngine($engine, 'colrp_person');
@@ -286,6 +290,7 @@ class OrmFieldColumnReadbackTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFieldColumnFiltersThroughFindByAttributeName(string $engine): void
     {
         $this->useEngine($engine, 'colrp_person');
@@ -295,6 +300,7 @@ class OrmFieldColumnReadbackTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFieldColumnSortsAndReadsBackInOrder(string $engine): void
     {
         $this->useEngine($engine, 'colrp_person');
@@ -308,6 +314,7 @@ class OrmFieldColumnReadbackTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFieldColumnCountsAndLoads(string $engine): void
     {
         $this->useEngine($engine, 'colrp_person');
@@ -320,6 +327,7 @@ class OrmFieldColumnReadbackTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFieldColumnUpdatesTheDeclaredColumn(string $engine): void
     {
         $this->useEngine($engine, 'colrp_person');
@@ -331,6 +339,7 @@ class OrmFieldColumnReadbackTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFieldColumnToDictUsesTheAttributeName(string $engine): void
     {
         $this->useEngine($engine, 'colrp_person');
@@ -351,6 +360,7 @@ class OrmFieldColumnReadbackTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFieldMappingAndFieldColumnRoundTripTogether(string $engine): void
     {
         $this->useEngine($engine, 'colrp_mixed');
@@ -369,6 +379,7 @@ class OrmFieldColumnReadbackTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testPlainFieldRoundTripsUnchanged(string $engine): void
     {
         $this->useEngine($engine, 'colrp_plain');
@@ -380,6 +391,7 @@ class OrmFieldColumnReadbackTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testUndeclaredSelectColumnStillLandsAsAnExtraAttribute(string $engine): void
     {
         $this->useEngine($engine, 'colrp_person');
@@ -392,6 +404,7 @@ class OrmFieldColumnReadbackTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testForeignKeyFieldColumnLoadsLazyAndEager(string $engine): void
     {
         $this->useEngine($engine, 'colrp_owner', 'colrp_pet');
@@ -412,6 +425,7 @@ class OrmFieldColumnReadbackTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testPrimaryKeyFieldColumnRoundTrips(string $engine): void
     {
         $this->useEngine($engine, 'colrp_keyed');
@@ -439,6 +453,7 @@ class OrmFieldColumnReadbackTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testNonIdAutoIncrementKeyIsSetAfterSave(string $engine): void
     {
         $this->useEngine($engine, 'colrp_named_key');

@@ -144,6 +144,7 @@ class QueueMongoRetryAndPurgeTest extends TestCase
         return $jobId;
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testPositiveRetryJobRevivesDeadLetter(): void
     {
         // retry(id) on a genuinely dead-lettered job returns true and puts the
@@ -177,6 +178,7 @@ class QueueMongoRetryAndPurgeTest extends TestCase
         );
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testNegativeRetryJobReturnsFalseForUnknownId(): void
     {
         // retry on an id that never existed must return false and not create
@@ -189,6 +191,7 @@ class QueueMongoRetryAndPurgeTest extends TestCase
         $this->assertCount(0, $this->queue->deadLetters());
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testPositivePurgePendingReturnsDeletedCount(): void
     {
         // purge('pending') deletes only pending docs under the topic and
@@ -211,6 +214,7 @@ class QueueMongoRetryAndPurgeTest extends TestCase
         $this->assertSame(0, $this->queue->size('pending'));
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testNegativePurgePendingLeavesDeadLettersAlone(): void
     {
         // purge('pending') MUST NOT touch dead letters (pre-3.13.105 the Mongo
@@ -233,6 +237,7 @@ class QueueMongoRetryAndPurgeTest extends TestCase
         );
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testPositivePurgeDeadRemovesDeadLetters(): void
     {
         // purge('dead') must remove dead letters (routed to the .dead_letter
