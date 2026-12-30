@@ -664,6 +664,18 @@ class Request
     }
 
     /**
+     * Reduce a Content-Type value to its media type: the part before any ';',
+     * trimmed and lowercased ("Text/Plain; charset=utf-8" is "text/plain").
+     *
+     * @param string $contentType A Content-Type header value, possibly blank
+     * @return string The media type, or '' when the value is blank
+     */
+    public static function mediaType(string $contentType): string
+    {
+        return strtolower(trim(explode(';', $contentType, 2)[0]));
+    }
+
+    /**
      * Check if the request body is JSON.
      */
     public function isJson(): bool
