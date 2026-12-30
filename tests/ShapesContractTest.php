@@ -28,6 +28,9 @@ use ShapesContract\ValueYesNo;
 use Tina4\Router;
 use Tina4\Shape;
 use Tina4\ShapeConvert;
+use Tina4\ShapeDeclaration;
+use Tina4\ShapeReader;
+use Tina4\ShapeSchema;
 use Tina4\ShapeError;
 use Tina4\Validator;
 
@@ -196,7 +199,8 @@ class ShapesContractTest extends TestCase
     {
         $this->assertSame(array_keys(self::$fixture['shapes']), array_keys(self::SHAPES));
         foreach (self::$fixture['shapes'] as $name => $spec) {
-            $declaration = Shape::declaration(self::SHAPES[$name]);
+            $declaration = ShapeDeclaration::of(self::SHAPES[$name]);
+            $this->assertSame($declaration, Shape::declaration(self::SHAPES[$name]), $name);
             $this->assertSame(!empty($spec['refuse_unknown']), $declaration['refuseUnknown'], $name);
             $this->assertSame(array_column($spec['fields'], 'name'), array_keys($declaration['fields']), $name);
             foreach ($spec['fields'] as $f) {
@@ -424,7 +428,7 @@ class ShapesContractTest extends TestCase
             \ShapesContract\BadNoType::class => 'a field with no type',
             \ShapesContract\BadRule::class => "'maxlength' isn't a rule",
             \ShapesContract\BadListOf::class => "'of' must name a Shape class",
-            \ShapesContract\BadListRule::class => "takes no 'min'",
+            \ShapesContract\BadListRule::class => "'min' isn't taken by a list field",
         ];
         foreach ($refused as $shape => $words) {
             try {
@@ -676,6 +680,39 @@ PHP;
             ksort($value);
         }
         return $value;
+    }
+
+    public function testAnAbstractShapeIsRefusedWhenItIsRead(): void
+    {
+        // An abstract shape may hold shared fields for others to extend; it never holds data.
+        $this->assertSame(['name'], array_keys(Shape::declaration(\ShapesContract\AbstractNamed::class)['fields']));
+        foreach ([
+            static fn() => ShapeReader::read(\ShapesContract\AbstractNamed::class, ['name' => 'Ada']),
+            static fn() => \ShapesContract\AbstractNamed::read(['name' => 'Ada']),
+        ] as $read) {
+            try {
+                $read();
+                $this->fail('an abstract shape was read');
+            } catch (\InvalidArgumentException $e) {
+                $this->assertStringContainsString('is abstract', $e->getMessage());
+            }
+        }
+    }
+
+    public function testTheSwaggerComponentsComeFromTheShapesAlone(): void
+    {
+        $components = [];
+        $this->assertSame(['$ref' => '#/components/schemas/OrderIn'], ShapeSchema::ref(OrderIn::class, $components));
+        $this->assertSame(['$ref' => '#/components/schemas/StrictIn'], ShapeSchema::ref(StrictIn::class, $components));
+        $expected = self::$then['SHP-24']['then']['components'];
+        $want = array_keys($expected);
+        $got = array_keys($components);
+        sort($want);
+        sort($got);
+        $this->assertSame($want, $got, 'exactly the four shapes, nested ones included');
+        foreach ($expected as $name => $schema) {
+            $this->assertSame(self::sorted($schema), self::sorted(json_decode(json_encode($components[$name]), true)), $name);
+        }
     }
 
     public function testCleanDataIsReadOnly(): void

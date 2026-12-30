@@ -35,6 +35,10 @@ final class ShapeConvert
     public const DATE = 'must be a valid date';
     public const TEXT = 'must be a string';
 
+    /** Every form of yes and of no the table takes, compared strictly. */
+    private const YES = [1, 1.0, 'true', '1', 'on'];
+    private const NO = [0, 0.0, 'false', '0'];
+
     private const WHOLE_TEXT = '/^[+-]?[0-9]+$/D';
     private const NUMBER_TEXT = '/^[+-]?[0-9]+(?:\.[0-9]+)?$/D';
     private const DATE_TEXT = '/^([0-9]{4})-([0-9]{2})-([0-9]{2})'
@@ -58,13 +62,8 @@ final class ShapeConvert
             return self::range($value);
         }
         if (is_float($value) && is_finite($value) && floor($value) === $value) {
-            if ($value > self::WHOLE_MAX) {
-                return [false, 'must be at most ' . self::WHOLE_MAX];
-            }
-            if ($value < -self::WHOLE_MAX) {
-                return [false, 'must be at least -' . self::WHOLE_MAX];
-            }
-            return [true, (int)$value];
+            // Judged in range as a float, so 1e20 never reaches an int cast.
+            return self::outOfRange($value) ?? [true, (int)$value];
         }
         return [false, self::WHOLE];
     }
@@ -101,13 +100,10 @@ final class ShapeConvert
         if (is_bool($value)) {
             return [true, $value];
         }
-        if ($value === 1 || $value === 1.0 || $value === 'true' || $value === '1' || $value === 'on') {
+        if (in_array($value, self::YES, true)) {
             return [true, true];
         }
-        if ($value === 0 || $value === 0.0 || $value === 'false' || $value === '0') {
-            return [true, false];
-        }
-        return [false, self::YESNO];
+        return in_array($value, self::NO, true) ? [true, false] : [false, self::YESNO];
     }
 
     /**
@@ -121,15 +117,11 @@ final class ShapeConvert
      */
     public static function date(mixed $value): array
     {
-        if (!is_string($value) || preg_match(self::DATE_TEXT, $value, $m) !== 1) {
+        $parts = self::dateParts($value);
+        if ($parts === null) {
             return [false, self::DATE];
         }
-        $m = array_pad($m, 9, '');
-        [, $year, $month, $day, $hour, $minute, $second, $fraction, $zone] = $m;
-        if ((int)$year < 1 || !checkdate((int)$month, (int)$day, (int)$year)
-            || (int)$hour > 23 || (int)$minute > 59 || (int)$second > 59) {
-            return [false, self::DATE];
-        }
+        [$year, $month, $day, $hour, $minute, $second, $fraction, $zone] = $parts;
         $micro = substr(str_pad($fraction, 6, '0'), 0, 6);
         $offset = ($zone === '' || $zone === 'Z') ? '+00:00' : $zone;
         $moment = \DateTimeImmutable::createFromFormat(
@@ -159,6 +151,22 @@ final class ShapeConvert
         return is_string($value) ? [true, $value] : [false, self::TEXT];
     }
 
+    /**
+     * The pieces of a date that has the table's form and a real calendar, or null.
+     *
+     * @return array<int, string>|null year, month, day, hour, minute, second, fraction, zone
+     */
+    private static function dateParts(mixed $value): ?array
+    {
+        if (!is_string($value) || preg_match(self::DATE_TEXT, $value, $m) !== 1) {
+            return null;
+        }
+        $parts = array_slice(array_pad($m, 9, ''), 1);
+        [$year, $month, $day, $hour, $minute, $second] = array_map('intval', array_slice($parts, 0, 6));
+        $real = $year >= 1 && checkdate($month, $day, $year) && $hour <= 23 && $minute <= 59 && $second <= 59;
+        return $real ? $parts : null;
+    }
+
     /** @return array{0: bool, 1: mixed} */
     private static function wholeText(string $text): array
     {
@@ -179,12 +187,15 @@ final class ShapeConvert
     /** @return array{0: bool, 1: mixed} */
     private static function range(int $n): array
     {
+        return self::outOfRange($n) ?? [true, $n];
+    }
+
+    /** @return array{0: false, 1: string}|null The range problem, or null when the number is in range */
+    private static function outOfRange(int|float $n): ?array
+    {
         if ($n > self::WHOLE_MAX) {
             return [false, 'must be at most ' . self::WHOLE_MAX];
         }
-        if ($n < -self::WHOLE_MAX) {
-            return [false, 'must be at least -' . self::WHOLE_MAX];
-        }
-        return [true, $n];
+        return $n < -self::WHOLE_MAX ? [false, 'must be at least -' . self::WHOLE_MAX] : null;
     }
 }

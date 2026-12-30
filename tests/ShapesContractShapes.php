@@ -141,6 +141,11 @@ class Named extends Shape
     public array $fields = ['name' => ['type' => 'string', 'required' => true]];
 }
 
+abstract class AbstractNamed extends Shape
+{
+    public array $fields = ['name' => ['type' => 'string', 'required' => true]];
+}
+
 class Person extends Named
 {
     public array $fields = ['age' => ['type' => 'int']];
