@@ -52,7 +52,7 @@
   "services": {
     "PG": ["URL", "HOST", "PORT", "USERNAME", "PASSWORD", "DB", "DB_2"],
     "POSTGIS": ["URL"],
-    "MYSQL": ["URL", "HOST", "PORT", "USERNAME", "PASSWORD", "DB"],
+    "MYSQL": ["URL", "HOST", "PORT", "USERNAME", "PASSWORD", "DB", "NOTLS_URL", "NOTLS_SHA2_URL"],
     "MSSQL": ["URL", "HOST", "PORT", "USERNAME", "PASSWORD", "DB"],
     "FIREBIRD": ["URL", "HOST", "PORT", "USERNAME", "PASSWORD", "PATH"],
     "ODBC": ["DSN", "AUTH_DSN", "USERNAME", "PASSWORD"],

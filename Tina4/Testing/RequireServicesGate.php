@@ -68,6 +68,8 @@ final class RequireServicesGate
         // PostGIS is its own server (a separate container on 55433 in CI and on the lab).
         'postgis'  => ['TINA4_TEST_POSTGIS_URL'],
         'mysql'    => ['TINA4_TEST_MYSQL_URL'],
+        // A second MySQL 8 started without TLS (tests/MySQLTransportTest.php).
+        'mysql-notls' => ['TINA4_TEST_MYSQL_NOTLS_URL', 'TINA4_TEST_MYSQL_NOTLS_SHA2_URL'],
         'mssql'    => ['TINA4_TEST_MSSQL_URL'],
         'swoole'   => ['TINA4_TEST_SWOOLE'],
         'oidc'     => ['TINA4_TEST_OIDC_ISSUER'],
