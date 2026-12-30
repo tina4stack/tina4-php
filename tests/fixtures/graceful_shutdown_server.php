@@ -40,6 +40,9 @@
  *                exists, then runs its slowSeconds. The test writes the release
  *                only AFTER it has signalled, so the request is in flight when
  *                the signal lands however loaded the machine is
+ *   tcp        — register a real raw TCP service on the port in GS_TCP_PORT.
+ *                A line "ping" is answered "pong"; a line "bye" makes the
+ *                server close that connection
  */
 
 require_once __DIR__ . '/../../vendor/autoload.php';
@@ -132,6 +135,19 @@ Router::websocket('/ws', static function ($connection, $data, $event) {
     // No-op: the test only needs a live upgraded connection to observe the
     // RFC 6455 close frame the server sends it on shutdown.
 });
+
+if (in_array('tcp', $flags, true)) {
+    \Tina4\Tcp::service((int)getenv('GS_TCP_PORT'), [
+        'name' => 'shutdown-probe',
+        'on_line' => static function (\Tina4\TcpConnection $connection, string $line) {
+            if ($line === 'ping') {
+                $connection->send("pong\n");
+            } elseif ($line === 'bye') {
+                $connection->close();
+            }
+        },
+    ]);
+}
 
 if (in_array('background', $flags, true)) {
     $app->background(static function () use ($stateFile) {

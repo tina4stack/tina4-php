@@ -89,6 +89,7 @@ class RateLimitSharedCacheTest extends TestCase
     }
 
     #[DataProvider('atomicBackends')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFourProcessesIncrementingAtOnceLoseNothing(string $name, string $url, int $port, string $service): void
     {
         $this->requireService($url, $port, $service);

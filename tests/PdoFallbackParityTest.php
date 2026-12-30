@@ -313,6 +313,7 @@ class PdoFallbackParityTest extends TestCase
         return [$native, new PdoFirebirdAdapter($url)];
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFirebirdTypedReadAndBlobParity(): void
     {
         [$native, $pdo] = $this->firebirdPair();
@@ -365,6 +366,7 @@ class PdoFallbackParityTest extends TestCase
         $native->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFirebirdExecuteRaisesParity(): void
     {
         [$native, $pdo] = $this->firebirdPair();

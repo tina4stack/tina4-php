@@ -137,6 +137,7 @@ class SessionHandlerTest extends TestCase
         ]);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMongoWriteReadDestroyCycle(): void
     {
         $this->requireService($this->mongoHost(), \ServiceEnv::port(\ServiceEnv::mongoUri()) ?: 27017, 'MongoDB');
@@ -155,6 +156,7 @@ class SessionHandlerTest extends TestCase
         $handler->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMongoReadMissingSessionReturnsEmpty(): void
     {
         $this->requireService($this->mongoHost(), \ServiceEnv::port(\ServiceEnv::mongoUri()) ?: 27017, 'MongoDB');
@@ -164,6 +166,7 @@ class SessionHandlerTest extends TestCase
         $handler->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMongoWriteOverwritesExistingSession(): void
     {
         $this->requireService($this->mongoHost(), \ServiceEnv::port(\ServiceEnv::mongoUri()) ?: 27017, 'MongoDB');
@@ -180,6 +183,7 @@ class SessionHandlerTest extends TestCase
         $handler->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMongoRoundTripsNestedDataAndScalars(): void
     {
         $this->requireService($this->mongoHost(), \ServiceEnv::port(\ServiceEnv::mongoUri()) ?: 27017, 'MongoDB');
@@ -203,6 +207,7 @@ class SessionHandlerTest extends TestCase
         $handler->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMongoExpiredSessionIsPurgedOnRead(): void
     {
         $this->requireService($this->mongoHost(), \ServiceEnv::port(\ServiceEnv::mongoUri()) ?: 27017, 'MongoDB');

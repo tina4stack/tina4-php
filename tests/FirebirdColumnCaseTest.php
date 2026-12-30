@@ -76,6 +76,7 @@ class FirebirdColumnCaseTest extends TestCase
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('driverProvider')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testUnquotedAliasReadsBackLowercase(string $driver): void
     {
         $db = $this->connectOrSkip($driver);
@@ -93,6 +94,7 @@ class FirebirdColumnCaseTest extends TestCase
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('driverProvider')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testQuotedMixedCaseAliasKeepsItsCase(string $driver): void
     {
         $db = $this->connectOrSkip($driver);

@@ -76,6 +76,7 @@ class MssqlServerEndedTransactionTest extends TestCase
         return (int) ($this->db->fetchOne('SELECT COUNT(*) AS n FROM ' . self::PARENT)['n'] ?? -1);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAColumnDeclaredWithoutNullabilityAcceptsNull(): void
     {
         $this->db->execute('CREATE TABLE ' . self::PARENT . ' (id INTEGER PRIMARY KEY, ref INTEGER)');
@@ -102,6 +103,7 @@ class MssqlServerEndedTransactionTest extends TestCase
         $this->assertSame(1, $this->parentRows(), 'the commit kept the insert');
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testRollbackAfterTheServerEndedTheTransactionLeavesTheConnectionUsable(): void
     {
         $this->db->execute('CREATE TABLE ' . self::PARENT . ' (id INTEGER PRIMARY KEY)');
@@ -135,6 +137,7 @@ class MssqlServerEndedTransactionTest extends TestCase
         $this->assertTransactionsStillWork();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testRollbackAfterARefusedForeignKeyConstraintLeavesTheConnectionUsable(): void
     {
         // The CI case: SET NULL on a NOT NULL column. The engine refuses the

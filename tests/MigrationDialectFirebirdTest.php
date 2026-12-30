@@ -124,6 +124,7 @@ class MigrationDialectFirebirdTest extends TestCase
 
     // ── LIVE Firebird round-trip (the proof) ────────────────────────────────
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testGeneratedMigrationAppliesAndRowRoundTripsOnLiveFirebird(): void
     {
         $url = getenv('TINA4_TEST_FIREBIRD_URL');

@@ -406,6 +406,30 @@ final class TcpService
         }
     }
 
+    /**
+     * Close this process's copy of every listen and client socket, without on_close.
+     *
+     * A forked request child inherits them but owns none: the process that
+     * accepted a connection still serves and closes it, and fires on_close
+     * once. A child that kept its copies would hold a listener open after
+     * shutdown (a new connection accepted, then reset) and keep a peer from
+     * seeing its connection close until the child exits.
+     *
+     * @return void
+     */
+    public function releaseInherited(): void
+    {
+        foreach ($this->connections as $conn) {
+            $socket = $conn->socket();
+            if (is_resource($socket)) {
+                @fclose($socket);
+            }
+        }
+        $this->connections = [];
+        $this->byId = [];
+        $this->stopAccepting();
+    }
+
     /** Close every live connection (firing on_close) and release the listener. */
     public function drain(): void
     {

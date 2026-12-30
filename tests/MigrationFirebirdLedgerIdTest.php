@@ -145,6 +145,7 @@ class MigrationFirebirdLedgerIdTest extends TestCase
      * every row is stamped with the same value. The collision only surfaces on
      * the second.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testSecondMigrationDoesNotCollideOnTheLedgerPrimaryKey(): void
     {
         $db = $this->firebirdOrSkip();

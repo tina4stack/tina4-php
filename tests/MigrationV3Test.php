@@ -193,6 +193,7 @@ class MigrationV3Test extends TestCase
      * migration was re-listed as pending and re-run. Gated on
      * TINA4_TEST_FIREBIRD_URL so CI without a live Firebird just no-ops.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testV2ToV3UpgradeRecognisesLegacyMigrationsOnLiveFirebird(): void
     {
         if (!function_exists('ibase_connect') && !function_exists('fbird_connect')) {
@@ -269,6 +270,7 @@ class MigrationV3Test extends TestCase
      * Force the pdo driver and prove BOTH the fresh createV3Table() path and the
      * legacy v2->v3 in-place upgrade run for real. NO mocks — real FB5 server.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMigrationsWorkOnPdoFirebirdFallback(): void
     {
         if (!in_array('firebird', \PDO::getAvailableDrivers(), true)) {

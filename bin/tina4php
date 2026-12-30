@@ -629,7 +629,7 @@ const GENERATE_RESOLUTION_ENVELOPE = 'generate_v1_1';
  * a command the operator can copy, or a specific file to edit. Cap: 5 lines
  * per verb (the human block prints them all). Placeholders resolved by
  * `nextStepsForVerb`: {Name} → class name, {name} → snake_case, {table}
- * → table name, {route} → route path.
+ * → table name, {route} → route path, {topic} → the name as typed.
  */
 const NEXT_STEPS = [
     'model' => [
@@ -683,8 +683,8 @@ const NEXT_STEPS = [
     ],
     'queue' => [
         'Fill handle_{name} in src/services/{name}_consumer.php (AI-FILL marker)',
-        'Run the worker: tina4php queue work {name}',
-        'Check queue stats: tina4php queue stats {name}',
+        'Run the worker: tina4php queue work {topic}',
+        'Check queue stats: tina4php queue stats {topic}',
     ],
     'validator' => [
         'Adjust the rules in src/validators/{name}.php',
@@ -744,6 +744,10 @@ function nextStepsForVerb(string $what, string $name, array $resolution, array $
         '{table}' => $tableName,
         '{route}' => $routePath,
         '{event}' => $eventName,
+        // The queue the consumer listens on, as typed ("send-email"). The
+        // worker and stats commands take this, not the file slug: a worker
+        // on "send_email" watches an empty queue.
+        '{topic}' => ltrim(trim($name), '/'),
     ];
     $out = [];
     foreach ($steps as $line) {
@@ -5560,7 +5564,7 @@ function generateQueue(string $name, array $flags): void
     $body = aiFill(
         "handle_{$slug}",
         "process ONE {$topic} job payload",
-        'your ORM / Messenger code; return to ack, throw to nack (Queue::process auto retry->dead-letter, Queue.php:249-255)',
+        'your ORM / Messenger code; return to ack, throw to nack (job->fail: retry -> dead-letter)',
         "queue:{$topic}: process the job payload",
         given: '$data -> array (the pushed payload)',
         ground: 'tina4_context("process a queue job", "php")'
@@ -5575,9 +5579,9 @@ function generateQueue(string $name, array $flags): void
  *     \$q = require 'src/services/{$slug}_consumer.php';
  *     \$q['publish'](['to' => 'a@b.c']);
  * The consumer is wired as a daemon service ('daemon' => true); discovered by
- * \\Tina4\\ServiceRunner::discover('src/services') and run by ServiceRunner::start().
- * \\Tina4\\Queue::process (Queue.php:194) calls the handler per job; throwing nacks
- * it (auto retry -> dead-letter).
+ * \\Tina4\\ServiceRunner::discover('src/services') and run by ServiceRunner::start();
+ * ServiceRunner::stop() ends it between jobs. The handler gets each job's payload;
+ * throwing nacks the job (retry -> dead-letter).
  */
 
 // tina4:edit  process the job payload here (fill the AI-FILL body below)
@@ -5588,10 +5592,28 @@ function generateQueue(string $name, array $flags): void
     return (new \\Tina4\\Queue(topic: '{$topic}'))->push(\$data);
 };
 
+// Long-running worker: takes one job at a time, acks it with complete(), nacks
+// it with fail(). Under ServiceRunner it polls until the service is stopped
+// (\$context->running goes false); called with no context it polls until the
+// process ends.
 \$consume = function (\$context = null) use (\$handle): void {
-    (new \\Tina4\\Queue(topic: '{$topic}'))->process(function (array \$job) use (\$handle) {
-        \$handle(\$job['payload'] ?? \$job);   // throw to nack (retry / dead-letter)
-    });
+    \$queue = new \\Tina4\\Queue(topic: '{$topic}');
+    \$stopped = static fn(): bool => \$context !== null && !\$context->running;
+    while (!\$stopped()) {
+        \$job = \$queue->pop();
+        if (\$job === null) {
+            for (\$i = 0; \$i < 10 && !\$stopped(); \$i++) {
+                usleep(100000);   // idle: poll about once a second, notice a stop within 100 ms
+            }
+            continue;
+        }
+        try {
+            \$handle(\$job->payload);
+            \$job->complete();               // ack — job done, removed from the queue
+        } catch (\\Throwable \$e) {
+            \$job->fail(\$e->getMessage());  // nack — retry / dead-letter
+        }
+    }
 };
 
 return [

@@ -250,6 +250,7 @@ class FirebirdSharedLinkTest extends TestCase
      * database handle (no active connection)", so the reconnect-and-retry that
      * exists for exactly this never fired.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAQueryOnAKilledConnectionTransparentlyReconnects(): void
     {
         $this->assertRecovered(
@@ -273,6 +274,7 @@ class FirebirdSharedLinkTest extends TestCase
      * live-Firebird tests erroring with "invalid database handle (no active
      * connection)" the moment one more holder appeared in the process.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAKilledConnectionStillRecoversAfterASiblingWasAbandoned(): void
     {
         $this->assertRecovered(

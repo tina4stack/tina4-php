@@ -160,6 +160,7 @@ class CacheNullRoundTripTest extends TestCase
     // -- the rule ------------------------------------------------------------
 
     /** The rule, on every provider. */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testACachedNullComesBackAsNull(): void
     {
         foreach ($this->everyBackend('comesback') as $backend) {
@@ -182,6 +183,7 @@ class CacheNullRoundTripTest extends TestCase
      * Returning the envelope makes a cached null TRUTHY, so every
      * `if ($cached)` guard in every application inverts.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testACachedNullIsNotTheStorageEnvelope(): void
     {
         foreach ($this->everyBackend('envelope') as $backend) {
@@ -208,6 +210,7 @@ class CacheNullRoundTripTest extends TestCase
      * This is what separates "we looked and there is nothing" from "we never
      * looked", and it is the reason to cache a null in the first place.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testACachedNullIsAHitNotAMiss(): void
     {
         foreach ($this->everyBackend('hit') as $backend) {
@@ -239,6 +242,7 @@ class CacheNullRoundTripTest extends TestCase
      * The obvious wrong fix - always report a hit and return null - satisfies
      * the tests above and destroys the cache's accounting.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAMissingKeyIsStillAMiss(): void
     {
         foreach ($this->everyBackend('miss') as $backend) {
@@ -269,6 +273,7 @@ class CacheNullRoundTripTest extends TestCase
      * cache. assertSame is deliberate - it compares TYPE as well as value, so a
      * backend handing back "0" for 0 or "" for false is caught.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testOtherFalsyValuesRoundTripIntact(): void
     {
         $falsy = [

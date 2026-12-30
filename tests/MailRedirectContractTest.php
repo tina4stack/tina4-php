@@ -261,6 +261,7 @@ class MailRedirectContractTest extends TestCase
 
     // --- redirect_delivers_to_every_address_on_the_list -----------------------
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testRedirectDeliversToEveryAddressOnTheList(): void
     {
         $this->requireGreenMail();
@@ -297,6 +298,7 @@ class MailRedirectContractTest extends TestCase
 
     // --- redirect_unset_delivers_normally --------------------------------------
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testRedirectUnsetDeliversNormally(): void
     {
         $this->requireGreenMail();
@@ -316,6 +318,7 @@ class MailRedirectContractTest extends TestCase
 
     // --- capture_takes_precedence_over_redirect ---------------------------------
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testCaptureTakesPrecedenceOverRedirect(): void
     {
         $this->requireGreenMail();

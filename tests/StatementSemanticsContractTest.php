@@ -176,6 +176,7 @@ class StatementSemanticsContractTest extends TestCase
 
     // ── SQL Server: OUTPUT and EXEC ─────────────────────────────────────────
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testExecuteReturnsRowsForOutputAndExecOnSqlServer(): void
     {
         $url = (string) (getenv('TINA4_TEST_MSSQL_URL') ?: '');

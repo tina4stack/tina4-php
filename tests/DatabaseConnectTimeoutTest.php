@@ -383,6 +383,7 @@ final class DatabaseConnectTimeoutTest extends TestCase
      * MEASURED by deleting a pre-flight from that adapter and watching this
      * test stay green, which is why MSSQL does not carry one.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testConnectIsBoundedAgainstAHostThatDropsTheSyn(): void
     {
         $probes = [];
@@ -561,6 +562,7 @@ final class DatabaseConnectTimeoutTest extends TestCase
      * TCP connect, so this is what proves the pre-flight does not reject a
      * server that is actually there.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAHealthyFirebirdConnectStillSucceedsWithTheBoundArmed(): void
     {
         $url = getenv('TINA4_TEST_FIREBIRD_URL');
@@ -597,6 +599,7 @@ final class DatabaseConnectTimeoutTest extends TestCase
      * Negative control for the Mongo change specifically: open() now pings, so
      * a REAL MongoDB must still open cleanly with the bound armed tight.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAHealthyMongoConnectStillSucceedsWithTheBoundArmed(): void
     {
         $uri = getenv('TINA4_TEST_MONGO_URI');
@@ -620,6 +623,7 @@ final class DatabaseConnectTimeoutTest extends TestCase
      * Negative control for the MSSQL pre-flight: a REAL SQL Server must still
      * open cleanly with the bound armed tight.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAHealthyMSSQLConnectStillSucceedsWithTheBoundArmed(): void
     {
         $url = getenv('TINA4_TEST_MSSQL_URL');

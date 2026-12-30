@@ -63,6 +63,7 @@ final class FirebirdLinkReleaseTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testTheLastCloseDetachesTheNativeAttachment(): void
     {
         $base = $this->baseUrl();

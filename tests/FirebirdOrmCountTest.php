@@ -84,6 +84,7 @@ class FirebirdOrmCountTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testCountReturnsRowTotalOnFirebird(): void
     {
         // Sanity: the rows really are committed (raw COUNT via the facade).
@@ -94,6 +95,7 @@ class FirebirdOrmCountTest extends TestCase
         $this->assertSame(3, (new FbOrmCountWidget())->count());
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testCountWithConditionOnFirebird(): void
     {
         $this->assertSame(1, (new FbOrmCountWidget())->count("name = ?", ["beta"]));

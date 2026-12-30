@@ -136,6 +136,7 @@ class CliBuildTest extends TestCase
 
     // ── real image build ─────────────────────────────────────────────────
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testBuildsScratchImageForReal(): void
     {
         if (!self::dockerReady()) {

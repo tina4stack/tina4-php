@@ -961,6 +961,7 @@ class QueueV3Test extends TestCase
      * so the #252 service gate treats an unavailable Mongo as a CI failure under
      * TINA4_REQUIRE_SERVICES.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testQueueRoutesFullLifecycleToExternalBackend(): void
     {
         if (!extension_loaded('mongodb') || !class_exists('MongoDB\\Client')) {

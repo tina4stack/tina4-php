@@ -155,6 +155,7 @@ class MqttAuthTlsTest extends TestCase
 
     // -- auth ---------------------------------------------------------------
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAuthenticatesWithUrlCredentialsAndRoundTrips(): void
     {
         $this->requireAuthBroker();
@@ -168,6 +169,7 @@ class MqttAuthTlsTest extends TestCase
         $c->disconnect();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testCredentialsAsKwargs(): void
     {
         $this->requireAuthBroker();
@@ -176,6 +178,7 @@ class MqttAuthTlsTest extends TestCase
         $c->disconnect();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testKwargsWinOverUrl(): void
     {
         $this->requireAuthBroker();
@@ -185,6 +188,7 @@ class MqttAuthTlsTest extends TestCase
         $c->disconnect();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testNoCredentialsRefused(): void
     {
         $this->requireAuthBroker();
@@ -197,6 +201,7 @@ class MqttAuthTlsTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testWrongPasswordRefused(): void
     {
         $this->requireAuthBroker();
@@ -205,6 +210,7 @@ class MqttAuthTlsTest extends TestCase
         new Mqtt(url: $this->authUrlWith($this->username, 'wrong-password'), clientId: 'tina4-phpunit-auth-badpass', timeout: 5);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testUnknownUsernameRefused(): void
     {
         $this->requireAuthBroker();
@@ -213,6 +219,7 @@ class MqttAuthTlsTest extends TestCase
         new Mqtt(url: $this->authUrlWith('nobody', $this->password), clientId: 'tina4-phpunit-auth-baduser', timeout: 5);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAnonymousListenerAcceptsSuppliedCredentials(): void
     {
         // Credentials the broker does not need must not break the CONNECT payload.
@@ -227,6 +234,7 @@ class MqttAuthTlsTest extends TestCase
 
     // -- TLS ----------------------------------------------------------------
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testConnectsWithCaAndNegotiatesRealCipher(): void
     {
         $this->requireTlsBroker();
@@ -241,6 +249,7 @@ class MqttAuthTlsTest extends TestCase
         $c->disconnect();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testPublishSubscribeOverTls(): void
     {
         $this->requireTlsBroker();
@@ -252,6 +261,7 @@ class MqttAuthTlsTest extends TestCase
         $c->disconnect();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testReassemblesPayloadLargerThanOneTlsRecord(): void
     {
         // A TLS record is at most 16 KB; a 1 MiB payload spans many records AND
@@ -270,6 +280,7 @@ class MqttAuthTlsTest extends TestCase
         $c->disconnect();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testRejectsSelfSignedWhenNoCaSupplied(): void
     {
         // THE test. Everything else about TLS passes identically with
@@ -289,6 +300,7 @@ class MqttAuthTlsTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testNoCaLeakIntoLaterClient(): void
     {
         // A CA loaded for one client must NOT be trusted by a later client. Each
@@ -306,6 +318,7 @@ class MqttAuthTlsTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testReadsCaFromEnv(): void
     {
         $this->requireTlsBroker();
@@ -328,6 +341,7 @@ class MqttAuthTlsTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testVerifyOffOnlyWhenExplicitAndLogsLoudly(): void
     {
         // Disabling verification is a foot-gun, so it is never the default and it
@@ -364,6 +378,7 @@ class MqttAuthTlsTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testEnvVerifyFlagIsTwoWay(): void
     {
         $this->requireTlsBroker();
@@ -392,6 +407,7 @@ class MqttAuthTlsTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMissingCaFileReportedByPath(): void
     {
         $this->requireTlsBroker();
@@ -404,6 +420,7 @@ class MqttAuthTlsTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAuthAndTlsOnTheSameConnection(): void
     {
         $this->requireTlsBroker();

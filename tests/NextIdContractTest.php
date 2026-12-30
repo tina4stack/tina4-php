@@ -321,6 +321,7 @@ class NextIdContractTest extends TestCase
 
     // ── MongoDB: the dedicated atomic findOneAndUpdate($inc) counter ────────
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMongoNextIdIncrementsMonotonically(): void
     {
         $this->requireMongo();
@@ -344,6 +345,7 @@ class NextIdContractTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testConcurrentMongoNextIdYieldsDistinctIds(): void
     {
         $this->requireFork();
@@ -444,6 +446,7 @@ class NextIdContractTest extends TestCase
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('seedEngines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFirstNextIdOnATableWithRowsContinuesAfterTheMaxId(string $engine): void
     {
         $db = $this->openSeedEngine($engine);

@@ -287,6 +287,7 @@ class DatabaseUrlOptionsContractTest extends TestCase
         return (string) preg_replace('/\?.*$/', '', $this->serviceUrlOrSkip('TINA4_TEST_MSSQL_URL', 'mssql'));
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMssqlDatabaseNameExcludesTheQuery(): void
     {
         $base = $this->mssqlUrlOrSkip();
@@ -299,6 +300,7 @@ class DatabaseUrlOptionsContractTest extends TestCase
         $db->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMssqlEncryptIsHonouredOrRefusedNeverIgnored(): void
     {
         $base = $this->mssqlUrlOrSkip();
@@ -336,6 +338,7 @@ class DatabaseUrlOptionsContractTest extends TestCase
 
     // ── firebird-unknown-option-refused ─────────────────────────────────────
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFirebirdUnknownOptionIsRefused(): void
     {
         if (!function_exists('ibase_connect') && !in_array('firebird', \PDO::getAvailableDrivers(), true)) {

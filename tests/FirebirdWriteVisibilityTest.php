@@ -152,21 +152,25 @@ class FirebirdWriteVisibilityTest extends TestCase
         $writer->commit();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testExplicitTransactionWriteIsVisibleToSeparateConnectionPdo(): void
     {
         $this->runExplicitTransactionChecks('pdo', \Tina4\Database\PdoFirebirdAdapter::class);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testExplicitTransactionWriteIsVisibleToSeparateConnectionNative(): void
     {
         $this->runExplicitTransactionChecks('interbase', \Tina4\Database\FirebirdAdapter::class);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testOrmDeleteAndUpdateAreVisibleToSeparateConnectionPdo(): void
     {
         $this->runOrmChecks('pdo', \Tina4\Database\PdoFirebirdAdapter::class);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testOrmDeleteAndUpdateAreVisibleToSeparateConnectionNative(): void
     {
         $this->runOrmChecks('interbase', \Tina4\Database\FirebirdAdapter::class);

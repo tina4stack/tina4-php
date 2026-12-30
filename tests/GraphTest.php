@@ -103,13 +103,19 @@ class GraphTest extends TestCase
     /**
      * The engine names the live matrix runs over. Every case that uses it is in
      * the graph_live group: CI runs those in its graph job, where the engines are
-     * provisioned, and excludes them from the test and php-compat jobs.
+     * provisioned, and excludes them from the test and php-compat jobs. Each data
+     * set is NAMED after its engine, so `--filter '@ultipa'` selects one engine:
+     * the graph job leaves the Ultipa cases to the lab that way, because Ultipa's
+     * community edition may not run on a hosted CI runner (see lab/ultipa in
+     * tina4-documentation).
      *
-     * @return array<int, array{0: string}>
+     * @return array<string, array{0: string}>
      */
     public static function engines(): array
     {
-        return array_map(static fn (string $name): array => [$name], array_keys(self::engineConfig()));
+        $names = array_keys(self::engineConfig());
+
+        return array_combine($names, array_map(static fn (string $name): array => [$name], $names));
     }
 
     protected function tearDown(): void
@@ -329,8 +335,10 @@ class GraphTest extends TestCase
      * graph-connect-timeout: an unreachable host throws GraphConnectTimeout within
      * the bound, naming host and port (mirrors the relational connect-timeout
      * contract). Uses a black-hole IP — no live server needed — but needs the
-     * Ultipa driver + ext-grpc, so it skips when they are absent.
+     * Ultipa driver + ext-grpc, so it skips when they are absent. In the
+     * graph_live group because the graph job is the CI job that installs them.
      */
+    #[Group('graph_live')]
     public function testGraphConnectTimeout(): void
     {
         if (!class_exists(self::ULTIPA_DRIVER_CLASS)) {

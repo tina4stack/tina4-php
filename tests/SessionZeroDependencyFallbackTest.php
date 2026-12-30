@@ -325,6 +325,7 @@ class SessionZeroDependencyFallbackTest extends TestCase
 
     // ---- 1. EVERY BACKEND HAS A ZERO-DEPENDENCY TRANSPORT --------------------
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testEveryBackendHasAZeroDependencyTransport(): void
     {
         $this->requireAllServices();
@@ -428,6 +429,7 @@ class SessionZeroDependencyFallbackTest extends TestCase
     // an independent client that shares no code with the transport under test -
     // whether the document is really there.
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testTheZeroDependencyTransportReallyRoundTrips(): void
     {
         $this->requireReachable('mongodb', $this->mongoHost(), $this->mongoPort());

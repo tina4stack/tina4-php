@@ -250,6 +250,7 @@ class FirebirdStatementLeakTest extends TestCase
      * after PROBE_TIMEOUT, which is the point — a wall-clock bound turns "hangs
      * forever" into an ordinary red test.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testParameterisedWriteReleasesTheTableAfterClose(): void
     {
         $this->assertLeakFree('holder-bound', 'a PARAMETERISED write');
@@ -261,6 +262,7 @@ class FirebirdStatementLeakTest extends TestCase
      * tables" — if both ever fail together, the cause is the server or the
      * fixture, not the prepared-statement path.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testUnparameterisedWriteReleasesTheTableAfterClose(): void
     {
         $this->assertLeakFree('holder-literal', 'an UNPARAMETERISED write');

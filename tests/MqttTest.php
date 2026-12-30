@@ -181,6 +181,7 @@ class MqttTest extends TestCase
 
     // -- real broker -------------------------------------------------------
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testConnectAndDisconnect(): void
     {
         $this->requireBroker();
@@ -190,6 +191,7 @@ class MqttTest extends TestCase
         $this->assertFalse($m->connected());
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testPublishQos0ReturnsNull(): void
     {
         $this->requireBroker();
@@ -198,6 +200,7 @@ class MqttTest extends TestCase
         $m->disconnect();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testPublishQos1ReturnsPacketIdAndPubacks(): void
     {
         $this->requireBroker();
@@ -209,6 +212,7 @@ class MqttTest extends TestCase
         $m->disconnect();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testSubscribeReturnsGrantedQos(): void
     {
         $this->requireBroker();
@@ -217,6 +221,7 @@ class MqttTest extends TestCase
         $m->disconnect();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testQos1RoundTripTopicAndPayloadIntact(): void
     {
         $this->requireBroker();
@@ -234,6 +239,7 @@ class MqttTest extends TestCase
         $pub->disconnect();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testWildcardSubscription(): void
     {
         $this->requireBroker();
@@ -248,6 +254,7 @@ class MqttTest extends TestCase
         $pub->disconnect();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testRetainedMessageDeliveredToLateSubscriber(): void
     {
         $this->requireBroker();
@@ -264,6 +271,7 @@ class MqttTest extends TestCase
         $late->disconnect();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testRetainedClearedByEmptyPayload(): void
     {
         $this->requireBroker();
@@ -282,6 +290,7 @@ class MqttTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testPingRoundTrip(): void
     {
         $this->requireBroker();
@@ -290,6 +299,7 @@ class MqttTest extends TestCase
         $m->disconnect();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testConsumeGeneratorAcksAfterBody(): void
     {
         $this->requireBroker();
@@ -309,6 +319,7 @@ class MqttTest extends TestCase
         $pub->disconnect();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testPublishAndSubscribeOnOneConnectionDoesNotMistakePublishForAck(): void
     {
         // The ack-inbox correction: an inbound PUBLISH must not be mistaken for a
@@ -326,6 +337,7 @@ class MqttTest extends TestCase
         $c->disconnect();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testLastWillFiresOnUngracefulClose(): void
     {
         $this->requireBroker();
@@ -346,6 +358,7 @@ class MqttTest extends TestCase
         $watcher->disconnect();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testWriteAfterDisconnectRaises(): void
     {
         $this->requireBroker();

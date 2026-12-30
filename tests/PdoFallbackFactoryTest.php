@@ -172,6 +172,7 @@ PHP;
      * even though ibase_connect exists, so the app is not stuck on the broken
      * native driver. Needs a reachable server (the adapter opens on construct).
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testUrlDriverOverrideForcesPdoFirebird(): void
     {
         [$url, $user, $pass] = $this->firebirdTarget();
@@ -189,6 +190,7 @@ PHP;
      * The app-wide switch — TINA4_FIREBIRD_DRIVER=pdo — does the same for every
      * Firebird connection (the setting a macOS/FB5 dev drops in .env).
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testEnvDriverOverrideForcesPdoFirebird(): void
     {
         [$url, $user, $pass] = $this->firebirdTarget();
@@ -215,6 +217,7 @@ PHP;
      * host with a working native driver the same call succeeds via native — either
      * way the guarantee is "it just connects".
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAutoModeYieldsWorkingAdapterEvenWhenNativeBroken(): void
     {
         [$url, $user, $pass] = $this->firebirdTarget();

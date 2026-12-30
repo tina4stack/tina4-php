@@ -12,15 +12,19 @@ https://tina4.com/php/36-releases
 
 - **A GraphQL query gets only the fields its type declares.** Nothing checked a selected field against its type, so a resolver that returned whole rows (`$db->fetch("SELECT * ...")->toArray()`) handed over any column a client named, a password hash the type leaves out included. A field asked for with no selection set was sent whole: `{ users }` on a `DatabaseResult` sent every column. A field the type does not declare is now refused with `Cannot query field "x" on type "T".`, and an object-typed field with no selection set is refused with `Field "x" of type "T" must have a selection of subfields.` Both are the GraphQL spec's rules, and both run before any resolver. A query that relied on either now gets an error instead of data: declare the field on the type. A type the schema does not declare is not checked. `fromOrm()` declares every column of the table, so a type built with it still answers for all of them; declare the type yourself with `addType()` to leave a column out.
 
-### Fixed
-
-- A GraphQL resolver that returns `$db->fetch(...)`, `all()` or `where()` gets the selected fields of each row, as a list. The result came back as one object with every field null.
-- A GraphQL resolver that returns an ORM record answers a snake_case column the model holds as a camelCase property (`secret_note` for `$secretNote`). It came back null.
-
 ### Changed
 
 - **MySQL connects over TLS when the server offers it**, and in plaintext only when it doesn't, as Python does. The certificate isn't checked.
 - **A `caching_sha2_password` login without TLS is refused.** mysqlnd used to ask the server for its RSA key over plaintext; it no longer does, which is what Python does too. A `mysql_native_password` account still works without TLS, and so does a `caching_sha2_password` one the server has already cached.
+
+### Fixed
+
+- A GraphQL resolver that returns `$db->fetch(...)`, `all()` or `where()` gets the selected fields of each row, as a list. The result came back as one object with every field null.
+- A GraphQL resolver that returns an ORM record answers a snake_case column the model holds as a camelCase property (`secret_note` for `$secretNote`). It came back null.
+- A request child under `tina4 serve` (fork-per-request, the default on Linux and macOS) now closes every listening socket it inherited, not only the main port. It kept the `[::1]` sibling listener and every raw TCP service listener open, so after SIGTERM those ports still accepted new connections and then reset them while the request drained. It also kept its copy of each raw TCP client connection, so a device the server disconnected saw no close until that request finished.
+- The consumer `tina4php generate queue` writes processes its jobs. It gave `Queue::process()` a closure typed `array $job`, but `process()` passes a `Job`, so every job failed with a `TypeError` and went to retry and then dead-letter without reaching your handler. It also returned as soon as the queue was empty, so the daemon ended after one pass and a job pushed later was never taken. It now takes one job at a time with `pop()`, hands `$job->payload` to the handler, and keeps polling until the service stops. Existing consumer files are not rewritten: generate a new one or copy the loop across.
+- `$context->running` in a service handler turns false when the service is stopped. It was a plain `true` that nothing changed, so a daemon handler had no way to see a stop. The context is now a `Tina4\ServiceContext` whose `running` follows `ServiceRunner::stop()` (the stop file) and `ServiceRunner::shutdown()`, as `context.running` does in tina4-ruby and tina4-nodejs. A handler can still add its own properties, and setting `running` to false ends it. `name`, `lastRun` and `logger` are unchanged.
+- `tina4php generate queue send-email` prints `tina4php queue work send-email` and `tina4php queue stats send-email`. It printed the file slug (`send_email`), and a worker on that name watches an empty queue.
 
 ## 3.13.173 - 2026-12-21
 

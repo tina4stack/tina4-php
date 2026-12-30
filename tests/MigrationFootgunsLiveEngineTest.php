@@ -147,6 +147,7 @@ class MigrationFootgunsLiveEngineTest extends TestCase
      * A REAL table on a REAL SQL Server makes the guard fire, and the reason
      * names the real table. The bare (unquoted) spelling.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMssqlCreateTableSkippedWhenTableReallyExists(): void
     {
         $db = $this->mssqlOrSkip();
@@ -170,6 +171,7 @@ class MigrationFootgunsLiveEngineTest extends TestCase
      * The bracketed spelling — [Things] — is what MSSQL migrations actually
      * write. The guard must strip the brackets before asking the engine.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMssqlCreateTableSkippedForBracketedNameWhenTableReallyExists(): void
     {
         $db = $this->mssqlOrSkip();
@@ -190,6 +192,7 @@ class MigrationFootgunsLiveEngineTest extends TestCase
     }
 
     /** The negative control: a table that was never created must NOT skip. */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMssqlCreateTableNotSkippedWhenTableReallyAbsent(): void
     {
         $db = $this->mssqlOrSkip();
@@ -213,6 +216,7 @@ class MigrationFootgunsLiveEngineTest extends TestCase
      * inspects the statement, so the same assertion would pass for the wrong
      * reason and survive deletion of the statement-pattern check entirely.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMssqlNonCreateStatementIgnoredEvenWhenTableReallyExists(): void
     {
         $db = $this->mssqlOrSkip();
@@ -322,6 +326,7 @@ class MigrationFootgunsLiveEngineTest extends TestCase
      * created `nomock_mig_users` is stored as `NOMOCK_MIG_USERS`, and the guard
      * must still recognise it.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFirebirdCreateTableSkippedForUnquotedNameWhenTableReallyExists(): void
     {
         $db = $this->firebirdOrSkip();
@@ -379,6 +384,7 @@ class MigrationFootgunsLiveEngineTest extends TestCase
      * The old FakeFirebirdAdapter returned a hard-coded `true` from
      * tableExists(), which is exactly why this shipped undetected.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFirebirdCreateTableSkippedForQuotedMixedCaseNameWhenTableReallyExists(): void
     {
         $db = $this->firebirdOrSkip();
@@ -417,6 +423,7 @@ class MigrationFootgunsLiveEngineTest extends TestCase
     }
 
     /** The negative control: a table that was never created must NOT skip. */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFirebirdCreateTableNotSkippedWhenTableReallyAbsent(): void
     {
         $db = $this->firebirdOrSkip();

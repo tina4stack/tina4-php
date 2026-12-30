@@ -60,6 +60,7 @@ class PdoFirebirdAdapterTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testTypedReadsAndBlobRoundTrip(): void
     {
         $db = $this->adapter();
@@ -108,6 +109,7 @@ class PdoFirebirdAdapterTest extends TestCase
         $db->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testTransactionCommitAndRollback(): void
     {
         $db = $this->adapter();
@@ -130,6 +132,7 @@ class PdoFirebirdAdapterTest extends TestCase
         $db->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testExecuteFailsLoudOnBadStatement(): void
     {
         $db = $this->adapter();
@@ -142,6 +145,7 @@ class PdoFirebirdAdapterTest extends TestCase
         $db->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testIntrospectionSeesTheTable(): void
     {
         $db = $this->adapter();

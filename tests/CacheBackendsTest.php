@@ -204,6 +204,7 @@ class CacheBackendsTest extends TestCase
         $this->roundtrip(CacheFactory::create('valkey', \ServiceEnv::rebuild(\ServiceEnv::valkeyUrl(), 'valkey', '/1')), 'valkey');
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMemcachedBackend(): void
     {
         if (!\ServiceEnv::reachable(\ServiceEnv::memcachedUrl())) {
@@ -222,6 +223,7 @@ class CacheBackendsTest extends TestCase
         $this->assertNull($be->get($key));
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMongodbBackend(): void
     {
         if (!\ServiceEnv::reachable(\ServiceEnv::mongoUri())) {
@@ -331,6 +333,7 @@ class CacheBackendsTest extends TestCase
      * NO MOCK: a second REAL client writes to the same REAL server, which is
      * exactly the shared-tenant situation being asserted about.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testNegativeMemcachedSizeIgnoresAnotherTenantsKeys(): void
     {
         $this->skipUnlessMemcached();
@@ -360,6 +363,7 @@ class CacheBackendsTest extends TestCase
      * memcached is the normal deployment, so this was data loss for anyone else
      * on the box.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testNegativeMemcachedClearDoesNotWipeAnotherTenantsKeys(): void
     {
         $this->skipUnlessMemcached();

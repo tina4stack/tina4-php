@@ -291,6 +291,7 @@ class QueueBackendTest extends TestCase
         $this->assertSame(0, $backend->size(''));
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testDeadLetterTopicNaming(): void
     {
         // deadLetter() routes to "<topic>.dead_letter". Prove the routing against
@@ -839,6 +840,7 @@ class QueueBackendTest extends TestCase
         return new \MongoDB\BSON\UTCDateTime((int) round((microtime(true) + $seconds) * 1000));
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMongoReclaimRequeuesUnderLimit(): void
     {
         // An expired reservation under max_retries is requeued: the real
@@ -884,6 +886,7 @@ class QueueBackendTest extends TestCase
         $backend->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMongoReclaimDeadLettersPastMaxRetries(): void
     {
         // An expired reservation AT/OVER max_retries is dead-lettered: the real
@@ -923,6 +926,7 @@ class QueueBackendTest extends TestCase
         $backend->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMongoReclaimDisabledWhenTimeoutZero(): void
     {
         // visibility_timeout <= 0 disables reclaim entirely: an expired
@@ -956,6 +960,7 @@ class QueueBackendTest extends TestCase
         $backend->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMongoDequeueAdvancesAvailableAtAndRecordsReservedAt(): void
     {
         // dequeue() claims a pending job by advancing available_at into the
@@ -992,6 +997,7 @@ class QueueBackendTest extends TestCase
         $backend->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMongoDequeueSurfacesLiveAttempts(): void
     {
         // dequeue() must return the LIVE top-level document attempts (incremented
@@ -1024,6 +1030,7 @@ class QueueBackendTest extends TestCase
         $backend->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMongoRequeueResetsAvailableAtToNow(): void
     {
         // requeue() with no retry_backoff resets available_at to ~now (and clears
@@ -1059,6 +1066,7 @@ class QueueBackendTest extends TestCase
         $backend->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMongoRequeueRespectsRetryBackoff(): void
     {
         // requeue() with retry_backoff sets available_at to ~now + backoff: the
@@ -1094,6 +1102,7 @@ class QueueBackendTest extends TestCase
         $backend->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMongoDeadLettersAcceptsMaxRetriesKwarg(): void
     {
         // deadLetters() accepts the $maxRetries kwarg the Queue passes (LiteBackend
@@ -1124,6 +1133,7 @@ class QueueBackendTest extends TestCase
         $backend->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMongoRetryFailedAcceptsMaxRetriesAndResetsAvailableAt(): void
     {
         // retryFailed() accepts the $maxRetries kwarg (Bug D) and re-queues a
@@ -1249,6 +1259,7 @@ class QueueBackendTest extends TestCase
         return $backend;
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testRabbitMQSizeOnFreshQueueIsZeroNotAPassiveDeclareError(): void
     {
         // PARITY WATCH #3: size() on a never-declared queue must return 0, NOT
@@ -1267,6 +1278,7 @@ class QueueBackendTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testRabbitMQFullEnqueueDequeueAcknowledgeCycle(): void
     {
         // Full lifecycle against the real broker: a fresh queue is empty (0),
@@ -1313,6 +1325,7 @@ class QueueBackendTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testRabbitMQDeadLetterPublishesToDeadLetterQueue(): void
     {
         // deadLetter() routes to "<topic>.dead_letter" on the REAL broker: a

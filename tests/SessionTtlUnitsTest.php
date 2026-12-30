@@ -196,6 +196,7 @@ class SessionTtlUnitsTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testSessionTtlAboveTheMemcachedThirtyDayBoundarySurvives(): void
     {
         $this->requireServerClockInSync();
@@ -234,6 +235,7 @@ class SessionTtlUnitsTest extends TestCase
      * converted at or below the boundary would still be wrong, just less
      * obviously so.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testSessionTtlAtTheMemcachedThirtyDayBoundarySurvives(): void
     {
         $sessionId = $this->newSessionId('at');
@@ -254,6 +256,7 @@ class SessionTtlUnitsTest extends TestCase
      * ships a session store where nothing ever expires - which on a session
      * store is a security defect, not a convenience.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testSessionTtlBelowTheBoundaryStillReallyExpires(): void
     {
         $sessionId = $this->newSessionId('short');

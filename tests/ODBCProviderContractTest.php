@@ -67,6 +67,7 @@ class ODBCProviderContractTest extends TestCase
 
     // ---- ODBC-DEC-01: SELECT round-trips real rows ----------------------
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testASelectReturnsRows(): void
     {
         $db = $this->db();
@@ -80,6 +81,7 @@ class ODBCProviderContractTest extends TestCase
         $db->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAnInsertRoundTripsOnAFreshConnection(): void
     {
         $db = $this->db();
@@ -96,6 +98,7 @@ class ODBCProviderContractTest extends TestCase
 
     // ---- ODBC-PK-STUB: a PK-keyed update introspects the real PK --------
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAPkKeyedUpdateWithNoFilterWorks(): void
     {
         $db = $this->db();
@@ -114,6 +117,7 @@ class ODBCProviderContractTest extends TestCase
         $db->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testANonIdPrimaryKeyUpdateWorks(): void
     {
         $db = $this->db();
@@ -128,6 +132,7 @@ class ODBCProviderContractTest extends TestCase
 
     // ---- feature 4: a filterless write is guarded -----------------------
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAFilterlessUpdateIsGuarded(): void
     {
         $db = $this->db();
@@ -145,6 +150,7 @@ class ODBCProviderContractTest extends TestCase
         $db->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAFilterlessDeleteIsGuarded(): void
     {
         $db = $this->db();
@@ -163,6 +169,7 @@ class ODBCProviderContractTest extends TestCase
 
     // ---- ODBC-FAILLOUD: a fetch on a bad query RAISES -------------------
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAFetchOnABadQueryFailsLoud(): void
     {
         $db = $this->db();
@@ -190,6 +197,7 @@ class ODBCProviderContractTest extends TestCase
 
     // ---- ODBC-NODE-QUIRKS (cross-language lock): string-WHERE update ----
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAStringWhereUpdateTargetsTheRightRows(): void
     {
         $db = $this->db();
@@ -211,6 +219,7 @@ class ODBCProviderContractTest extends TestCase
 
     // ---- credentials are honoured ---------------------------------------
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testCredentialsPassedAsParamsAreHonoured(): void
     {
         $authDsn = getenv('TINA4_TEST_ODBC_AUTH_DSN') ?: '';
@@ -227,6 +236,7 @@ class ODBCProviderContractTest extends TestCase
         $db->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAWrongPasswordFailsLoud(): void
     {
         $authDsn = getenv('TINA4_TEST_ODBC_AUTH_DSN') ?: '';

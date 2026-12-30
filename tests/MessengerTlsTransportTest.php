@@ -220,6 +220,7 @@ PHP;
 
     // ── SMTP: section 1, the transport table ──────────────────────────────
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testSslOnANon465PortIsImplicitTlsAndDelivers(): void
     {
         $subject = $this->subject('ssl-4465');
@@ -229,6 +230,7 @@ PHP;
         $this->assertTrue($this->greenMailHas($subject), 'the implicit-TLS send was not delivered');
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testSslAgainstAPlaintextListenerFailsInsteadOfSendingInClear(): void
     {
         $subject = $this->subject('ssl-plain');
@@ -238,6 +240,7 @@ PHP;
         $this->assertFalse($this->greenMailHas($subject, 1), 'the message was delivered in clear');
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testTlsAndStarttlsDeliverOverStartTls(): void
     {
         foreach (['tls', 'starttls', ' STARTTLS '] as $encryption) {
@@ -249,6 +252,7 @@ PHP;
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testTlsAgainstAServerWithoutStartTlsFailsBeforeAuth(): void
     {
         foreach (['tls', 'starttls'] as $encryption) {
@@ -264,6 +268,7 @@ PHP;
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testNoneNeverUpgradesSoAStartTlsOnlyServerRefuses(): void
     {
         $subject = $this->subject('none');
@@ -275,6 +280,7 @@ PHP;
 
     // ── SMTP: section 3, certificates always verified ─────────────────────
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testStartTlsToAnUntrustedCertificateFails(): void
     {
         $subject = $this->subject('starttls-untrusted');
@@ -285,6 +291,7 @@ PHP;
         $this->assertFalse($this->mailpitHas($subject, 1));
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testImplicitTlsToAnUntrustedCertificateFails(): void
     {
         $subject = $this->subject('ssl-untrusted');
@@ -295,6 +302,7 @@ PHP;
         $this->assertFalse($this->greenMailHas($subject, 1));
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testACertificateForAnotherHostNameFailsEvenWhenItsCaIsTrusted(): void
     {
         // "127.1" is 127.0.0.1 to the resolver, so this is the SAME server, but
@@ -338,6 +346,7 @@ PHP;
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testImapsVerifiesTheCertificate(): void
     {
         $this->requireImapCaFileTrust();
@@ -351,6 +360,7 @@ PHP;
         $this->assertMatchesRegularExpression('/Certificate failure/i', $untrusted['error']);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testImapStartTlsUpgradesAndVerifiesTheCertificate(): void
     {
         $this->requireImapCaFileTrust();
@@ -364,6 +374,7 @@ PHP;
         $this->assertMatchesRegularExpression('/Certificate failure/i', $untrusted['error']);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testImapStartTlsToAServerThatDoesNotOfferItFails(): void
     {
         $result = $this->child('unread', $this->imap(self::IMAP_PLAIN, 'starttls', self::USERNAME, self::PASSWORD), true);
@@ -371,6 +382,7 @@ PHP;
         $this->assertSame(\Tina4\MessengerConnectionError::class, $result['error_class'] ?? null, json_encode($result));
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testImapNoneNeverUpgrades(): void
     {
         // Dovecot offers STARTTLS and refuses LOGIN in clear. 'none' must not
@@ -384,6 +396,7 @@ PHP;
 
     // ── Section 2: an unknown value is refused (pure logic, no service) ───
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAnUnknownEncryptionRaisesAtConstruction(): void
     {
         foreach (['tsl', 'ssl3', 'yes', '', '   '] as $value) {
@@ -399,6 +412,7 @@ PHP;
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAnUnknownEncryptionFromTheEnvironmentRaises(): void
     {
         putenv('TINA4_MAIL_ENCRYPTION=starttsl');
@@ -412,6 +426,7 @@ PHP;
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAnUnknownImapEncryptionRaisesAtConstruction(): void
     {
         foreach (['tsl', 'imaps', ''] as $value) {
@@ -427,11 +442,13 @@ PHP;
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testImapSslIsAcceptedAsImplicitTls(): void
     {
         $this->assertSame('ssl', (new Messenger(imapHost: 'mail.example.invalid', imapEncryption: ' SSL '))->getImapEncryption());
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testValidValuesAreTrimmedAndCaseInsensitive(): void
     {
         foreach (['SSL', ' tls ', 'StartTLS', 'NONE'] as $value) {

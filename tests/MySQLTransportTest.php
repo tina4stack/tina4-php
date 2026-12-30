@@ -66,12 +66,14 @@ class MySQLTransportTest extends TestCase
         $this->assertNotSame('', $cipher, 'the connection to a TLS-capable MySQL is plaintext');
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAServerWithoutTlsStillConnectsInPlaintext(): void
     {
         $cipher = self::cipher(self::url('TINA4_TEST_MYSQL_NOTLS_URL', 'mysql-notls'));
         $this->assertSame('', $cipher);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testCachingSha2WithoutTlsIsRefusedNeverSentUnderAKeyFetchedInPlaintext(): void
     {
         $url = self::url('TINA4_TEST_MYSQL_NOTLS_SHA2_URL', 'mysql-notls');

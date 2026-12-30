@@ -132,6 +132,7 @@ class FirebirdPrimaryKeyTest extends TestCase
     }
 
     #[DataProvider('drivers')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testGetColumnsMarksTheSingleColumnKey(string $driver): void
     {
         $db = $this->connect($driver);
@@ -145,6 +146,7 @@ class FirebirdPrimaryKeyTest extends TestCase
     }
 
     #[DataProvider('drivers')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testPrimaryKeyReturnsTheSingleColumnKey(string $driver): void
     {
         $db = $this->connect($driver);
@@ -152,6 +154,7 @@ class FirebirdPrimaryKeyTest extends TestCase
     }
 
     #[DataProvider('drivers')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testCompositeKeyIsReportedInDeclaredOrder(string $driver): void
     {
         $db = $this->connect($driver);
@@ -169,6 +172,7 @@ class FirebirdPrimaryKeyTest extends TestCase
     }
 
     #[DataProvider('drivers')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testTableOrderCompositeKeyKeepsThatOrder(string $driver): void
     {
         $db = $this->connect($driver);
@@ -176,6 +180,7 @@ class FirebirdPrimaryKeyTest extends TestCase
     }
 
     #[DataProvider('drivers')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testTableWithoutAKeyReportsNone(string $driver): void
     {
         $db = $this->connect($driver);
@@ -191,6 +196,7 @@ class FirebirdPrimaryKeyTest extends TestCase
      * key introspected it refused every such update on Firebird.
      */
     #[DataProvider('drivers')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFilterlessUpdateUsesTheCompositeKey(string $driver): void
     {
         $db = $this->connect($driver);

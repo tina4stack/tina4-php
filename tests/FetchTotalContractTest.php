@@ -89,6 +89,7 @@ class FetchTotalContractTest extends TestCase
     }
 
     #[DataProvider('cases')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testTheTotalIsTheFilterCountNotThePageLength(string $engine, string $order): void
     {
         $this->db = $this->connect($engine);

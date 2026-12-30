@@ -185,6 +185,7 @@ class FileUploadContractTest extends TestCase
         $this->assertSame(0, fileperms($dest) & 0077, 'upload is group/other accessible');
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_host')]
     public function testSafeSaveRefusesAFileItMayNotWrite(): void
     {
         // chmod(0444) is portable: on Windows it sets the read-only attribute.

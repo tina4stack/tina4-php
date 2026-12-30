@@ -112,6 +112,7 @@ class RealtimeTest extends TestCase
         return $store;
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testRealS3RoundtripAndPresignedUrl(): void
     {
         if (!$this->s3Reachable()) {
@@ -133,6 +134,7 @@ class RealtimeTest extends TestCase
         $this->assertFalse($store->exists($key));
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testStorageSelectReturnsS3WhenConfigured(): void
     {
         if (!$this->s3Reachable()) {
