@@ -17,6 +17,11 @@ https://tina4.com/php/36-releases
 - A GraphQL resolver that returns `$db->fetch(...)`, `all()` or `where()` gets the selected fields of each row, as a list. The result came back as one object with every field null.
 - A GraphQL resolver that returns an ORM record answers a snake_case column the model holds as a camelCase property (`secret_note` for `$secretNote`). It came back null.
 
+### Changed
+
+- **MySQL connects over TLS when the server offers it**, and in plaintext only when it doesn't, as Python does. The certificate isn't checked.
+- **A `caching_sha2_password` login without TLS is refused.** mysqlnd used to ask the server for its RSA key over plaintext; it no longer does, which is what Python does too. A `mysql_native_password` account still works without TLS, and so does a `caching_sha2_password` one the server has already cached.
+
 ## 3.13.173 - 2026-12-21
 
 ### Security
