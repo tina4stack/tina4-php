@@ -344,11 +344,7 @@ class GraphQL
 
         $resolvers = ($op['operation'] === 'query') ? $this->queries : $this->mutations;
 
-        $rootFields = [];
-        foreach ($resolvers as $rootName => $config) {
-            $rootFields[$rootName] = $config['type'] ?? null;
-        }
-        $invalid = $this->validateSelections($op['selections'], $rootFields, null, $fragments, 1);
+        $invalid = $this->validateOperation($op['selections'], $resolvers, $fragments);
         if (!empty($invalid)) {
             return ['data' => null, 'errors' => $invalid];
         }
@@ -568,6 +564,23 @@ class GraphQL
     }
 
     /**
+     * Check an operation's selections against the schema; the root fields are its resolvers.
+     *
+     * @param array<int, array<string, mixed>>    $selections
+     * @param array<string, array<string, mixed>> $resolvers
+     * @param array<string, array<string, mixed>> $fragments
+     * @return array<int, array{message: string}>
+     */
+    private function validateOperation(array $selections, array $resolvers, array $fragments): array
+    {
+        $rootFields = [];
+        foreach ($resolvers as $rootName => $config) {
+            $rootFields[$rootName] = $config['type'] ?? null;
+        }
+        return $this->validateSelections($selections, $rootFields, null, $fragments, 1);
+    }
+
+    /**
      * Check every selection against the type it is made on, before any resolver runs.
      *
      * Two rules from the GraphQL spec (5.3.1 and 5.3.3). Together they keep a
@@ -600,52 +613,74 @@ class GraphQL
         $errors = [];
         foreach ($selections as $sel) {
             $kind = $sel['kind'] ?? 'field';
-            if ($kind === 'fragment_spread' || $kind === 'inline_fragment') {
-                if ($kind === 'fragment_spread') {
-                    $frag = $fragments[$sel['name']] ?? null;
-                    if ($frag === null) {
-                        continue; // the executor reports the missing fragment
-                    }
-                    $on = $frag['on'] ?? null;
-                    $sub = $frag['selections'];
-                } else {
-                    $on = $sel['on'] ?? null;
-                    $sub = $sel['selections'] ?? [];
-                }
-                if ($typeName !== null && $on !== null && isset($this->types[$on])) {
-                    $errors = array_merge($errors, $this->validateSelections($sub, $this->types[$on], $on, $fragments, $depth + 1));
-                } else {
-                    $errors = array_merge($errors, $this->validateSelections($sub, $fields, $typeName, $fragments, $depth + 1));
-                }
-                continue;
-            }
-
-            $name = $sel['name'];
-            if ($name === '__typename') {
-                continue;
-            }
-            if (!array_key_exists($name, $fields)) {
-                if ($typeName !== null && !isset($this->fieldResolvers[$typeName][$name])) {
-                    $errors[] = ['message' => "Cannot query field \"{$name}\" on type \"{$typeName}\"."];
-                }
-                continue;
-            }
-            $declared = $fields[$name];
-            if (is_array($declared)) {
-                $declared = $declared['type'] ?? null;
-            }
-            $declared = (string) $declared;
-            $child = str_replace(['!', '[', ']'], '', $declared);
-            if (!isset($this->types[$child])) {
-                continue;
-            }
-            if (empty($sel['selections'])) {
-                $errors[] = ['message' => "Field \"{$name}\" of type \"{$declared}\" must have a selection of subfields."];
-                continue;
-            }
-            $errors = array_merge($errors, $this->validateSelections($sel['selections'], $this->types[$child], $child, $fragments, $depth + 1));
+            $found = ($kind === 'fragment_spread' || $kind === 'inline_fragment')
+                ? $this->validateFragment($sel, $fields, $typeName, $fragments, $depth)
+                : $this->validateField($sel, $fields, $typeName, $fragments, $depth);
+            $errors = array_merge($errors, $found);
         }
         return $errors;
+    }
+
+    /**
+     * Check a fragment's selections against its type condition, or the enclosing type.
+     *
+     * @param array<string, mixed>                $sel
+     * @param array<string, mixed>                $fields
+     * @param array<string, array<string, mixed>> $fragments
+     * @return array<int, array{message: string}>
+     */
+    private function validateFragment(array $sel, array $fields, ?string $typeName, array $fragments, int $depth): array
+    {
+        if ($sel['kind'] === 'fragment_spread') {
+            $frag = $fragments[$sel['name']] ?? null;
+            if ($frag === null) {
+                return []; // the executor reports the missing fragment
+            }
+            $on = $frag['on'] ?? null;
+            $sub = $frag['selections'];
+        } else {
+            $on = $sel['on'] ?? null;
+            $sub = $sel['selections'] ?? [];
+        }
+        if ($typeName !== null && $on !== null && isset($this->types[$on])) {
+            return $this->validateSelections($sub, $this->types[$on], $on, $fragments, $depth + 1);
+        }
+        return $this->validateSelections($sub, $fields, $typeName, $fragments, $depth + 1);
+    }
+
+    /**
+     * Check one field: declared on its type, with a selection set when its type is an object type.
+     *
+     * @param array<string, mixed>                $sel
+     * @param array<string, mixed>                $fields
+     * @param array<string, array<string, mixed>> $fragments
+     * @return array<int, array{message: string}>
+     */
+    private function validateField(array $sel, array $fields, ?string $typeName, array $fragments, int $depth): array
+    {
+        $name = $sel['name'];
+        if ($name === '__typename') {
+            return [];
+        }
+        if (!array_key_exists($name, $fields)) {
+            if ($typeName === null || isset($this->fieldResolvers[$typeName][$name])) {
+                return [];
+            }
+            return [['message' => "Cannot query field \"{$name}\" on type \"{$typeName}\"."]];
+        }
+        $declared = $fields[$name];
+        if (is_array($declared)) {
+            $declared = $declared['type'] ?? null;
+        }
+        $declared = (string) $declared;
+        $child = str_replace(['!', '[', ']'], '', $declared);
+        if (!isset($this->types[$child])) {
+            return [];
+        }
+        if (empty($sel['selections'])) {
+            return [['message' => "Field \"{$name}\" of type \"{$declared}\" must have a selection of subfields."]];
+        }
+        return $this->validateSelections($sel['selections'], $this->types[$child], $child, $fragments, $depth + 1);
     }
 
     /**
