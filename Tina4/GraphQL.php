@@ -209,7 +209,10 @@ class GraphQL
             // the preflight (and its same-origin/allow-list check) for any
             // cross-site caller, so a forged form cannot drive a mutation.
             // Same-origin XHR/fetch and server clients set application/json.
-            if (!str_contains(strtolower($request->contentType), 'application/json')) {
+            // The MEDIA TYPE (the part before any ';', any case) must be
+            // application/json; a value that only mentions it elsewhere is
+            // read by a browser as its leading type.
+            if (Request::mediaType($request->contentType) !== 'application/json') {
                 return $response->json(['data' => null, 'errors' => [[
                     'message' => 'GraphQL requires a Content-Type of application/json',
                 ]]], 415);
