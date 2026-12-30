@@ -1,0 +1,751 @@
+{
+  "_comment": [
+    "SHARED FIXTURE - identical bytes in all four frameworks.",
+    "  tina4-documentation/plan/v3/fixtures/shapes_contract.json (the source)",
+    "  tina4-python/tests/fixtures/shapes_contract.json",
+    "  tina4-php/tests/fixtures/shapes_contract.json",
+    "  tina4-ruby/spec/fixtures/shapes_contract.json",
+    "  tina4-nodejs/test/fixtures/shapes_contract.json",
+    "",
+    "Feature 143, Shapes, ADR-0124, spec plan/v3/specs/143-shapes.md. A shape",
+    "declares what outside data should look like - a request body, a config file,",
+    "a model's reply - with the field classes the ORM already has. Reading data",
+    "against it gives back clean, converted data or every problem at once. A",
+    "route takes a shape the way it takes noauth or secure, and only that route",
+    "is checked. Type hints are never read.",
+    "",
+    "THE SHAPES. `shapes` below declares, in neutral form, the shapes every",
+    "runner declares in its own language with its own real API (Python class",
+    "attributes, PHP's $fields array, Ruby's field DSL, Node's static fields).",
+    "The declarations must match these field for field and in this order:",
+    "problems are reported in declaration order, so the order is part of the",
+    "contract. Kinds: whole = IntegerField, number = FloatField (NumericField",
+    "and DecimalField read the same way), yesno = BooleanField, date =",
+    "DateTimeField, text = StringField (TextField reads the same way), shape =",
+    "the nested-shape field, list = ListField. The nested-shape field and",
+    "ListField live in the shapes module, not the ORM.",
+    "",
+    "HOW A RUNNER EXECUTES A READ CASE. Call the shape's read with `given.data`",
+    "(the shape named by `given.shape`). When `then.problems` is present, read",
+    "must raise the shapes error and its problem list must equal",
+    "`then.problems` exactly, in order, each problem {field, message}. When",
+    "`then.clean` is present, read must succeed and the clean data, written out",
+    "in the canonical form below, must equal `then.clean`.",
+    "",
+    "CANONICAL FORM OF CLEAN DATA (for comparison only - it is not an output",
+    "format). Objects become JSON objects holding EVERY declared field and no",
+    "other; lists stay lists; whole -> the language's integer type (never a",
+    "boolean); number -> the language's floating type; yesno -> a boolean;",
+    "text -> a string; date -> the language's date-time type, written for",
+    "comparison as UTC 'YYYY-MM-DDTHH:MM:SS.mmmZ' (milliseconds, truncated, never",
+    "rounded). A runner checks the native type as well as the value: a whole",
+    "number that comes back as 2.0, or a yes/no that comes back as the text",
+    "'true', is a failure even though it compares equal.",
+    "",
+    "THE CONVERSION TABLE (cases SHP-16 to SHP-20) is the only place that",
+    "decides what counts as each kind. Each row is read through a one-field",
+    "shape (ValueWhole, ValueNumber, ValueYesNo, ValueDate, ValueText) whose",
+    "single field is called `value`. An accepted row reads {\"value\": in} and",
+    "the clean value must be `out`. A refused row must report exactly",
+    "[{\"field\": \"value\", \"message\": problem}].",
+    "",
+    "Whole numbers are strict (owner decision 3, 2026-12-30): a JSON number with",
+    "no fractional part, or text of plain decimal digits with an optional sign.",
+    "1.5, true, \"0x1A\", \"1_000\" and \"1e3\" are refused. A JSON number is",
+    "judged by its value: 1.0 and 1e3 written as numbers reach JavaScript as",
+    "the integers 1 and 1000, so no runtime could refuse them consistently, and",
+    "all four accept them. Whole numbers are held to +/-9007199254740991, the",
+    "largest that JavaScript holds exactly; past it the problem is the",
+    "Validator's own min/max wording. Digits are ASCII 0-9 only: Python's int()",
+    "reads Arabic-Indic digits and underscores, so a runner must never hand text",
+    "to its language's own integer parser before the table has passed it.",
+    "",
+    "Dates: YYYY-MM-DD, or that with THH:MM, THH:MM:SS or THH:MM:SS plus a",
+    "fraction of 1 to 9 digits, then optionally Z or +HH:MM / -HH:MM. A value",
+    "with no offset is read as UTC. The year runs 0001 to 9999 and the calendar",
+    "must be real (no 30 February, no hour 24, no second 60). The T and the Z",
+    "are upper case; a space instead of the T is refused.",
+    "",
+    "Text is text: a JSON string, kept exactly as sent (no trimming). A number",
+    "is not text. Lengths count Unicode code points, not bytes and not UTF-16",
+    "units - in JavaScript that is [...s].length, not s.length.",
+    "",
+    "Yes/no also takes the text \"on\" as true, because a ticked HTML checkbox",
+    "with no value attribute sends it (owner, 2026-12-30). \"off\", \"yes\", \"no\"",
+    "and any other casing stay refused (SHP-18, SHP-25).",
+    "",
+    "EMPTY TEXT IS NOT GIVEN on a whole-number, number or date field (owner,",
+    "2026-12-30): a form sends \"\" for an input left blank. Reading a shape,",
+    "such a field sent as \"\" is treated exactly as if it were left out: it",
+    "takes its default or null, and a required one is \"is required\" (SHP-26,",
+    "SHP-27). The rule belongs to reading a field, not to the converter, so",
+    "Validator.integer still refuses \"\" and the converter itself still",
+    "refuses it; the tables list \"\" under `not_given` for that reason. It is",
+    "only exactly \"\" (\" \" is still refused), only on those three kinds (\"\"",
+    "is text for a text field and refused for yes/no), and only for a field,",
+    "not for an item of a list.",
+    "",
+    "THE OTHER RULES, all pinned by cases below:",
+    "  - a field left out takes its default, or null when it has none; a field",
+    "    sent as null stays null - the default never fills a null (SHP-06/08);",
+    "  - `required` means present and not null; for text it also means not",
+    "    blank, exactly as the Validator's required rule (SHP-07/09);",
+    "  - a field the shape does not name is dropped and is not a problem; a",
+    "    shape that sets refuse_unknown reports each one as '<path> is not",
+    "    allowed', in the order received, after that object's declared fields;",
+    "    the setting belongs to one shape and is not inherited by the shapes",
+    "    nested in it (SHP-10/11);",
+    "  - data nested more than 32 levels deep is refused before any field is",
+    "    read. Depth counts containers: [] and {} are 1, [[]] is 2, a scalar is",
+    "    0. The check must be iterative, so it cannot itself exhaust the stack",
+    "    (SHP-14);",
+    "  - a root that is not an object - a list, null, text, a number - is one",
+    "    problem on the field `data` (SHP-12).",
+    "",
+    "Messages (AC-11) use the Validator's existing words wherever it has them",
+    "(feature 19, validation_contract.json, VALID-TWO-MESSAGES). The kinds it",
+    "has no words for get new ones in the same pattern. `messages` lists them",
+    "all. A path is the field name, dotted into nested shapes and indexed into",
+    "lists: lines[0].quantity. The root is `data`.",
+    "",
+    "HOW A RUNNER EXECUTES A ROUTE CASE. Boot the REAL framework server and",
+    "talk to it over a real loopback socket. Register, with noauth:",
+    "  POST /shapes/orders   accepts OrderIn; the handler adds one to a counter",
+    "                        and answers JSON {\"body\": the request body as",
+    "                        received, \"data\": the clean data in canonical form}",
+    "  POST /shapes/strict   accepts StrictIn; same handler",
+    "  POST /shapes/plain    no shape; the handler adds one to the counter and",
+    "                        answers JSON {\"body\": the request body as received,",
+    "                        \"data\": the request's data, null}",
+    "  GET  /shapes/calls    answers JSON {\"calls\": the counter}",
+    "`given.request` is sent as is: `json` is serialised and sent with",
+    "Content-Type application/json; `raw` is sent byte for byte with",
+    "`content_type`; `nested_list_depth` N sends N '[' then N ']' as",
+    "application/json. A JSON body is compared as parsed JSON, never as text.",
+    "",
+    "AC-1 (SHP-01) is a recording, not a fixed answer: each framework records",
+    "the responses of the release before shapes to `then.recorded_requests`, on",
+    "an app that declares no shape, commits the recording beside its suite, and",
+    "the suite proves HEAD answers identically. Status, body bytes and every",
+    "header are compared, except headers whose value changes per request",
+    "(Date, the request id, a fresh session cookie).",
+    "",
+    "NO MOCKS. Read cases are pure logic over their input. Route cases run a",
+    "real server and a real socket. Every case must be proven able to fail by",
+    "mutation before it counts.",
+    "",
+    "STATE: OWED. No invariant carries a `suites` map yet. When all four suites",
+    "exist, add the `suites` map from `planned_suites` to each invariant; that",
+    "flips it from owed to proven and makes scripts/audit-contract-fixtures.py",
+    "check every case name in all four. Python is the reference (ADR-0004);",
+    "build order python -> php -> ruby -> node."
+  ],
+  "version": 2,
+  "decided": "2026-12-30",
+  "feature": "143 - Shapes: outside data checked and converted (ADR-0124)",
+  "planned_suites": {
+    "python": "tests/test_shapes_contract.py",
+    "php": "tests/ShapesContractTest.php",
+    "ruby": "spec/shapes_contract_spec.rb",
+    "nodejs": "test/shapesContract.test.ts"
+  },
+  "limits": {
+    "max_depth": 32,
+    "whole_number_max": 9007199254740991,
+    "whole_number_min": -9007199254740991
+  },
+  "messages": {
+    "required": "{field} is required",
+    "min_length": "{field} must be at least {n} characters",
+    "max_length": "{field} must be at most {n} characters",
+    "min_value": "{field} must be at least {n}",
+    "max_value": "{field} must be at most {n}",
+    "regex": "{field} does not match the required format",
+    "choices": "{field} must be one of {compact JSON of the choices}",
+    "whole": "{field} must be an integer",
+    "number": "{field} must be a number",
+    "yesno": "{field} must be true or false",
+    "date": "{field} must be a valid date",
+    "text": "{field} must be a string",
+    "shape": "{field} must be an object",
+    "list": "{field} must be a list",
+    "unknown_refused": "{field} is not allowed",
+    "too_deep": "data must be at most 32 levels deep",
+    "_from_validator": "required, min_length, max_length, min_value (the Validator's min), max_value (its max), regex, choices (its in_list) and whole (its integer) are the Validator's words, unchanged. The rest are new, in the same pattern."
+  },
+  "shapes": {
+    "LineIn": {
+      "fields": [
+        {"name": "product", "kind": "text", "required": true},
+        {"name": "quantity", "kind": "whole", "required": true, "min_value": 1},
+        {"name": "price", "kind": "number", "min_value": 0},
+        {"name": "gift", "kind": "yesno", "default": false}
+      ]
+    },
+    "AddressIn": {
+      "fields": [
+        {"name": "street", "kind": "text", "required": true},
+        {"name": "city", "kind": "text", "required": true}
+      ]
+    },
+    "OrderIn": {
+      "fields": [
+        {"name": "customer", "kind": "text", "required": true, "max_length": 80},
+        {"name": "placed", "kind": "date"},
+        {"name": "lines", "kind": "list", "of": "LineIn", "required": true},
+        {"name": "tags", "kind": "list", "of": {"kind": "text"}, "default": []},
+        {"name": "address", "kind": "shape", "of": "AddressIn"},
+        {"name": "note", "kind": "text"},
+        {"name": "priority", "kind": "whole", "default": 3, "choices": [1, 2, 3, 4, 5]}
+      ]
+    },
+    "StrictIn": {
+      "refuse_unknown": true,
+      "fields": [
+        {"name": "name", "kind": "text", "required": true},
+        {"name": "address", "kind": "shape", "of": "AddressIn"}
+      ]
+    },
+    "RulesIn": {
+      "fields": [
+        {"name": "code", "kind": "text", "min_length": 3, "max_length": 5, "regex": "^[A-Z]+$"},
+        {"name": "size", "kind": "whole", "min_value": 1, "max_value": 10},
+        {"name": "colour", "kind": "text", "choices": ["red", "green"]}
+      ]
+    },
+    "CharsIn": {
+      "fields": [
+        {"name": "word", "kind": "text", "max_length": 4}
+      ]
+    },
+    "DeepIn": {
+      "fields": [
+        {"name": "name", "kind": "text"}
+      ]
+    },
+    "FormIn": {
+      "fields": [
+        {"name": "count", "kind": "whole"},
+        {"name": "price", "kind": "number"},
+        {"name": "due", "kind": "date"},
+        {"name": "size", "kind": "whole", "default": 3},
+        {"name": "label", "kind": "text"}
+      ]
+    },
+    "FormRequiredIn": {
+      "fields": [
+        {"name": "count", "kind": "whole", "required": true},
+        {"name": "price", "kind": "number", "required": true},
+        {"name": "due", "kind": "date", "required": true}
+      ]
+    },
+    "ValueWhole": {"fields": [{"name": "value", "kind": "whole"}]},
+    "ValueNumber": {"fields": [{"name": "value", "kind": "number"}]},
+    "ValueYesNo": {"fields": [{"name": "value", "kind": "yesno"}]},
+    "ValueDate": {"fields": [{"name": "value", "kind": "date"}]},
+    "ValueText": {"fields": [{"name": "value", "kind": "text"}]}
+  },
+  "invariants": [
+    {
+      "id": "shapes-optional-per-route",
+      "adr": "ADR-0124",
+      "rule": "Shapes are optional and per route. An app that declares no shape answers every request exactly as it did before shapes existed. A route with a shape is checked; a route beside it without one is not, and there is no global switch or setting. On a checked route the request body still holds what was sent and the clean data sits beside it as request data.",
+      "why": "Owner, 2026-12-30: an optional module. Upgrading must cost an app that never uses it nothing at all, so AC-1 is proven by recording, not assumed. Keeping the body as sent means middleware, logging and an existing handler that reads the body see what they always saw.",
+      "cases": [
+        {
+          "id": "SHP-01",
+          "name": "an app that declares no shape answers byte for byte as before",
+          "given": {"app": "no shape anywhere; GET /plain/hello answers JSON {\"hello\": \"world\"}; POST /plain/echo (noauth) answers JSON {\"body\": the request body}"},
+          "then": {
+            "recorded_requests": [
+              {"method": "GET", "path": "/plain/hello"},
+              {"method": "POST", "path": "/plain/echo", "json": {"a": 1, "b": "2", "is_admin": true}},
+              {"method": "POST", "path": "/plain/echo", "raw": "a=1&b=2", "content_type": "application/x-www-form-urlencoded"},
+              {"method": "POST", "path": "/plain/echo", "raw": "{bad", "content_type": "application/json"},
+              {"method": "POST", "path": "/plain/echo", "raw": "", "content_type": "application/json"},
+              {"method": "POST", "path": "/plain/echo", "json": [1, 2, 3]},
+              {"method": "POST", "path": "/plain/echo", "nested_list_depth": 40},
+              {"method": "GET", "path": "/plain/missing"},
+              {"method": "GET", "path": "the app's OpenAPI JSON document"}
+            ],
+            "identical_to": "the recording made on the release before shapes"
+          }
+        },
+        {
+          "id": "SHP-02",
+          "name": "a route with a shape is checked and the route beside it without one is not",
+          "given": {"request": {"json": {"customer": "", "lines": "none"}}, "routes": ["POST /shapes/orders", "POST /shapes/plain"]},
+          "then": {
+            "/shapes/orders": {"status": 400, "code": "VALIDATION_FAILED"},
+            "/shapes/plain": {"status": 200, "json_body": {"body": {"customer": "", "lines": "none"}, "data": null}}
+          }
+        },
+        {
+          "id": "SHP-03",
+          "name": "the request body still holds what was sent and the clean data sits beside it",
+          "given": {"route": "POST /shapes/orders", "request": {"json": {"customer": "Ada", "lines": [{"product": "tea", "quantity": "2", "price": "3.50", "gift": "1"}], "is_admin": true}}},
+          "then": {
+            "status": 200,
+            "json_body": {
+              "body": {"customer": "Ada", "lines": [{"product": "tea", "quantity": "2", "price": "3.50", "gift": "1"}], "is_admin": true},
+              "data": {"customer": "Ada", "placed": null, "lines": [{"product": "tea", "quantity": 2, "price": 3.5, "gift": true}], "tags": [], "address": null, "note": null, "priority": 3}
+            },
+            "calls_added": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "shapes-read",
+      "adr": "ADR-0124",
+      "rule": "Reading data against a shape returns every declared field converted to its declared kind, nested shapes and lists included, or raises with every problem found, each with its path. A field left out takes its default; required means present and not null (and not blank for text); an optional field may be null. A field the shape does not name is dropped quietly unless the shape asks for it to be refused. The wrong kind of thing altogether is a problem, never an exception of the language's own. Data nested more than 32 levels deep is refused before any field is read.",
+      "why": "Validator checks but doesn't convert, and can't look inside nested objects or lists. Dropping unnamed fields means an injected field such as is_admin never reaches the handler (owner decision 2). The depth limit means a hostile body can't exhaust the stack.",
+      "cases": [
+        {
+          "id": "SHP-04",
+          "name": "good data comes back with every value as its declared type",
+          "given": {"shape": "OrderIn", "data": {"customer": "Ada", "placed": "2026-12-30T10:15:00+02:00", "lines": [{"product": "tea", "quantity": "2", "price": "3.50", "gift": "true"}, {"product": "cake", "quantity": 1}], "tags": ["x", "y"], "address": {"street": "1 Long St", "city": "Cape Town"}, "note": "ring twice", "priority": "5"}},
+          "then": {"clean": {"customer": "Ada", "placed": "2026-12-30T08:15:00.000Z", "lines": [{"product": "tea", "quantity": 2, "price": 3.5, "gift": true}, {"product": "cake", "quantity": 1, "price": null, "gift": false}], "tags": ["x", "y"], "address": {"street": "1 Long St", "city": "Cape Town"}, "note": "ring twice", "priority": 5}}
+        },
+        {
+          "id": "SHP-05",
+          "name": "several problems are all reported at once each with its place",
+          "given": {"shape": "OrderIn", "data": {"customer": "", "lines": [{"product": "tea", "quantity": "0"}, {"quantity": "x", "price": "-1"}], "address": {"street": 5}, "priority": 9}},
+          "then": {"problems": [
+            {"field": "customer", "message": "customer is required"},
+            {"field": "lines[0].quantity", "message": "lines[0].quantity must be at least 1"},
+            {"field": "lines[1].product", "message": "lines[1].product is required"},
+            {"field": "lines[1].quantity", "message": "lines[1].quantity must be an integer"},
+            {"field": "lines[1].price", "message": "lines[1].price must be at least 0"},
+            {"field": "address.street", "message": "address.street must be a string"},
+            {"field": "address.city", "message": "address.city is required"},
+            {"field": "priority", "message": "priority must be one of [1,2,3,4,5]"}
+          ]}
+        },
+        {
+          "id": "SHP-06",
+          "name": "a field left out takes its default",
+          "given": {"shape": "OrderIn", "data": {"customer": "Ada", "lines": [{"product": "tea", "quantity": 1}]}},
+          "then": {"clean": {"customer": "Ada", "placed": null, "lines": [{"product": "tea", "quantity": 1, "price": null, "gift": false}], "tags": [], "address": null, "note": null, "priority": 3}}
+        },
+        {
+          "id": "SHP-07",
+          "name": "a required field left out is a problem",
+          "given": {"shape": "OrderIn", "data": {}},
+          "then": {"problems": [
+            {"field": "customer", "message": "customer is required"},
+            {"field": "lines", "message": "lines is required"}
+          ]}
+        },
+        {
+          "id": "SHP-08",
+          "name": "an optional field may be null and the default never fills a null",
+          "given": {"shape": "OrderIn", "data": {"customer": "Ada", "placed": null, "lines": [{"product": "tea", "quantity": 1, "price": null, "gift": null}], "tags": null, "address": null, "note": null, "priority": null}},
+          "then": {"clean": {"customer": "Ada", "placed": null, "lines": [{"product": "tea", "quantity": 1, "price": null, "gift": null}], "tags": null, "address": null, "note": null, "priority": null}}
+        },
+        {
+          "id": "SHP-09",
+          "name": "a required field sent as null or blank is a problem",
+          "given": {"shape": "OrderIn", "data": {"customer": "   ", "lines": null}},
+          "then": {"problems": [
+            {"field": "customer", "message": "customer is required"},
+            {"field": "lines", "message": "lines is required"}
+          ]}
+        },
+        {
+          "id": "SHP-10",
+          "name": "a field the shape does not name is left out and is not an error",
+          "given": {"shape": "OrderIn", "data": {"customer": "Ada", "is_admin": true, "lines": [{"product": "tea", "quantity": 1, "discount": 100}], "address": {"street": "a", "city": "b", "zip": "8001"}}},
+          "then": {"clean": {"customer": "Ada", "placed": null, "lines": [{"product": "tea", "quantity": 1, "price": null, "gift": false}], "tags": [], "address": {"street": "a", "city": "b"}, "note": null, "priority": 3}}
+        },
+        {
+          "id": "SHP-11",
+          "name": "a shape that asks for unknown fields to be refused reports each one",
+          "given": {"shape": "StrictIn", "data": {"name": "Ada", "is_admin": true, "role": "admin", "address": {"street": "a", "city": "b", "zip": "8001"}}},
+          "then": {"problems": [
+            {"field": "is_admin", "message": "is_admin is not allowed"},
+            {"field": "role", "message": "role is not allowed"}
+          ]},
+          "witness": "address.zip is dropped quietly: AddressIn does not refuse, and the setting is per shape"
+        },
+        {
+          "id": "SHP-12",
+          "name": "the wrong kind of thing altogether is a problem not an exception",
+          "given": {"shape": "OrderIn", "rows": [
+            {"data": [], "problems": [{"field": "data", "message": "data must be an object"}]},
+            {"data": null, "problems": [{"field": "data", "message": "data must be an object"}]},
+            {"data": "hello", "problems": [{"field": "data", "message": "data must be an object"}]},
+            {"data": 12, "problems": [{"field": "data", "message": "data must be an object"}]},
+            {"data": {"customer": "Ada", "lines": {"product": "tea"}}, "problems": [{"field": "lines", "message": "lines must be a list"}]},
+            {"data": {"customer": "Ada", "lines": [5]}, "problems": [{"field": "lines[0]", "message": "lines[0] must be an object"}]},
+            {"data": {"customer": "Ada", "lines": [{"product": "tea", "quantity": 1}], "address": []}, "problems": [{"field": "address", "message": "address must be an object"}]},
+            {"data": {"customer": "Ada", "lines": [{"product": "tea", "quantity": 1}], "tags": ["x", 5]}, "problems": [{"field": "tags[1]", "message": "tags[1] must be a string"}]}
+          ]},
+          "then": {"each_row": "read raises with exactly the row's problems"}
+        },
+        {
+          "id": "SHP-14",
+          "name": "data nested past the depth limit is refused",
+          "given": {"shape": "DeepIn", "build": "data = {\"name\": \"x\", \"extra\": E} where E is N lists nested inside each other, the innermost empty, so the data is N + 1 levels deep", "rows": [
+            {"extra_list_depth": 31, "clean": {"name": "x"}},
+            {"extra_list_depth": 32, "problems": [{"field": "data", "message": "data must be at most 32 levels deep"}]},
+            {"extra_list_depth": 5000, "problems": [{"field": "data", "message": "data must be at most 32 levels deep"}]}
+          ]},
+          "then": {"each_row": "32 levels reads, 33 and more are refused before any field is read, and 5000 neither raises the language's own stack error nor reports more than this one problem"}
+        },
+        {
+          "id": "SHP-26",
+          "name": "an optional whole number number or date sent as empty text reads as not given",
+          "given": {"shape": "FormIn", "rows": [
+            {"data": {"count": "", "price": "", "due": "", "size": "", "label": ""}, "clean": {"count": null, "price": null, "due": null, "size": 3, "label": ""}},
+            {"data": {"count": "4", "price": "2.50", "due": "2026-12-30", "size": "5", "label": "x"}, "clean": {"count": 4, "price": 2.5, "due": "2026-12-30T00:00:00.000Z", "size": 5, "label": "x"}},
+            {"data": {"count": " ", "label": ""}, "problems": [{"field": "count", "message": "count must be an integer"}]}
+          ]},
+          "then": {"each_row": "empty text on a whole-number, number or date field is the field left out: null, or its default (size is 3); empty text on a text field is text; only exactly empty text counts, so a space is still refused"}
+        },
+        {
+          "id": "SHP-27",
+          "name": "a required whole number number or date sent as empty text is required",
+          "given": {"shape": "FormRequiredIn", "rows": [
+            {"data": {"count": "", "price": "", "due": ""}, "problems": [
+              {"field": "count", "message": "count is required"},
+              {"field": "price", "message": "price is required"},
+              {"field": "due", "message": "due is required"}
+            ]},
+            {"data": {"count": "1", "price": "0", "due": "2026-12-30T10:15Z"}, "clean": {"count": 1, "price": 0.0, "due": "2026-12-30T10:15:00.000Z"}}
+          ]},
+          "then": {"each_row": "a required field sent as empty text reports is required, exactly as if it were left out; filled in, it reads"}
+        }
+      ]
+    },
+    {
+      "id": "shapes-route",
+      "adr": "ADR-0124",
+      "rule": "On a route with a shape, bad data never reaches the handler. The answer is the existing error envelope - VALIDATION_FAILED, 400 - with the problem list added under errors, and message set to the first problem's message. The wrong kind of body (empty, malformed JSON, a list, a body nested past any parser's limit) is a 400 the same way, never a 500.",
+      "why": "One envelope for every client: the Validator's documented idiom is response.error(\"VALIDATION_FAILED\", errors()[0][\"message\"], 400), and shapes answer with the same envelope plus the whole list. The handler not running is the point - a check that warns and carries on protects nothing.",
+      "cases": [
+        {
+          "id": "SHP-23",
+          "name": "bad data on a route gets the validation envelope and the handler is not called",
+          "given": {"route": "POST /shapes/orders", "request": {"json": {"lines": [{"product": "tea", "quantity": "x"}]}}},
+          "then": {
+            "status": 400,
+            "json_body": {"error": true, "code": "VALIDATION_FAILED", "message": "customer is required", "status": 400, "errors": [
+              {"field": "customer", "message": "customer is required"},
+              {"field": "lines[0].quantity", "message": "lines[0].quantity must be an integer"}
+            ]},
+            "calls_added": 0
+          }
+        },
+        {
+          "id": "SHP-13",
+          "name": "an empty malformed or wrong kind of body on a route is a 400 not a 500",
+          "given": {"route": "POST /shapes/orders", "rows": [
+            {"request": {"raw": "", "content_type": "application/json"}},
+            {"request": {"raw": "{bad", "content_type": "application/json"}},
+            {"request": {"json": [1, 2]}},
+            {"request": {"raw": "hello", "content_type": "text/plain"}}
+          ]},
+          "then": {"each_row": {"status": 400, "json_body": {"error": true, "code": "VALIDATION_FAILED", "message": "data must be an object", "status": 400, "errors": [{"field": "data", "message": "data must be an object"}]}, "calls_added": 0}}
+        },
+        {
+          "id": "SHP-15",
+          "name": "a hostile deeply nested body on a route is a 400 not a 500",
+          "given": {"route": "POST /shapes/orders", "rows": [
+            {"request": {"nested_list_depth": 40}},
+            {"request": {"nested_list_depth": 100000}}
+          ]},
+          "then": {"each_row": {"status": 400, "code": "VALIDATION_FAILED", "calls_added": 0, "server_still_answers": "GET /shapes/calls answers 200 afterwards"}, "message_not_pinned": "40 levels reach every framework's JSON parser and the shape refuses the depth; 100000 may be refused by the parser first (Ruby's stops at 100 levels, PHP's at 512), and then the shape sees text and reports data must be an object. Either way it is a 400 VALIDATION_FAILED and never a 500."}
+        }
+      ]
+    },
+    {
+      "id": "shapes-conversion-table",
+      "adr": "ADR-0124",
+      "rule": "One conversion table decides what counts as a whole number, a number, a yes/no, a date and text, and all four frameworks give the same answer for every row. Lengths count characters (Unicode code points).",
+      "why": "The four Validator.integer checks disagreed on 5 of 13 values tried on 2026-12-30 (1.5, true, 0x1A, 1_000, 1e3). Shapes start from one table so they agree from the first day. The table is strict on whole numbers (owner decision 3).",
+      "cases": [
+        {
+          "id": "SHP-16",
+          "name": "whole numbers follow the conversion table",
+          "given": {"shape": "ValueWhole", "kind": "whole",
+            "accepted": [
+              {"in": 0, "out": 0},
+              {"in": 7, "out": 7},
+              {"in": -7, "out": -7},
+              {"in": 1.0, "out": 1},
+              {"in": 1e3, "out": 1000},
+              {"in": 9007199254740991, "out": 9007199254740991},
+              {"in": -9007199254740991, "out": -9007199254740991},
+              {"in": "12", "out": 12},
+              {"in": "+12", "out": 12},
+              {"in": "-12", "out": -12},
+              {"in": "007", "out": 7},
+              {"in": "-0", "out": 0},
+              {"in": "9007199254740991", "out": 9007199254740991}
+            ],
+            "refused": [
+              {"in": 1.5, "problem": "value must be an integer"},
+              {"in": -0.5, "problem": "value must be an integer"},
+              {"in": "1.5", "problem": "value must be an integer"},
+              {"in": "1.0", "problem": "value must be an integer"},
+              {"in": true, "problem": "value must be an integer"},
+              {"in": false, "problem": "value must be an integer"},
+              {"in": "0x1A", "problem": "value must be an integer"},
+              {"in": "1_000", "problem": "value must be an integer"},
+              {"in": "1e3", "problem": "value must be an integer"},
+              {"in": " 12", "problem": "value must be an integer"},
+              {"in": "12 ", "problem": "value must be an integer"},
+              {"in": "twelve", "problem": "value must be an integer"},
+              {"in": "\u0661\u0662", "problem": "value must be an integer"},
+              {"in": [1], "problem": "value must be an integer"},
+              {"in": {"n": 1}, "problem": "value must be an integer"},
+              {"in": 9007199254740992, "problem": "value must be at most 9007199254740991"},
+              {"in": "9007199254740993", "problem": "value must be at most 9007199254740991"},
+              {"in": 1e20, "problem": "value must be at most 9007199254740991"},
+              {"in": -9007199254740992, "problem": "value must be at least -9007199254740991"}
+            ],
+            "not_given": [
+              {"in": "", "out": null, "converter_refuses": "value must be an integer"}
+            ]
+          },
+          "then": {"each_row": "accepted rows come back as the language's integer type equal to out; refused rows report exactly the problem; a not_given row reads as the field left out (null here, the field has no default), while the converter alone, and Validator.integer, still refuse it with converter_refuses"}
+        },
+        {
+          "id": "SHP-17",
+          "name": "numbers follow the conversion table",
+          "given": {"shape": "ValueNumber", "kind": "number",
+            "accepted": [
+              {"in": 0, "out": 0.0},
+              {"in": 2.5, "out": 2.5},
+              {"in": -2.5, "out": -2.5},
+              {"in": 3, "out": 3.0},
+              {"in": 1e3, "out": 1000.0},
+              {"in": "2.50", "out": 2.5},
+              {"in": "-2.5", "out": -2.5},
+              {"in": "+2.5", "out": 2.5},
+              {"in": "3", "out": 3.0},
+              {"in": "007.50", "out": 7.5}
+            ],
+            "refused": [
+              {"in": true, "problem": "value must be a number"},
+              {"in": "1e3", "problem": "value must be a number"},
+              {"in": ".5", "problem": "value must be a number"},
+              {"in": "5.", "problem": "value must be a number"},
+              {"in": "1,5", "problem": "value must be a number"},
+              {"in": " 2.5", "problem": "value must be a number"},
+              {"in": "NaN", "problem": "value must be a number"},
+              {"in": "Infinity", "problem": "value must be a number"},
+              {"in": "0x1A", "problem": "value must be a number"},
+              {"in": "1_000.5", "problem": "value must be a number"},
+              {"in": "\u0662.\u0665", "problem": "value must be a number"},
+              {"in": [], "problem": "value must be a number"},
+              {"in": {}, "problem": "value must be a number"}
+            ],
+            "not_given": [
+              {"in": "", "out": null, "converter_refuses": "value must be a number"}
+            ]
+          },
+          "then": {"each_row": "accepted rows come back as the language's floating type equal to out; refused rows report exactly the problem; a not_given row reads as the field left out (null here), while the converter alone still refuses it with converter_refuses"}
+        },
+        {
+          "id": "SHP-18",
+          "name": "yes or no values follow the conversion table",
+          "given": {"shape": "ValueYesNo", "kind": "yesno",
+            "accepted": [
+              {"in": true, "out": true},
+              {"in": false, "out": false},
+              {"in": "true", "out": true},
+              {"in": "false", "out": false},
+              {"in": 1, "out": true},
+              {"in": 0, "out": false},
+              {"in": 1.0, "out": true},
+              {"in": "1", "out": true},
+              {"in": "0", "out": false},
+              {"in": "on", "out": true}
+            ],
+            "refused": [
+              {"in": "True", "problem": "value must be true or false"},
+              {"in": "FALSE", "problem": "value must be true or false"},
+              {"in": "yes", "problem": "value must be true or false"},
+              {"in": "no", "problem": "value must be true or false"},
+              {"in": "off", "problem": "value must be true or false"},
+              {"in": "t", "problem": "value must be true or false"},
+              {"in": "", "problem": "value must be true or false"},
+              {"in": 2, "problem": "value must be true or false"},
+              {"in": -1, "problem": "value must be true or false"},
+              {"in": 0.5, "problem": "value must be true or false"},
+              {"in": [], "problem": "value must be true or false"},
+              {"in": {}, "problem": "value must be true or false"}
+            ]
+          },
+          "then": {"each_row": "accepted rows come back as a boolean equal to out; refused rows report exactly the problem"}
+        },
+        {
+          "id": "SHP-19",
+          "name": "dates follow the conversion table",
+          "given": {"shape": "ValueDate", "kind": "date",
+            "accepted": [
+              {"in": "2026-12-30", "out": "2026-12-30T00:00:00.000Z"},
+              {"in": "2026-12-30T10:15", "out": "2026-12-30T10:15:00.000Z"},
+              {"in": "2026-12-30T10:15:30", "out": "2026-12-30T10:15:30.000Z"},
+              {"in": "2026-12-30T10:15:30Z", "out": "2026-12-30T10:15:30.000Z"},
+              {"in": "2026-12-30T10:15:30+02:00", "out": "2026-12-30T08:15:30.000Z"},
+              {"in": "2026-12-31T23:30:00-01:00", "out": "2027-01-01T00:30:00.000Z"},
+              {"in": "2026-12-30T10:15:30.5Z", "out": "2026-12-30T10:15:30.500Z"},
+              {"in": "2026-12-30T10:15:30.123456Z", "out": "2026-12-30T10:15:30.123Z"},
+              {"in": "2026-12-30T10:15:30.999999999Z", "out": "2026-12-30T10:15:30.999Z"},
+              {"in": "2028-02-29", "out": "2028-02-29T00:00:00.000Z"},
+              {"in": "0001-01-01", "out": "0001-01-01T00:00:00.000Z"},
+              {"in": "9999-12-31T23:59:59Z", "out": "9999-12-31T23:59:59.000Z"}
+            ],
+            "refused": [
+              {"in": "30/12/2026", "problem": "value must be a valid date"},
+              {"in": "2026-12-30 10:15:30", "problem": "value must be a valid date"},
+              {"in": "2026-12-30t10:15:30z", "problem": "value must be a valid date"},
+              {"in": "20261230", "problem": "value must be a valid date"},
+              {"in": "2026-13-01", "problem": "value must be a valid date"},
+              {"in": "2026-12-32", "problem": "value must be a valid date"},
+              {"in": "2026-02-29", "problem": "value must be a valid date"},
+              {"in": "0000-01-01", "problem": "value must be a valid date"},
+              {"in": "2026-12-30T24:00:00", "problem": "value must be a valid date"},
+              {"in": "2026-12-30T10:60", "problem": "value must be a valid date"},
+              {"in": "2026-12-30T10:15:60", "problem": "value must be a valid date"},
+              {"in": "2026-12-30T10Z", "problem": "value must be a valid date"},
+              {"in": "2026-12-30T10:15:30.Z", "problem": "value must be a valid date"},
+              {"in": "2026-12-30T10:15:30.1234567890Z", "problem": "value must be a valid date"},
+              {"in": "2026-12-30T10:15:30+0200", "problem": "value must be a valid date"},
+              {"in": "2026-12-30T10:15:30+24:00", "problem": "value must be a valid date"},
+              {"in": 1767052800, "problem": "value must be a valid date"},
+              {"in": true, "problem": "value must be a valid date"},
+              {"in": [], "problem": "value must be a valid date"}
+            ],
+            "not_given": [
+              {"in": "", "out": null, "converter_refuses": "value must be a valid date"}
+            ]
+          },
+          "then": {"each_row": "accepted rows come back as the language's date-time type, equal to out when written as UTC to the millisecond; refused rows report exactly the problem; a not_given row reads as the field left out (null here), while the converter alone still refuses it with converter_refuses"}
+        },
+        {
+          "id": "SHP-20",
+          "name": "text follows the conversion table",
+          "given": {"shape": "ValueText", "kind": "text",
+            "accepted": [
+              {"in": "Ada", "out": "Ada"},
+              {"in": "", "out": ""},
+              {"in": "  padded  ", "out": "  padded  "},
+              {"in": "caf\u00e9", "out": "caf\u00e9"},
+              {"in": "\ud83d\ude00", "out": "\ud83d\ude00"},
+              {"in": "12", "out": "12"}
+            ],
+            "refused": [
+              {"in": 12, "problem": "value must be a string"},
+              {"in": 1.5, "problem": "value must be a string"},
+              {"in": true, "problem": "value must be a string"},
+              {"in": false, "problem": "value must be a string"},
+              {"in": [], "problem": "value must be a string"},
+              {"in": {"a": 1}, "problem": "value must be a string"}
+            ]
+          },
+          "then": {"each_row": "accepted rows come back as a string equal to out, untrimmed; refused rows report exactly the problem"}
+        },
+        {
+          "id": "SHP-21",
+          "name": "a length counts characters not bytes",
+          "given": {"shape": "CharsIn", "rows": [
+            {"data": {"word": "caf\u00e9"}, "clean": {"word": "caf\u00e9"}},
+            {"data": {"word": "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00"}, "clean": {"word": "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00"}},
+            {"data": {"word": "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00"}, "problems": [{"field": "word", "message": "word must be at most 4 characters"}]}
+          ]},
+          "then": {"each_row": "four code points pass max_length 4 whatever their bytes (cafe with an accent is 5 bytes; four emoji are 16 bytes and 8 UTF-16 units); five are refused"}
+        },
+        {
+          "id": "SHP-25",
+          "name": "a ticked checkbox's on reads as yes and off is still refused",
+          "given": {"shape": "ValueYesNo", "kind": "yesno",
+            "accepted": [
+              {"in": "on", "out": true}
+            ],
+            "refused": [
+              {"in": "off", "problem": "value must be true or false"},
+              {"in": "ON", "problem": "value must be true or false"},
+              {"in": "On", "problem": "value must be true or false"},
+              {"in": "yes", "problem": "value must be true or false"},
+              {"in": "no", "problem": "value must be true or false"},
+              {"in": "", "problem": "value must be true or false"}
+            ]
+          },
+          "then": {"each_row": "\"on\" comes back as the boolean true; every refused row reports exactly the problem. Owner, 2026-12-30: a ticked HTML checkbox with no value sends \"on\"; an unticked one sends nothing, which is a field left out. Empty text is not a yes/no."}
+        }
+      ]
+    },
+    {
+      "id": "shapes-messages",
+      "adr": "ADR-0124",
+      "rule": "Problem messages use the Validator's existing words, so a client sees one language: the same rule on the same field gives the same message from the Validator and from a shape.",
+      "why": "Feature 19 (VALID-TWO-MESSAGES) already unified the Validator and the ORM on one vocabulary. Shapes join it rather than start a third.",
+      "cases": [
+        {
+          "id": "SHP-22",
+          "name": "problem messages use the validator's existing words",
+          "given": {"shape": "RulesIn", "rows": [
+            {"data": {"code": "AB"}, "problems": [{"field": "code", "message": "code must be at least 3 characters"}], "validator": "min_length(code, 3)"},
+            {"data": {"code": "ABCDEF"}, "problems": [{"field": "code", "message": "code must be at most 5 characters"}], "validator": "max_length(code, 5)"},
+            {"data": {"code": "abc"}, "problems": [{"field": "code", "message": "code does not match the required format"}], "validator": "regex(code, ^[A-Z]+$)"},
+            {"data": {"code": "abcdef"}, "problems": [{"field": "code", "message": "code must be at most 5 characters"}, {"field": "code", "message": "code does not match the required format"}]},
+            {"data": {"size": 0}, "problems": [{"field": "size", "message": "size must be at least 1"}], "validator": "min(size, 1)"},
+            {"data": {"size": 11}, "problems": [{"field": "size", "message": "size must be at most 10"}], "validator": "max(size, 10)"},
+            {"data": {"size": "x"}, "problems": [{"field": "size", "message": "size must be an integer"}], "validator": "integer(size)"},
+            {"data": {"colour": "blue"}, "problems": [{"field": "colour", "message": "colour must be one of [\"red\",\"green\"]"}], "validator": "in_list(colour, [red, green])"}
+          ]},
+          "then": {"each_row": "read reports exactly the row's problems, and where the row names a Validator rule, that rule run on the same data gives the identical message"}
+        }
+      ]
+    },
+    {
+      "id": "shapes-swagger",
+      "adr": "ADR-0124",
+      "rule": "A route with a shape shows that shape as its request body in the OpenAPI document with nothing more written: a $ref to a component schema named after the shape, nested shapes as their own components, lists as arrays, constraints as their JSON Schema keywords, required fields listed in declaration order, and additionalProperties false on a shape that refuses unknown fields.",
+      "why": "The shape already says what the body looks like, so writing it again in a Swagger decorator would be a second copy that drifts.",
+      "cases": [
+        {
+          "id": "SHP-24",
+          "name": "swagger shows the shape as the request body with nothing more written",
+          "given": {"routes": ["POST /shapes/orders accepts OrderIn", "POST /shapes/strict accepts StrictIn"], "no_swagger_decorators": true},
+          "then": {
+            "request_bodies": {
+              "/shapes/orders": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/OrderIn"}}}},
+              "/shapes/strict": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/StrictIn"}}}}
+            },
+            "components": {
+              "OrderIn": {"type": "object", "properties": {
+                "customer": {"type": "string", "maxLength": 80},
+                "placed": {"type": "string", "format": "date-time"},
+                "lines": {"type": "array", "items": {"$ref": "#/components/schemas/LineIn"}},
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "address": {"$ref": "#/components/schemas/AddressIn"},
+                "note": {"type": "string"},
+                "priority": {"type": "integer", "enum": [1, 2, 3, 4, 5]}
+              }, "required": ["customer", "lines"]},
+              "LineIn": {"type": "object", "properties": {
+                "product": {"type": "string"},
+                "quantity": {"type": "integer", "minimum": 1},
+                "price": {"type": "number", "minimum": 0},
+                "gift": {"type": "boolean"}
+              }, "required": ["product", "quantity"]},
+              "AddressIn": {"type": "object", "properties": {
+                "street": {"type": "string"},
+                "city": {"type": "string"}
+              }, "required": ["street", "city"]},
+              "StrictIn": {"type": "object", "properties": {
+                "name": {"type": "string"},
+                "address": {"$ref": "#/components/schemas/AddressIn"}
+              }, "required": ["name"], "additionalProperties": false}
+            },
+            "compare": "each request body and each component equals the expected object exactly (key order aside; the required list in declaration order)"
+          }
+        }
+      ]
+    }
+  ]
+}
