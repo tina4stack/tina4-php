@@ -231,8 +231,14 @@ class Validator
     }
 
     /**
-     * Check that a field matches a regular expression.
+     * Checks that the whole of a field matches a regular expression.
      *
+     * The pattern must match from the first character to the last: '/abc/'
+     * refuses "xabc" and "abcx", and '/a|b/' takes only "a" or "b". To allow a
+     * match anywhere in the value, write '#.*abc.*#'.
+     *
+     * @param string $field   The field to check.
+     * @param string $pattern A full PCRE pattern with delimiters.
      * @return $this
      */
     public function regex(string $field, string $pattern): self
@@ -241,7 +247,7 @@ class Validator
         if ($value === null) {
             return $this;
         }
-        if (!is_string($value) || !preg_match($pattern, $value)) {
+        if (!is_string($value) || !RegexMatch::whole($pattern, $value)) {
             $this->validationErrors[] = [
                 'field' => $field,
                 'message' => "{$field} does not match the required format",
