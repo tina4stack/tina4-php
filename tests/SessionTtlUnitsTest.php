@@ -160,6 +160,29 @@ class SessionTtlUnitsTest extends TestCase
     }
 
     /**
+     * Seconds memcached's own clock runs ahead of this host's (negative: behind).
+     *
+     * Past 30 days a TTL goes to memcached as an absolute unix time, read
+     * against the SERVER's clock. memcached keeps its own "now" (start time +
+     * a monotonic timer), which drifts from the wall clock: measured 219-292s
+     * on the Windows lab, 3s on a CI runner. The handler stamps the expiry on
+     * the server's clock, so no assertion depends on this; it is read only to
+     * name the cause when the lifetime check fails.
+     */
+    private function serverClockSkew(): int
+    {
+        $sock = fsockopen($this->host, $this->port, $errNo, $errStr, 3);
+        fwrite($sock, "stats\r\n");
+        $stats = '';
+        while (($line = fgets($sock)) !== false && trim($line) !== 'END') {
+            $stats .= $line;
+        }
+        fclose($sock);
+        $this->assertSame(1, preg_match('/STAT time (\d+)/', $stats, $matches), 'memcached reported no STAT time');
+        return (int)$matches[1] - time();
+    }
+
+    /**
      * A ttl past 30 days must still mean "that many SECONDS from now".
      *
      * This is the headline gate. Before the fix the record vanished the instant
@@ -169,37 +192,12 @@ class SessionTtlUnitsTest extends TestCase
      * to 2592000 also survives the round-trip, so a survival-only assertion
      * cannot tell the two apart - but a clamp silently turns the 60-day session
      * the operator asked for into a 30-day one. Asking the server for the
-     * remaining ttl makes that visible.
+     * remaining ttl makes that visible. The expiry is stamped on the server's
+     * clock, so the reported lifetime is the ttl whatever the clock skew.
      */
-    /**
-     * Past 30 days a TTL goes to memcached as an absolute unix time, read
-     * against the SERVER's clock. memcached keeps its own "now" (start time +
-     * a monotonic timer), so when the host clock is stepped after it started
-     * (a container VM resuming) the two disagree: measured 219-292s on the
-     * Windows lab. The remaining-TTL check then measures the drift, not the
-     * handler, so the case says so instead of failing.
-     */
-    private function requireServerClockInSync(): void
-    {
-        $sock = fsockopen($this->host, $this->port, $errNo, $errStr, 3);
-        fwrite($sock, "stats\r\n");
-        $stats = '';
-        while (($line = fgets($sock)) !== false && trim($line) !== 'END') {
-            $stats .= $line;
-        }
-        fclose($sock);
-        if (preg_match('/STAT time (\d+)/', $stats, $matches) === 1 && abs((int) $matches[1] - time()) > 2) {
-            $this->markTestSkipped(
-                '[needs:memcached-clock-in-sync] the memcached server clock is ' . ((int) $matches[1] - time())
-                . 's off this host, so an absolute exptime cannot be checked against it'
-            );
-        }
-    }
-
     #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testSessionTtlAboveTheMemcachedThirtyDayBoundarySurvives(): void
     {
-        $this->requireServerClockInSync();
         foreach ([self::MAX_RELATIVE_EXPTIME + 1, 5184000] as $overTheBoundary) {
             $sessionId = $this->newSessionId('over');
             $this->handler->write($sessionId, ['seeded' => true], $overTheBoundary);
@@ -218,12 +216,14 @@ class SessionTtlUnitsTest extends TestCase
             );
 
             $remaining = $this->rawRemainingTtl($this->storedKey($sessionId));
-            $this->assertLessThan(
-                60,
-                abs($remaining - $overTheBoundary),
-                "asked for a {$overTheBoundary}s session; the server says {$remaining}s remain. "
-                . 'A clamp to the 30-day ceiling silently shortens a lifetime the operator '
-                . 'explicitly asked to be longer.'
+            $skew = $this->serverClockSkew();
+            $this->assertTrue(
+                $remaining <= $overTheBoundary && $remaining >= $overTheBoundary - 2,
+                "asked for a {$overTheBoundary}s session; the server says {$remaining}s remain "
+                . '(expected at most 2s less). A clamp to the 30-day ceiling silently shortens a '
+                . 'lifetime the operator explicitly asked to be longer; '
+                . ($overTheBoundary - $skew) . "s would mean the expiry was stamped from this "
+                . 'host\'s clock, which is ' . (-$skew) . "s off the server's."
             );
         }
     }
