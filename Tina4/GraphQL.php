@@ -344,6 +344,11 @@ class GraphQL
 
         $resolvers = ($op['operation'] === 'query') ? $this->queries : $this->mutations;
 
+        $invalid = $this->validateOperation($op['selections'], $resolvers, $fragments);
+        if (!empty($invalid)) {
+            return ['data' => null, 'errors' => $invalid];
+        }
+
         // Apply variable defaults
         foreach ($op['variables'] ?? [] as $vdef) {
             if (!isset($variables[$vdef['name']]) && $vdef['default'] !== null) {
@@ -558,6 +563,152 @@ class GraphQL
         return $count;
     }
 
+    /**
+     * Check an operation's selections against the schema; the root fields are its resolvers.
+     *
+     * @param array<int, array<string, mixed>>    $selections
+     * @param array<string, array<string, mixed>> $resolvers
+     * @param array<string, array<string, mixed>> $fragments
+     * @return array<int, array{message: string}>
+     */
+    private function validateOperation(array $selections, array $resolvers, array $fragments): array
+    {
+        $rootFields = [];
+        foreach ($resolvers as $rootName => $config) {
+            $rootFields[$rootName] = $config['type'] ?? null;
+        }
+        return $this->validateSelections($selections, $rootFields, null, $fragments, 1);
+    }
+
+    /**
+     * Check every selection against the type it is made on, before any resolver runs.
+     *
+     * Two rules from the GraphQL spec (5.3.1 and 5.3.3). Together they keep a
+     * response to the fields the schema declares, whatever the resolver returns:
+     *
+     *  - a field must be declared on its type. A resolver may return whole rows
+     *    (`SELECT *`), and a client could otherwise name any column a row holds,
+     *    a password hash the type leaves out included;
+     *  - a field whose type is an object type needs a selection set. Without one
+     *    the resolver's value was sent whole, every column included.
+     *
+     * $fields maps the names declared on $typeName to their types. The root passes
+     * its queries or mutations with $typeName null, and an unknown root field is
+     * not an error here (it resolves to null, as before). A type the schema does
+     * not declare is not checked, and a field with a type resolver registered for
+     * it counts as declared.
+     *
+     * @param array<int, array<string, mixed>>    $selections
+     * @param array<string, mixed>                $fields
+     * @param array<string, array<string, mixed>> $fragments
+     * @return array<int, array{message: string}>
+     */
+    private function validateSelections(array $selections, array $fields, ?string $typeName,
+                                        array $fragments, int $depth): array
+    {
+        $depthCap = $this->maxDepth > 0 ? $this->maxDepth : 1000;
+        if ($depth > $depthCap) {
+            return [];
+        }
+        $errors = [];
+        foreach ($selections as $sel) {
+            $kind = $sel['kind'] ?? 'field';
+            $found = ($kind === 'fragment_spread' || $kind === 'inline_fragment')
+                ? $this->validateFragment($sel, $fields, $typeName, $fragments, $depth)
+                : $this->validateField($sel, $fields, $typeName, $fragments, $depth);
+            $errors = array_merge($errors, $found);
+        }
+        return $errors;
+    }
+
+    /**
+     * Check a fragment's selections against its type condition, or the enclosing type.
+     *
+     * @param array<string, mixed>                $sel
+     * @param array<string, mixed>                $fields
+     * @param array<string, array<string, mixed>> $fragments
+     * @return array<int, array{message: string}>
+     */
+    private function validateFragment(array $sel, array $fields, ?string $typeName, array $fragments, int $depth): array
+    {
+        if ($sel['kind'] === 'fragment_spread') {
+            $frag = $fragments[$sel['name']] ?? null;
+            if ($frag === null) {
+                return []; // the executor reports the missing fragment
+            }
+            $on = $frag['on'] ?? null;
+            $sub = $frag['selections'];
+        } else {
+            $on = $sel['on'] ?? null;
+            $sub = $sel['selections'] ?? [];
+        }
+        if ($typeName !== null && $on !== null && isset($this->types[$on])) {
+            return $this->validateSelections($sub, $this->types[$on], $on, $fragments, $depth + 1);
+        }
+        return $this->validateSelections($sub, $fields, $typeName, $fragments, $depth + 1);
+    }
+
+    /**
+     * Check one field: declared on its type, with a selection set when its type is an object type.
+     *
+     * @param array<string, mixed>                $sel
+     * @param array<string, mixed>                $fields
+     * @param array<string, array<string, mixed>> $fragments
+     * @return array<int, array{message: string}>
+     */
+    private function validateField(array $sel, array $fields, ?string $typeName, array $fragments, int $depth): array
+    {
+        $name = $sel['name'];
+        if ($name === '__typename') {
+            return [];
+        }
+        if (!array_key_exists($name, $fields)) {
+            if ($typeName === null || isset($this->fieldResolvers[$typeName][$name])) {
+                return [];
+            }
+            return [['message' => "Cannot query field \"{$name}\" on type \"{$typeName}\"."]];
+        }
+        $declared = $fields[$name];
+        if (is_array($declared)) {
+            $declared = $declared['type'] ?? null;
+        }
+        $declared = (string) $declared;
+        $child = str_replace(['!', '[', ']'], '', $declared);
+        if (!isset($this->types[$child])) {
+            return [];
+        }
+        if (empty($sel['selections'])) {
+            return [['message' => "Field \"{$name}\" of type \"{$declared}\" must have a selection of subfields."]];
+        }
+        return $this->validateSelections($sel['selections'], $this->types[$child], $child, $fragments, $depth + 1);
+    }
+
+    /**
+     * The value a selection set is applied to.
+     *
+     * A resolver may return what the framework's own calls return. A
+     * DatabaseResult (`$db->fetch(...)`) and a ModelCollection (`all()`,
+     * `where()`) are objects, not arrays, so the selection set was applied to the
+     * result object itself: every selected field came back null, and a list field
+     * came back as one object. A result is now its rows and a collection its
+     * records. An ORM record becomes its toDict(), so a snake_case column the
+     * model holds as a camelCase property (`secret_note` / `$secretNote`) answers
+     * by the name the type declares; read as a property it was null.
+     */
+    private static function selectable(mixed $value): mixed
+    {
+        if ($value instanceof Database\DatabaseResult) {
+            return $value->toArray();
+        }
+        if ($value instanceof ModelCollection) {
+            return array_map(static fn (mixed $model): mixed => self::selectable($model), $value->toArray());
+        }
+        if ($value instanceof ORM) {
+            return $value->toDict();
+        }
+        return $value;
+    }
+
     private function resolveSelectionsInto(array $selections, array $resolvers, mixed $parent,
                                            array $variables, array $fragments, array &$target,
                                            array $context = [], int $depth = 1): array
@@ -648,6 +799,7 @@ class GraphQL
             }
         }
 
+        $value = self::selectable($value);
         if (empty($sel['selections'])) {
             return [$value, $errors];
         }
@@ -657,7 +809,7 @@ class GraphQL
             foreach ($value as $item) {
                 $obj = [];
                 $errs = $this->resolveSelectionsInto(
-                    $sel['selections'], [], $item, $variables, $fragments, $obj, $context, $depth + 1
+                    $sel['selections'], [], self::selectable($item), $variables, $fragments, $obj, $context, $depth + 1
                 );
                 $errors = array_merge($errors, $errs);
                 $result[] = $obj;
