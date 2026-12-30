@@ -31,6 +31,12 @@ last, as tina4-python does, and the built-in GraphQL route can be secured with
 - [x] The built-in GraphQL route passed resolvers no context
 
 ## Commits
-- (filled at commit)
+- 7edabf99  router: let the last of secure() and noAuth() decide a route's auth
+- 6b2fe59c  docs: use the built-in GraphQL route and its real API
+- PR https://github.com/tina4stack/tina4-php/pull/514
 
-## Status: In Progress
+## Verification
+- Local full suite, WSL Ubuntu, PHP 8.4.28, no services: HEAD 8313 tests vs base 8295; the same 7 failures and the same skips on both (service/CLI absences on that box), so nothing new fails
+- CI on the PR is the proof (zero skips per job)
+
+## Status: In Progress (CI)
