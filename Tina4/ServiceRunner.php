@@ -497,21 +497,24 @@ class ServiceRunner
      *
      * @param string $name Service name
      * @param int $lastRun Timestamp of last run
-     * @return object
+     * @return ServiceContext The context; its `running` reads the stop state live
      */
-    public static function createContext(string $name, int $lastRun = 0): object
+    public static function createContext(string $name, int $lastRun = 0): ServiceContext
     {
-        return (object)[
-            'running' => true,
-            'lastRun' => $lastRun,
-            'logger' => new class {
+        // `running` is live (stop file or shutdown flag), so a daemon handler
+        // looping on it ends when the service is stopped. It used to be a
+        // plain `true` that nothing ever changed.
+        return new ServiceContext(
+            $name,
+            $lastRun,
+            new class {
                 public function debug(string $msg, array $ctx = []): void { Log::debug($msg, $ctx); }
                 public function info(string $msg, array $ctx = []): void { Log::info($msg, $ctx); }
                 public function warning(string $msg, array $ctx = []): void { Log::warning($msg, $ctx); }
                 public function error(string $msg, array $ctx = []): void { Log::error($msg, $ctx); }
             },
-            'name' => $name,
-        ];
+            static fn(): bool => self::shouldStop($name),
+        );
     }
 
     /**
