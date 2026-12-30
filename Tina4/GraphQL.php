@@ -190,8 +190,16 @@ class GraphQL
      * "/graphql"). Idempotent at the env level — call once after schema setup.
      *
      * Body shape: {"query": "...", "variables": {...}, "operationName": "..."}
+     *
+     * The route is public. Chain ->secure() on the route this returns to
+     * require a token: $gql->register()->secure(). Resolvers get the request
+     * as $context['request'], so a secured route's verified token payload is
+     * $context['request']->user.
+     *
+     * @param string|null $endpoint The path; null or '' reads TINA4_GRAPHQL_ENDPOINT
+     * @return Router The registered POST route, for chaining ->secure() and the other modifiers
      */
-    public function register(?string $endpoint = null): void
+    public function register(?string $endpoint = null): Router
     {
         if ($endpoint === null || $endpoint === '') {
             $envPath = DotEnv::getEnv('TINA4_GRAPHQL_ENDPOINT');
@@ -202,14 +210,17 @@ class GraphQL
         }
 
         $self = $this;
-        Router::post($endpoint, function (Request $request, Response $response) use ($self) {
+        return Router::post($endpoint, function (Request $request, Response $response) use ($self) {
             // F4 (CSRF): require an application/json content-type. A browser can
             // only send a cross-site POST with text/plain, form-urlencoded or
             // multipart bodies without a CORS preflight; demanding JSON forces
             // the preflight (and its same-origin/allow-list check) for any
             // cross-site caller, so a forged form cannot drive a mutation.
             // Same-origin XHR/fetch and server clients set application/json.
-            if (!str_contains(strtolower($request->contentType), 'application/json')) {
+            // The MEDIA TYPE (the part before any ';', any case) must be
+            // application/json; a value that only mentions it elsewhere is
+            // read by a browser as its leading type.
+            if (Request::mediaType($request->contentType) !== 'application/json') {
                 return $response->json(['data' => null, 'errors' => [[
                     'message' => 'GraphQL requires a Content-Type of application/json',
                 ]]], 415);
@@ -223,7 +234,7 @@ class GraphQL
             }
             $query = (string) ($body['query'] ?? '');
             $vars = is_array($body['variables'] ?? null) ? $body['variables'] : null;
-            $result = $self->execute($query, $vars);
+            $result = $self->execute($query, $vars, ['request' => $request]);
             return $response->json($result);
         })->noAuth();
     }
