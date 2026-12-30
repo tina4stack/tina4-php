@@ -475,12 +475,16 @@ class Router
     /**
      * Mark the last registered route as secure (requires valid JWT).
      *
+     * ->secure() and ->noAuth() set one auth state: whichever is called last
+     * decides, so ->noAuth()->secure() needs a token on any method.
+     *
      * @return $this
      */
     public function secure(): self
     {
         foreach (self::$lastRouteTargets as [$m, $i]) {
             self::$routes[$m][$i]['secure'] = true;
+            self::$routes[$m][$i]['noAuth'] = false;
         }
         return $this;
     }
@@ -491,14 +495,19 @@ class Router
      * Write routes require a valid Bearer JWT by default. Call noAuth() to
      * mark the route as publicly accessible without a token. A ->role() or
      * ->can() guard on the same route still applies and still needs a token,
-     * in either order.
+     * in either order. ->noAuth() and ->secure() set one auth state: whichever
+     * is called last decides, so ->secure()->noAuth() is public on any method.
      *
      * @return $this
      */
     public function noAuth(): self
     {
         foreach (self::$lastRouteTargets as [$m, $i]) {
-            self::$routes[$m][$i]['noAuth'] = true;
+            $route = &self::$routes[$m][$i];
+            $route['noAuth'] = true;
+            // A role or permission guard keeps the route secured.
+            $route['secure'] = !empty($route['roles']) || !empty($route['perms']);
+            unset($route);
         }
         return $this;
     }
