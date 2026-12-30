@@ -130,6 +130,21 @@ final class Tcp
         }
     }
 
+    /**
+     * Close this process's copy of every service socket, firing no callbacks.
+     *
+     * For a forked request child, which inherits the listeners and the client
+     * connections but owns none of them.
+     *
+     * @return void
+     */
+    public static function releaseInheritedAll(): void
+    {
+        foreach (self::$services as $service) {
+            $service->releaseInherited();
+        }
+    }
+
     /** Drain and release every service's connections (shutdown drain step). */
     public static function drainAll(): void
     {
