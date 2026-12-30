@@ -136,8 +136,14 @@ class Validator
     }
 
     /**
-     * Check that a field is an integer (or can be parsed as one).
+     * Check that a field is a whole number, by the shapes conversion table.
      *
+     * A whole JSON number, or plain decimal digits with an optional sign, held
+     * to +/-9007199254740991 (ShapeConvert::whole, ADR-0124). true, 1.5,
+     * "0x1A", "1_000", "1e3" and digits with a blank round them are refused;
+     * past the range the message is "<field> must be at most 9007199254740991".
+     *
+     * @param string $field The field to check
      * @return $this
      */
     public function integer(string $field): self
@@ -146,10 +152,11 @@ class Validator
         if ($value === null) {
             return $this;
         }
-        if (filter_var($value, FILTER_VALIDATE_INT) === false && !is_int($value)) {
+        [$ok, $problem] = ShapeConvert::whole($value);
+        if (!$ok) {
             $this->validationErrors[] = [
                 'field' => $field,
-                'message' => "{$field} must be an integer",
+                'message' => "{$field} {$problem}",
             ];
         }
         return $this;
