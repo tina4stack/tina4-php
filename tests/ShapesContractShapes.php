@@ -77,6 +77,13 @@ class CharsIn extends Shape
     ];
 }
 
+class PatternIn extends Shape
+{
+    public array $fields = [
+        'code' => ['type' => 'string', 'pattern' => '/AB|CD/'],
+    ];
+}
+
 class DeepIn extends Shape
 {
     public array $fields = [

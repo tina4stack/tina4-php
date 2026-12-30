@@ -18,6 +18,7 @@ use ShapesContract\FormIn;
 use ShapesContract\FormRequiredIn;
 use ShapesContract\LineIn;
 use ShapesContract\OrderIn;
+use ShapesContract\PatternIn;
 use ShapesContract\RulesIn;
 use ShapesContract\StrictIn;
 use ShapesContract\ValueDate;
@@ -77,6 +78,7 @@ class ShapesContractTest extends TestCase
     private const SHAPES = [
         'LineIn' => LineIn::class, 'AddressIn' => AddressIn::class, 'OrderIn' => OrderIn::class,
         'StrictIn' => StrictIn::class, 'RulesIn' => RulesIn::class, 'CharsIn' => CharsIn::class,
+        'PatternIn' => PatternIn::class,
         'DeepIn' => DeepIn::class, 'FormIn' => FormIn::class, 'FormRequiredIn' => FormRequiredIn::class,
         'ValueWhole' => ValueWhole::class, 'ValueNumber' => ValueNumber::class,
         'ValueYesNo' => ValueYesNo::class, 'ValueDate' => ValueDate::class, 'ValueText' => ValueText::class,
@@ -389,6 +391,23 @@ class ShapesContractTest extends TestCase
                 $edge
             );
         }
+    }
+
+    public function testAPatternMatchesTheWholeTextNotAPartOfIt(): void
+    {
+        $this->expectRows('SHP-28', PatternIn::class);
+        $checked = 0;
+        foreach (self::$then['SHP-28']['given']['rows'] as $row) {
+            $this->assertSame('regex(code, AB|CD)', $row['validator']);
+            $validator = (new Validator($row['data']))->regex('code', '/AB|CD/');
+            $this->assertSame(
+                array_column($row['problems'] ?? [], 'message'),
+                array_column($validator->errors(), 'message'),
+                json_encode($row['data'])
+            );
+            $checked++;
+        }
+        $this->assertSame(6, $checked);
     }
 
     // ── AC-11: the Validator's words ────────────────────────────────────

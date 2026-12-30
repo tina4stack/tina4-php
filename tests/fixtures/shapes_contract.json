@@ -100,7 +100,13 @@
     "    0. The check must be iterative, so it cannot itself exhaust the stack",
     "    (SHP-14);",
     "  - a root that is not an object - a list, null, text, a number - is one",
-    "    problem on the field `data` (SHP-12).",
+    "    problem on the field `data` (SHP-12);",
+    "  - a text field's regex must match the WHOLE text, from the first",
+    "    character to the last, as Python's re.fullmatch does: \"AB|CD\" takes",
+    "    \"AB\" and \"CD\" and refuses \"xAB\", \"ABx\", \"ABCD\" and \"AB\" with a",
+    "    trailing newline. The Validator's regex rule answers the same (owner,",
+    "    2026-12-30, SHP-28). The neutral form writes the pattern bare; PHP",
+    "    declares it with delimiters, '/AB|CD/'.",
     "",
     "Messages (AC-11) use the Validator's existing words wherever it has them",
     "(feature 19, validation_contract.json, VALID-TWO-MESSAGES). The kinds it",
@@ -216,6 +222,11 @@
     "CharsIn": {
       "fields": [
         {"name": "word", "kind": "text", "max_length": 4}
+      ]
+    },
+    "PatternIn": {
+      "fields": [
+        {"name": "code", "kind": "text", "regex": "AB|CD"}
       ]
     },
     "DeepIn": {
@@ -462,7 +473,7 @@
     {
       "id": "shapes-conversion-table",
       "adr": "ADR-0124",
-      "rule": "One conversion table decides what counts as a whole number, a number, a yes/no, a date and text, and all four frameworks give the same answer for every row. Lengths count characters (Unicode code points).",
+      "rule": "One conversion table decides what counts as a whole number, a number, a yes/no, a date and text, and all four frameworks give the same answer for every row. Lengths count characters (Unicode code points), and a pattern must match the whole text.",
       "why": "The four Validator.integer checks disagreed on 5 of 13 values tried on 2026-12-30 (1.5, true, 0x1A, 1_000, 1e3). Shapes start from one table so they agree from the first day. The table is strict on whole numbers (owner decision 3).",
       "cases": [
         {
@@ -676,6 +687,19 @@
             ]
           },
           "then": {"each_row": "\"on\" comes back as the boolean true; every refused row reports exactly the problem. Owner, 2026-12-30: a ticked HTML checkbox with no value sends \"on\"; an unticked one sends nothing, which is a field left out. Empty text is not a yes/no."}
+        },
+        {
+          "id": "SHP-28",
+          "name": "a pattern matches the whole text not a part of it",
+          "given": {"shape": "PatternIn", "rows": [
+            {"data": {"code": "AB"}, "clean": {"code": "AB"}, "validator": "regex(code, AB|CD)"},
+            {"data": {"code": "CD"}, "clean": {"code": "CD"}, "validator": "regex(code, AB|CD)"},
+            {"data": {"code": "xAB"}, "problems": [{"field": "code", "message": "code does not match the required format"}], "validator": "regex(code, AB|CD)"},
+            {"data": {"code": "ABx"}, "problems": [{"field": "code", "message": "code does not match the required format"}], "validator": "regex(code, AB|CD)"},
+            {"data": {"code": "ABCD"}, "problems": [{"field": "code", "message": "code does not match the required format"}], "validator": "regex(code, AB|CD)"},
+            {"data": {"code": "AB\n"}, "problems": [{"field": "code", "message": "code does not match the required format"}], "validator": "regex(code, AB|CD)"}
+          ]},
+          "then": {"each_row": "read reports exactly the row's problems, or comes back clean; the Validator's regex rule on the same data gives the same answer (no errors for a clean row, the identical message for a refused one). Owner, 2026-12-30: a pattern matches the whole text. Measured before: Python took ABx, ABCD and AB with a trailing newline (re.match anchors only the start); PHP, Ruby and Node took all four refused rows."}
         }
       ]
     },

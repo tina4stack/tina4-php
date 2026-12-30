@@ -207,7 +207,8 @@ final class ShapeReader
         if ($field['maxLength'] !== null && $length > $field['maxLength']) {
             $tails[] = "must be at most {$field['maxLength']} characters";
         }
-        if ($field['pattern'] !== null && preg_match($field['pattern'], $value) !== 1) {
+        // The whole text must match the pattern, not a part of it (SHP-28).
+        if ($field['pattern'] !== null && !RegexMatch::whole($field['pattern'], $value)) {
             $tails[] = 'does not match the required format';
         }
         return $tails;
