@@ -268,12 +268,43 @@ class MemcachedSessionHandler
      * would silently shorten a lifetime the operator explicitly asked to be
      * longer, which is the same class of lie in the other direction.
      *
+     * The absolute stamp is anchored on the SERVER's clock, never this host's:
+     * memcached judges it against its own "now" (start time plus a monotonic
+     * tick), which drifts from the wall clock - measured 3s behind on a CI
+     * runner and 118-124s on Docker Desktop. See serverNow().
+     *
      * @param int $ttl Lifetime in seconds
      * @return int The value to put in the exptime field
      */
     private function expTime(int $ttl): int
     {
-        return $ttl > self::MAX_RELATIVE_EXPTIME ? time() + $ttl : $ttl;
+        return $ttl > self::MAX_RELATIVE_EXPTIME ? $this->serverNow() + $ttl : $ttl;
+    }
+
+    /** Set once the server ANSWERS `stats` without a clock (a proxy). */
+    private bool $serverHasNoClock = false;
+
+    /**
+     * memcached's own "now": `stats` -> `STAT time <unix seconds>`.
+     *
+     * Read on every write that needs an absolute exptime (a slow server clock
+     * drifts away from any offset measured once); a write at or below 30 days
+     * never pays for it. A server that answers without a time falls back to
+     * this host's clock and is not asked again. A transport failure throws, as
+     * every session command does.
+     *
+     * @return int memcached's unix time
+     */
+    private function serverNow(): int
+    {
+        if (!$this->serverHasNoClock) {
+            $reply = $this->command("stats\r\n", ["END\r\n", "ERROR\r\n"]);
+            if (preg_match('/^STAT time (\d+)\r?$/m', $reply, $m) === 1) {
+                return (int)$m[1];
+            }
+            $this->serverHasNoClock = true;
+        }
+        return time();
     }
 
     /**

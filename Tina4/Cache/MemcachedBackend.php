@@ -117,8 +117,20 @@ class MemcachedBackend extends CacheBackend
         return $this->prefix . $this->generation() . ':' . hash('sha256', $key);
     }
 
-    private function command(string $payload, string $terminator): string
+    /**
+     * @param string|string[] $terminator Read until the reply holds any of these
+     */
+    private function command(string $payload, string|array $terminator): string
     {
+        $terminators = (array)$terminator;
+        $complete = static function (string $buf) use ($terminators): bool {
+            foreach ($terminators as $t) {
+                if (str_contains($buf, $t)) {
+                    return true;
+                }
+            }
+            return false;
+        };
         try {
             $sock = @fsockopen($this->host, $this->port, $errno, $errstr, 5);
             if (!$sock) {
@@ -127,7 +139,7 @@ class MemcachedBackend extends CacheBackend
             stream_set_timeout($sock, 5);
             fwrite($sock, $payload);
             $buf = '';
-            while (!str_contains($buf, $terminator)) {
+            while (!$complete($buf)) {
                 $chunk = fread($sock, 4096);
                 if ($chunk === false || $chunk === '') {
                     break;
@@ -181,24 +193,66 @@ class MemcachedBackend extends CacheBackend
      * operator explicitly configured, which is the same class of
      * silent-wrong-answer as the bug it would be replacing.
      *
-     * @param  int $ttl Lifetime in seconds; 0 or less means "never expires"
+     * The absolute stamp is $serverNow + $ttl on memcached's OWN clock (see
+     * serverNow()). memcached judges an absolute exptime against its own "now"
+     * - its start time plus a monotonic tick - which falls behind the wall
+     * clock whenever its VM pauses or its monotonic clock runs slow: measured
+     * 3s behind on a CI runner and 118-124s on Docker Desktop. Stamping from
+     * THIS host's clock moved every long entry's death by that skew; a server a
+     * day behind kept a 60-day entry for 61 days.
+     *
+     * @param  int $ttl       Lifetime in seconds; 0 or less means "never expires"
+     * @param  int $serverNow memcached's own unix time, the anchor for an absolute stamp
      * @return int The exptime field to send to memcached
      */
-    private static function exptime(int $ttl): int
+    private static function exptime(int $ttl, int $serverNow): int
     {
         if ($ttl <= 0) {
             return 0;
         }
         if ($ttl > self::MAX_RELATIVE_EXPTIME) {
-            return time() + $ttl;
+            return $serverNow + $ttl;
         }
         return $ttl;
+    }
+
+    /** Set once the server ANSWERS `stats` without a clock (a proxy). */
+    private bool $serverHasNoClock = false;
+
+    /**
+     * memcached's own "now": `stats` -> `STAT time <unix seconds>`.
+     *
+     * Read on every write that needs an absolute exptime, never cached: a
+     * server whose clock runs slow drifts away from any offset measured once.
+     * A write at or below 30 days never pays for it. A server that answers
+     * without a time (a proxy that does not forward `stats`) falls back to this
+     * host's clock and is not asked again; an unreachable one falls back for
+     * that write only.
+     */
+    private function serverNow(): int
+    {
+        if (!$this->serverHasNoClock) {
+            $reply = $this->command("stats\r\n", ["END\r\n", "ERROR\r\n"]);
+            if (preg_match('/^STAT time (\d+)\r?$/m', $reply, $m) === 1) {
+                return (int)$m[1];
+            }
+            if ($reply !== '') {
+                $this->serverHasNoClock = true;
+            }
+        }
+        return time();
+    }
+
+    /** The exptime field for $ttl, anchored on the server's clock when it must be absolute. */
+    private function exptimeFor(int $ttl): int
+    {
+        return self::exptime($ttl, $ttl > self::MAX_RELATIVE_EXPTIME ? $this->serverNow() : 0);
     }
 
     public function set(string $key, mixed $value, int $ttl): void
     {
         $data = json_encode($value);
-        $exptime = self::exptime($ttl);
+        $exptime = $this->exptimeFor($ttl);
         $mcKey = $this->mcKey($key);
         $payload = 'set ' . $mcKey . ' 0 ' . $exptime . ' ' . strlen($data) . "\r\n" . $data . "\r\n";
         $this->command($payload, "\r\n");
@@ -217,7 +271,7 @@ class MemcachedBackend extends CacheBackend
     public function increment(string $key, int $ttl): ?int
     {
         $mcKey = $this->mcKey($key);
-        $exptime = self::exptime(max(1, $ttl));
+        $exptime = $this->exptimeFor(max(1, $ttl));
         for ($attempt = 0; $attempt < 3; $attempt++) {
             $reply = trim($this->command('incr ' . $mcKey . " 1\r\n", "\r\n"));
             if ($reply !== '' && ctype_digit($reply)) {

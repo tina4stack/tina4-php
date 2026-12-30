@@ -140,36 +140,40 @@ class CacheMemcachedExptimeTest extends TestCase
     }
 
     /**
-     * A TTL past 30 days goes to memcached as an ABSOLUTE unix time, so the
-     * server reads it against its OWN clock. memcached derives "now" from its
-     * start time plus a monotonic timer: if the host's wall clock is stepped
-     * after the server started (a container VM resuming, NTP correcting), the
-     * two disagree for the life of the process. MEASURED on the Windows lab:
-     * memcached's `stats time` ran 219s behind the host and this case read
-     * 5184211s for a 5184000s TTL. The backend did nothing wrong; the
-     * environment cannot answer the question, so the case says so.
+     * Right after a write the server reports the ttl, less at most the ticks
+     * between the write and the read-back - never more. Any skew between this
+     * host's clock and the server's lies outside it.
      */
-    private function requireServerClockInSync(): void
+    private const LIFETIME_TOLERANCE = 2;
+
+    /**
+     * memcached's own "now" (`stats` -> `STAT time`), read on our own socket.
+     *
+     * A TTL past 30 days goes to memcached as an ABSOLUTE unix time, judged
+     * against the server's OWN clock - its start time plus a monotonic timer,
+     * which drifts from the wall clock. MEASURED: 219s behind on the Windows
+     * lab, 3s behind on a CI runner. The backend used to stamp the expiry from
+     * THIS host's clock, so the lifetime moved by the skew and this file
+     * skipped whenever the skew passed 2s. The backend now anchors on the
+     * server's clock, so no case here depends on the two agreeing.
+     */
+    private function serverClock(): int
     {
         $stats = $this->memcachedTalk("stats\r\n", "END\r\n");
-        if (preg_match('/STAT time (\d+)/', $stats, $matches) !== 1) {
-            return; // no clock reported: let the assertion speak
-        }
-        $drift = (int) $matches[1] - time();
-        if (abs($drift) > 2) {
-            $this->markTestSkipped(
-                "[needs:memcached-clock-in-sync] the memcached server's clock is {$drift}s off this host's, "
-                . 'so an absolute exptime cannot be checked against it (restart the memcached service to resync)'
-            );
-        }
+        $this->assertSame(
+            1,
+            preg_match('/^STAT time (\d+)\r?$/m', $stats, $matches),
+            'memcached reported no STAT time: ' . substr($stats, 0, 200)
+        );
+        return (int)$matches[1];
     }
 
-    /** The exptime the backend WOULD send for this ttl (a pure function). */
-    private function computedExptime(int $ttl): int
+    /** The exptime the backend WOULD send for this ttl and server clock (a pure function). */
+    private function computedExptime(int $ttl, int $serverNow): int
     {
         return (new ReflectionClass(MemcachedBackend::class))
             ->getMethod('exptime')
-            ->invoke(null, $ttl);
+            ->invoke(null, $ttl, $serverNow);
     }
 
     // -- the rule ------------------------------------------------------------
@@ -208,7 +212,6 @@ class CacheMemcachedExptimeTest extends TestCase
     #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testATtlBeyondTheCliffKeepsItsFullLifetime(): void
     {
-        $this->requireServerClockInSync();
         $backend = $this->backend();
         $key = $this->key('cliff');
 
@@ -219,13 +222,48 @@ class CacheMemcachedExptimeTest extends TestCase
             $remaining,
             'memcached did not report a remaining TTL (needs 1.6+)'
         );
-        $this->assertLessThanOrEqual(
-            60,
-            abs($remaining - self::SIXTY_DAYS),
+        // Stamped on the SERVER's clock, so the server reports the ttl whatever
+        // this host's clock says - no skew is measured first, nothing skips.
+        $skew = $this->serverClock() - time();
+        $this->assertTrue(
+            $remaining <= self::SIXTY_DAYS && $remaining >= self::SIXTY_DAYS - self::LIFETIME_TOLERANCE,
             "the server intends to keep this entry {$remaining}s, not the "
-            . self::SIXTY_DAYS . 's that was asked for. A CLAMP to '
-            . self::THIRTY_DAYS . ' looks like a working cache and silently '
-            . 'discards more than half the lifetime the operator configured.'
+            . self::SIXTY_DAYS . 's that was asked for (at most ' . self::LIFETIME_TOLERANCE
+            . 's less). A CLAMP to ' . self::THIRTY_DAYS . ' looks like a working cache and '
+            . 'silently discards more than half the lifetime the operator configured; '
+            . (self::SIXTY_DAYS - $skew) . "s would mean the expiry was stamped from this "
+            . 'host\'s clock, which is ' . (-$skew) . "s off the server's."
+        );
+    }
+
+    /**
+     * The stamp is serverNow + ttl, on memcached's clock, never this host's.
+     *
+     * Two halves, both checked against what memcached itself reports: the
+     * backend's serverNow() is the server's STAT time read on our own socket
+     * (on a skewed server a host-clock reading is off by the skew), and
+     * exptime() adds the ttl to the anchor it is GIVEN. That anchor is the
+     * server's time a year back - a server a year behind - so a stamp computed
+     * from this host's clock cannot equal it on any machine.
+     */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
+    public function testAnAbsoluteExptimeIsAnchoredOnTheServersClock(): void
+    {
+        $backend = $this->backend();
+        $before = $this->serverClock();
+        $reported = (new ReflectionObject($backend))->getMethod('serverNow')->invoke($backend);
+        $after = $this->serverClock();
+        $this->assertTrue(
+            $reported >= $before && $reported <= $after,
+            "serverNow() returned {$reported}, outside the server's own [{$before}, {$after}] "
+            . '(this host says ' . time() . ')'
+        );
+
+        $yearBehind = $before - 365 * 86400;
+        $this->assertSame(
+            $yearBehind + self::SIXTY_DAYS,
+            $this->computedExptime(self::SIXTY_DAYS, $yearBehind),
+            'the absolute exptime ignored the anchor it was given - it is stamped from some other clock'
         );
     }
 
@@ -244,11 +282,18 @@ class CacheMemcachedExptimeTest extends TestCase
     #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testTheThirtyDayBoundaryItselfStaysRelative(): void
     {
+        $now = $this->serverClock();
         $this->assertSame(
             self::THIRTY_DAYS,
-            $this->computedExptime(self::THIRTY_DAYS),
+            $this->computedExptime(self::THIRTY_DAYS, $now),
             'at EXACTLY the 30-day boundary the ttl was converted to an absolute '
             . 'stamp - the comparison is `>= MAX` where it must be `> MAX`'
+        );
+        $this->assertSame(self::THIRTY_DAYS - 1, $this->computedExptime(self::THIRTY_DAYS - 1, $now));
+        $this->assertSame(
+            $now + self::THIRTY_DAYS + 1,
+            $this->computedExptime(self::THIRTY_DAYS + 1, $now),
+            'just past the boundary the ttl must become the absolute stamp serverNow + ttl'
         );
 
         $backend = $this->backend();
@@ -259,9 +304,8 @@ class CacheMemcachedExptimeTest extends TestCase
         $this->assertSame(['v' => 'exactly thirty days'], $backend->get($key));
         $remaining = $this->serverRemainingTtl($backend, $key);
         $this->assertNotNull($remaining, 'memcached did not report a remaining TTL');
-        $this->assertLessThanOrEqual(
-            60,
-            abs($remaining - self::THIRTY_DAYS),
+        $this->assertTrue(
+            $remaining <= self::THIRTY_DAYS && $remaining >= self::THIRTY_DAYS - self::LIFETIME_TOLERANCE,
             "at exactly " . self::THIRTY_DAYS . "s the server reports {$remaining}s remaining"
         );
     }
