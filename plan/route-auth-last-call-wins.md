@@ -37,6 +37,6 @@ last, as tina4-python does, and the built-in GraphQL route can be secured with
 
 ## Verification
 - Local full suite, WSL Ubuntu, PHP 8.4.28, no services: HEAD 8313 tests vs base 8295; the same 7 failures and the same skips on both (service/CLI absences on that box), so nothing new fails
-- CI on the PR is the proof (zero skips per job)
+- CI run 52718070301 at 0563443c: every job green; `test` ran 8321 tests with `--fail-on-skipped`; php-compat 8.2 / 8.5 / 8.6 / 8.6 ZTS green
 
-## Status: In Progress (CI)
+## Status: Complete (PR open, not merged)
