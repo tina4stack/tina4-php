@@ -2388,18 +2388,22 @@ class Server
      * A child gets a COPY of every open descriptor, and a socket stays open
      * until the LAST copy closes. Two things break if it keeps them:
      *
-     * 1. The LISTENING sockets. The parent closing its copy on SIGTERM does not
-     *    free the port while any child still holds one - the kernel keeps the
-     *    listen queue, so a connection arriving after shutdown is ACCEPTED and
-     *    then RESET instead of getting a clean CONNECTION REFUSED, and the port
-     *    stays bound until the last child exits. Both symptoms were measured on
-     *    the first version of the fork: GracefulShutdownTest saw
-     *    "accepted-then-reset" and reported port 39785 still held after the run.
+     * 1. The LISTENING sockets: the main port, its loopback sibling ([::1] for
+     *    a 127.0.0.1 server), the AI port, and every raw TCP service. The
+     *    parent closing its copy on SIGTERM does not free a port while any
+     *    child still holds one - the kernel keeps the listen queue, so a
+     *    connection arriving after shutdown is ACCEPTED and then RESET instead
+     *    of getting a clean CONNECTION REFUSED, and the port stays bound until
+     *    the last child exits. Both symptoms were measured on the first version
+     *    of the fork: GracefulShutdownTest saw "accepted-then-reset" and
+     *    reported port 39785 still held after the run. The loopback sibling
+     *    and the raw TCP listeners were added after that fix and were missed
+     *    here until GracefulShutdownTest probed them too.
      *
-     * 2. Every OTHER in-flight client. The parent answers and closes those, but
-     *    the peer sees no FIN while this child holds a copy, so an unrelated
-     *    request hangs for as long as this one runs - which is precisely the
-     *    blocking the fork exists to remove.
+     * 2. Every OTHER in-flight client, raw TCP clients included. The parent
+     *    answers and closes those, but the peer sees no FIN while this child
+     *    holds a copy, so an unrelated request hangs for as long as this one
+     *    runs - which is precisely the blocking the fork exists to remove.
      *
      * @param resource $keep The accepted socket this child is answering on.
      */
@@ -2415,12 +2419,8 @@ class Server
             unset($this->clients[$id], $this->buffers[$id]);
         }
 
-        foreach (['socket', 'aiSocket'] as $listener) {
-            if (is_resource($this->{$listener})) {
-                @fclose($this->{$listener});
-            }
-            $this->{$listener} = null;
-        }
+        $this->closeListeners();
+        Tcp::releaseInheritedAll();
     }
 
     /**
