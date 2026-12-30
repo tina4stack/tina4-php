@@ -162,7 +162,7 @@ abstract class ORM implements ResponseData
      *   - maxLength|max_length int — maximum string length
      *   - min              int|float — minimum numeric value
      *   - max              int|float — maximum numeric value
-     *   - pattern          string — full PCRE pattern (with delimiters) the value must match
+     *   - pattern          string — full PCRE pattern (with delimiters) the WHOLE value must match
      *
      * `length` is a DDL sizing hint (see getColumnDefinitions/createTable) and is
      * deliberately NOT a validation rule: a column can be VARCHAR(255) while the
@@ -2157,7 +2157,8 @@ abstract class ORM implements ResponseData
                     $errors[] = "{$name} must be at most {$maxLength} characters";
                 }
 
-                if (isset($rules['pattern']) && !preg_match((string)$rules['pattern'], $value)) {
+                // The whole value must match the pattern, not a part of it.
+                if (isset($rules['pattern']) && !RegexMatch::whole((string)$rules['pattern'], $value)) {
                     $errors[] = "{$name} does not match the required format";
                 }
             }

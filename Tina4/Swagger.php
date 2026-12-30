@@ -370,6 +370,8 @@ class Swagger
         $models = [];
         $usedTags = [];
         $seenIds = [];
+        // Shapes (ADR-0124) a route accepts, and every shape nested in them.
+        $shapes = [];
 
         foreach ($grouped as $pattern => $methods) {
             $openApiPath = self::convertPath($pattern);
@@ -386,7 +388,8 @@ class Swagger
                     $models,
                     $usedTags,
                     $seenIds,
-                    $refSchemas
+                    $refSchemas,
+                    $shapes
                 );
 
                 if (!isset($spec['paths'][$openApiPath])) {
@@ -398,6 +401,9 @@ class Swagger
         }
 
         self::buildComponentSchemas($spec, $models, $refSchemas);
+        foreach ($shapes as $name => $schema) {
+            $spec['components']['schemas'][$name] ??= $schema;
+        }
 
         // Top-level tags[] array (name-only is valid OpenAPI).
         if (!empty($usedTags)) {
@@ -514,6 +520,7 @@ class Swagger
      * @param array<int, string>                   $usedTags   by-ref accumulator
      * @param array<int, string>                   $seenIds    by-ref accumulator
      * @param array<string, bool>                  $refSchemas by-ref accumulator
+     * @param array<string, array<string, mixed>>  $shapes     by-ref accumulator: shape component schemas
      * @return array<string, mixed>
      */
     private static function buildOperation(
@@ -526,7 +533,8 @@ class Swagger
         array &$models,
         array &$usedTags,
         array &$seenIds,
-        array &$refSchemas
+        array &$refSchemas,
+        array &$shapes = []
     ): array {
         $tag = self::inferTag($pattern);
         $operationId = self::uniqueOperationId($method, $pattern, $seenIds);
@@ -593,6 +601,7 @@ class Swagger
             $docMeta['examples'],
             $refSchemas
         );
+        self::shapeRequestBody($operation, $method, $route['accepts'] ?? null, $requestSchemaName, $docMeta['examples'], $shapes);
 
         self::operationModelResponse($operation, $ref, $isModelList);
         self::operationExampleResponses($operation, $docMeta['responses']);
@@ -858,6 +867,35 @@ class Swagger
                 $contentType => $mediaContent,
             ],
         ];
+    }
+
+    /**
+     * A route's shape (ADR-0124) is its whole request body: a $ref to the
+     * shape's component and nothing more written. A registered request schema
+     * still takes precedence.
+     *
+     * @param array<string, mixed>                $operation         by-ref
+     * @param string|null                         $shape             The route's Shape subclass, or null
+     * @param string|null                         $requestSchemaName A registered request schema, or null
+     * @param array<int, mixed>                   $examples
+     * @param array<string, array<string, mixed>> $shapes            by-ref accumulator: shape component schemas
+     */
+    private static function shapeRequestBody(
+        array &$operation,
+        string $method,
+        ?string $shape,
+        ?string $requestSchemaName,
+        array $examples,
+        array &$shapes
+    ): void {
+        if ($shape === null || $requestSchemaName !== null || !in_array($method, ['post', 'put', 'patch'], true)) {
+            return;
+        }
+        $media = ['schema' => ShapeSchema::ref($shape, $shapes)];
+        if (!empty($examples)) {
+            $media['example'] = $examples[0];
+        }
+        $operation['requestBody'] = ['content' => ['application/json' => $media]];
     }
 
     /**
