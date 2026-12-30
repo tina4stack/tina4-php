@@ -218,6 +218,7 @@ class SessionTtlContractTest extends TestCase
     // ~4s instead of 24s, and a single sleep cannot accidentally give one
     // backend more grace than another.
     // ---------------------------------------------------------------------
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testSessionTtlEnvVarExpiresTheRecordOnEveryBackend(): void
     {
         $this->requireEveryService();
@@ -260,6 +261,7 @@ class SessionTtlContractTest extends TestCase
     // Without this, deleting all expiry logic passes case 1 and ships a session
     // store that throws every session away.
     // ---------------------------------------------------------------------
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testSessionTtlEnvVarKeepsALongLivedRecordOnEveryBackend(): void
     {
         $this->requireEveryService();
@@ -297,6 +299,7 @@ class SessionTtlContractTest extends TestCase
     // proven behaviourally by cases 1 and 2 instead of being asserted through
     // the very code under test.
     // ---------------------------------------------------------------------
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testSessionTtlEnvVarReachesTheStoredDeadlineOutOfBand(): void
     {
         $this->requireEveryService();

@@ -515,6 +515,7 @@ class DatabaseDriversTest extends TestCase
         $db->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMSSQLLiveConnection(): void
     {
         if (!self::mssqlClientAvailable()) {
@@ -548,6 +549,7 @@ class DatabaseDriversTest extends TestCase
         $db->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFirebirdLiveConnection(): void
     {
         if (!function_exists('ibase_connect') && !function_exists('fbird_connect')) {
@@ -617,6 +619,7 @@ class DatabaseDriversTest extends TestCase
         $db->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFactoryCreatesMSSQLAdapter(): void
     {
         if (!self::mssqlClientAvailable()) {
@@ -640,6 +643,7 @@ class DatabaseDriversTest extends TestCase
         $db->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFactoryCreatesFirebirdAdapter(): void
     {
         if (!function_exists('ibase_connect') && !function_exists('fbird_connect')) {

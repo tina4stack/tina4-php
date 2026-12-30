@@ -180,6 +180,7 @@ PHP
     }
 
     #[DataProvider('legs')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testExecuteReturnsTheRowsOfEveryStatementThatProducesThem(string $leg): void
     {
         $this->assertExecuteReturnsTheRows($leg);

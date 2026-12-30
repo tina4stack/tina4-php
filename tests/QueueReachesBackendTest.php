@@ -78,6 +78,7 @@ final class QueueReachesBackendTest extends TestCase
     /**
      * If clear() hits the file store, the mongodb jobs survive and size stays 2.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testClearActsOnTheConfiguredBackendNotTheLocalFileStore(): void
     {
         $this->requireMongo();
@@ -96,6 +97,7 @@ final class QueueReachesBackendTest extends TestCase
      * The job is in mongodb and we ask for it by its own id. Getting nothing
      * back means the call went somewhere else.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testPopByIdClaimsTheJobFromTheConfiguredBackend(): void
     {
         $this->requireMongo();

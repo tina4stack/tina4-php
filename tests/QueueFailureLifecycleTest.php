@@ -138,6 +138,7 @@ final class QueueFailureLifecycleTest extends TestCase
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('lifecycleBackends')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAFailedJobUnderMaxRetriesIsRetriedRatherThanDeadLettered(string $backend): void
     {
         $queue = $this->makeQueue($backend);
@@ -175,6 +176,7 @@ final class QueueFailureLifecycleTest extends TestCase
      * object-level check while the backend never heard about it.
      */
     #[\PHPUnit\Framework\Attributes\DataProvider('lifecycleBackends')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAPoppedJobCarriesItsOwnLifecycleMethods(string $backend): void
     {
         $queue = $this->makeQueue($backend);
@@ -208,6 +210,7 @@ final class QueueFailureLifecycleTest extends TestCase
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('lifecycleBackends')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAJobPastMaxRetriesBecomesADeadLetter(string $backend): void
     {
         $queue = $this->makeQueue($backend);
@@ -223,6 +226,7 @@ final class QueueFailureLifecycleTest extends TestCase
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('lifecycleBackends')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testADeadLetterCarriesTheAttemptCountAndTheFailureReason(string $backend): void
     {
         $queue = $this->makeQueue($backend);
@@ -242,6 +246,7 @@ final class QueueFailureLifecycleTest extends TestCase
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('lifecycleBackends')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testACompletedJobNeverAppearsInDeadLetters(string $backend): void
     {
         $queue = $this->makeQueue($backend);
@@ -260,6 +265,7 @@ final class QueueFailureLifecycleTest extends TestCase
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('lifecycleBackends')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testReadingDeadLettersDoesNotConsumeThem(string $backend): void
     {
         $queue = $this->makeQueue($backend);
@@ -281,6 +287,7 @@ final class QueueFailureLifecycleTest extends TestCase
         self::assertSame([1, 1, 1], $counts, "$backend: reading deadLetters() changed the result across reads");
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFailingAJobReachesTheConfiguredBackendAndNotJustLocalMemory(): void
     {
         $this->requireRabbit();
@@ -302,6 +309,7 @@ final class QueueFailureLifecycleTest extends TestCase
         self::assertSame(1, (int)($redelivered['attempts'] ?? -1), 'the attempt count did not survive the broker round-trip');
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testABackendThatCannotEnumerateRetryableFailuresRefusesByName(): void
     {
         $this->requireRabbit();

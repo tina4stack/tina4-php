@@ -74,6 +74,7 @@ class SessionMemcachedTest extends TestCase
         ]);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testWriteThenReadReturnsTheSameSession(): void
     {
         $this->handler->write('sid-basic', self::SESSION, 60);
@@ -85,11 +86,13 @@ class SessionMemcachedTest extends TestCase
      * A miss and a failure must be different outcomes. Collapsing them is how a
      * dead cache silently logs every user out instead of surfacing an outage.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAMissReturnsAnEmptyArrayNotAnError(): void
     {
         $this->assertSame([], $this->handler->read('sid-definitely-not-present'));
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testDestroyRemovesTheSession(): void
     {
         $this->handler->write('sid-destroy', self::SESSION, 60);
@@ -99,12 +102,14 @@ class SessionMemcachedTest extends TestCase
     }
 
     /** Idempotent destroy — logging out twice must not raise. */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testDestroyingAnAbsentSessionIsNotAnError(): void
     {
         $this->handler->destroy('sid-never-existed');
         $this->assertTrue(true);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAWriteOverwritesThePreviousValue(): void
     {
         $this->handler->write('sid-over', ['v' => 1], 60);
@@ -114,6 +119,7 @@ class SessionMemcachedTest extends TestCase
     }
 
     /** Expiry is memcached's own, which is why gc() is a no-op here. */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testTheTtlActuallyExpiresTheSession(): void
     {
         $this->handler->write('sid-ttl', self::SESSION, 1);
@@ -126,6 +132,7 @@ class SessionMemcachedTest extends TestCase
      * Memcached rejects keys over 250 bytes. Truncating would let two different
      * sessions collide on one key — one user reading another's session.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testALongSessionIdIsHashedRatherThanTruncated(): void
     {
         $a = str_repeat('x', 400);
@@ -139,6 +146,7 @@ class SessionMemcachedTest extends TestCase
     }
 
     /** A space is illegal in a memcached key and would be a protocol error. */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testASessionIdContainingASpaceIsStillUsable(): void
     {
         $sid = 'has a space';
@@ -147,6 +155,7 @@ class SessionMemcachedTest extends TestCase
         $this->handler->destroy($sid);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testExistsReflectsWhetherTheSessionIsPresent(): void
     {
         $this->handler->write('sid-exists', self::SESSION, 60);
@@ -161,6 +170,7 @@ class SessionMemcachedTest extends TestCase
      * indistinguishable from "no session yet", silently logging every user out
      * during an outage.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testNegativeAnUnreachableServerThrowsRatherThanReadingEmpty(): void
     {
         $dead = new MemcachedSessionHandler(['host' => '127.0.0.1', 'port' => 59999, 'timeout' => 1]);
@@ -170,6 +180,7 @@ class SessionMemcachedTest extends TestCase
         $dead->read('sid-any');
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testNegativeAnUnreachableServerThrowsOnWriteToo(): void
     {
         $dead = new MemcachedSessionHandler(['host' => '127.0.0.1', 'port' => 59999, 'timeout' => 1]);
@@ -179,6 +190,7 @@ class SessionMemcachedTest extends TestCase
         $dead->write('sid-any', ['a' => 1], 60);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testGcIsANoOpBecauseMemcachedExpiresItsOwnKeys(): void
     {
         $this->handler->gc(3600);
@@ -189,6 +201,7 @@ class SessionMemcachedTest extends TestCase
      * TINA4_SESSION_BACKEND=memcached must resolve to this handler. A handler
      * nothing can select is not a backend.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testTheSessionBackendEnvVarSelectsMemcached(): void
     {
         $rc = new ReflectionClass(\Tina4\Session::class);

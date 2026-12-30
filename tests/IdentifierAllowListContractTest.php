@@ -615,6 +615,7 @@ final class IdentifierAllowListContractTest extends TestCase
     }
 
     #[DataProvider('engineProvider')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testOrmFindRejectsUndeclaredFilterKey(string $engine): void
     {
         $db = $this->engineDb($engine);
@@ -671,6 +672,7 @@ final class IdentifierAllowListContractTest extends TestCase
     }
 
     #[DataProvider('engineProvider')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testOrmSaveWritesOnlyDeclaredFields(string $engine): void
     {
         $db = $this->engineDb($engine);
@@ -729,6 +731,7 @@ final class IdentifierAllowListContractTest extends TestCase
     }
 
     #[DataProvider('engineProvider')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testDbWriteHelpersRejectNonIdentifierKeys(string $engine): void
     {
         $db = $this->engineDb($engine);
@@ -922,6 +925,7 @@ final class IdentifierAllowListContractTest extends TestCase
         $this->assertSame(self::expectedSafePathResults(), $results);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testDocstoreSafePathsMatchOnRealMongo(): void
     {
         $uri = getenv('TINA4_TEST_MONGO_URI') ?: 'mongodb://127.0.0.1:27017';

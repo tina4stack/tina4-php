@@ -234,6 +234,7 @@ class BatchInsertTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMssqlBatchInsertsAllThreeRows(): void
     {
         if (!function_exists('sqlsrv_connect')
@@ -339,6 +340,7 @@ class BatchInsertTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMssqlSingleRowInsertStillWorks(): void
     {
         $db = $this->mssqlOrSkip();
@@ -359,6 +361,7 @@ class BatchInsertTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMssqlBatchIsAtomicAndFailsLoudOnBadRow(): void
     {
         $db = $this->mssqlOrSkip();

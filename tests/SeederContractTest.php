@@ -272,6 +272,7 @@ class SeederContractTest extends TestCase
         );
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testSeedTableInsertsOnEveryEngineMssql(): void
     {
         $this->skipUnlessMssqlReachable();
@@ -284,6 +285,7 @@ class SeederContractTest extends TestCase
         );
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testSeedTableInsertsOnEveryEngineFirebird(): void
     {
         $url = $this->skipUnlessFirebirdConfigured();

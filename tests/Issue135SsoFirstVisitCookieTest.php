@@ -175,6 +175,7 @@ class Issue135SsoFirstVisitCookieTest extends TestCase
     }
 
     #[DataProvider('entries')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFirstVisitLoginSendsTheSessionCookieAndTheCallbackCompletes(string $entry): void
     {
         $base = $this->serve($entry);
@@ -198,6 +199,7 @@ class Issue135SsoFirstVisitCookieTest extends TestCase
     }
 
     /** Negative control: the SAME callback without the cookie cannot find the pending state. */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testCallbackWithoutTheFirstVisitCookieIsRefused(): void
     {
         $base = $this->serve('socket');

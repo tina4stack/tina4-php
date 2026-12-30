@@ -76,6 +76,7 @@ class FirebirdProviderContractTest extends TestCase
 
     // ---- FB-DEC-02: generator last-id -----------------------------------
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAnInsertReturnsTheGeneratorLastId(): void
     {
         $db = $this->db();
@@ -85,6 +86,7 @@ class FirebirdProviderContractTest extends TestCase
         $db->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testASecondInsertReturnsTheNextGeneratedId(): void
     {
         $db = $this->db();
@@ -99,6 +101,7 @@ class FirebirdProviderContractTest extends TestCase
         $db->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAnInsertReportsAffectedRowsOfOne(): void
     {
         $db = $this->db();
@@ -109,6 +112,7 @@ class FirebirdProviderContractTest extends TestCase
 
     // ---- FB-DEC-02: real affected count ---------------------------------
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAMultiRowUpdateReportsTheRealAffectedCount(): void
     {
         $db = $this->db();
@@ -120,6 +124,7 @@ class FirebirdProviderContractTest extends TestCase
         $db->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAnUpdateMatchingNoRowsReportsZeroAffected(): void
     {
         $db = $this->db();
@@ -129,6 +134,7 @@ class FirebirdProviderContractTest extends TestCase
         $db->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testADeleteReportsTheRealAffectedCount(): void
     {
         $db = $this->db();
@@ -142,6 +148,7 @@ class FirebirdProviderContractTest extends TestCase
 
     // ---- FB-DEC-03: blob round-trip -------------------------------------
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testABinaryBlobRoundTripsByteForByte(): void
     {
         $db = $this->db();
@@ -155,6 +162,7 @@ class FirebirdProviderContractTest extends TestCase
 
     // ---- FB-DEC-01: real reconnect --------------------------------------
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAForcedDisconnectReconnectsAndTheNextQuerySucceeds(): void
     {
         $db = $this->db();
@@ -175,6 +183,7 @@ class FirebirdProviderContractTest extends TestCase
         $db->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testALogicalSqlErrorDoesNotTriggerAReconnect(): void
     {
         // The dead-connection matcher must classify a real SQL error as NOT dead,
@@ -197,6 +206,7 @@ class FirebirdProviderContractTest extends TestCase
 
     // ---- FB-DEC-02: non-`id` primary key --------------------------------
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testANonIdPrimaryKeyInsertReturnsTheGeneratedLastId(): void
     {
         $db = $this->db();

@@ -239,6 +239,7 @@ class Issue133FetchWriteContractTest extends TestCase
     }
 
     #[DataProvider('adapters')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFetchOfAWriteRunsOnceAndCommits(string $leg): void
     {
         [$adapter, $dialect, $url] = $this->adapterFor($leg);
@@ -254,6 +255,7 @@ class Issue133FetchWriteContractTest extends TestCase
     }
 
     #[DataProvider('adapters')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFetchOneOfAWriteRunsOnceWithNoPaginationAndCommits(string $leg): void
     {
         [$adapter, $dialect, $url] = $this->adapterFor($leg);
@@ -270,6 +272,7 @@ class Issue133FetchWriteContractTest extends TestCase
 
     /** No LIMIT/ROWS/TOP on a write: an UPDATE through fetch(limit: 1) still updates EVERY matching row, once. */
     #[DataProvider('adapters')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFetchOfAnUpdateIsNotPaginatedAndAppliesOnce(string $leg): void
     {
         [$adapter, $dialect, $url] = $this->adapterFor($leg);

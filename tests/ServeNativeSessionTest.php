@@ -230,6 +230,7 @@ class ServeNativeSessionTest extends TestCase
      * Taking a port back from a stale Tina4 dev server prints a "Reclaimed port"
      * warning. The new server's native session must survive it.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_host')]
     public function testReclaimingThePortFromAStaleServerLeavesTheNativeSessionWorking(): void
     {
         if (PortTakeover::inContainer()) {

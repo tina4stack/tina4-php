@@ -54,6 +54,7 @@ final class QueueSizeDeadStoreTest extends TestCase
         $job->fail('boom'); // attempts=1 == maxRetries=1 -> dead
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMongoSizeDeadCountsStore(): void
     {
         $host = getenv('TINA4_TEST_MONGO_HOST') ?: '127.0.0.1';
@@ -78,6 +79,7 @@ final class QueueSizeDeadStoreTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testRabbitMqSizeDeadCountsStore(): void
     {
         $host = getenv('TINA4_TEST_RABBITMQ_HOST') ?: '127.0.0.1';
@@ -106,6 +108,7 @@ final class QueueSizeDeadStoreTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testKafkaSizeDeadStaysZero(): void
     {
         $url = getenv('TINA4_TEST_KAFKA_URL');

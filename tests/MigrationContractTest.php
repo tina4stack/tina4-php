@@ -236,6 +236,7 @@ class MigrationContractTest extends TestCase
      * PostgreSQL, MySQL and SQL Server; the ledger table is dropped first so
      * the engine DDL really runs.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testTrackingTableUsesEngineDdlThroughThePublicFactory(): void
     {
         $engines = [
@@ -558,6 +559,7 @@ class MigrationContractTest extends TestCase
     // change needed in PHP; re-asserted here under the shared case name so
     // the cross-language fixture can point at ONE case per framework.
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFirebirdMssqlCreateAddIdempotencyReal(): void
     {
         $mssql = $this->mssqlOrSkip();

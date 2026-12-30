@@ -122,6 +122,7 @@ class SessionStoreLoginsTest extends TestCase
 
     // ── Credentials go through the driver ───────────────────────────────────
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMongoCredentialsInTheUriSignInThroughTheDriver(): void
     {
         $login = $this->createLogin();
@@ -134,6 +135,7 @@ class SessionStoreLoginsTest extends TestCase
         $this->assertSame('alice', $this->stored($sessionId)['data']['user'] ?? null);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMongoUsernameAndPasswordSettingsSignInThroughTheDriver(): void
     {
         $login = $this->createLogin();
@@ -148,6 +150,7 @@ class SessionStoreLoginsTest extends TestCase
         $this->assertSame('alice', $this->stored($sessionId)['data']['user'] ?? null);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMongoWrongPasswordFailsLoudly(): void
     {
         $login = $this->createLogin();
@@ -166,6 +169,7 @@ class SessionStoreLoginsTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMongoCredentialsWithoutTheDriverFailNamingThePackage(): void
     {
         $login = $this->createLogin();
@@ -198,6 +202,7 @@ class SessionStoreLoginsTest extends TestCase
 
     // ── The built-in client ─────────────────────────────────────────────────
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMongoBuiltInClientFailsLoudlyWhenTheServerRefusesACommand(): void
     {
         // A space is not allowed in a database name: the server answers ok: 0.
@@ -210,6 +215,7 @@ class SessionStoreLoginsTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMongoBuiltInClientStillRoundTripsWithoutCredentials(): void
     {
         $this->observer(); // for the cleanup
@@ -221,6 +227,7 @@ class SessionStoreLoginsTest extends TestCase
         $this->assertSame('alice', $handler->read($sessionId)['user'] ?? null);
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMongoSweepRemovesExpiredRecordsAndKeepsAZeroStamp(): void
     {
         $database = 'tina4_sweep_' . bin2hex(random_bytes(5));

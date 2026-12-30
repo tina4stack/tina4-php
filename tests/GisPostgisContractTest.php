@@ -53,6 +53,7 @@ final class GisPostgisContractTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFixtureRunsAgainstRealPostgis(): void
     {
         $site = new GisFixtureSite($this->db);

@@ -384,6 +384,7 @@ final class OrmFieldsContractTest extends TestCase
     }
 
     #[DataProvider('engineProvider')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testABooleanColumnIsCreatedWithTheEngineNativeBooleanType(string $engine): void
     {
         $db = $this->engineDb($engine);
@@ -406,6 +407,7 @@ final class OrmFieldsContractTest extends TestCase
     }
 
     #[DataProvider('engineProvider')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAJsonColumnIsCreatedWithTheEngineNativeJsonType(string $engine): void
     {
         $db = $this->engineDb($engine);
@@ -430,6 +432,7 @@ final class OrmFieldsContractTest extends TestCase
     }
 
     #[DataProvider('engineProvider')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testADecimalColumnIsCreatedWithDecimalPrecisionAndScaleOnTheEngine(string $engine): void
     {
         $db = $this->engineDb($engine);
@@ -455,6 +458,7 @@ final class OrmFieldsContractTest extends TestCase
     }
 
     #[DataProvider('engineProvider')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testTheEngineDdlTypesRoundTripARealRow(string $engine): void
     {
         $db = $this->engineDb($engine);

@@ -133,6 +133,7 @@ class SessionLogoutContractTest extends TestCase
     }
 
     #[DataProvider('stores')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testALogoutHoldsWhileOtherProcessesKeepSavingTheSession(string $store): void
     {
         $this->useStore($store);
@@ -161,6 +162,7 @@ class SessionLogoutContractTest extends TestCase
 
     /** The file store lives in Session itself; the race above and the marker test below cover it. */
     #[DataProvider('stores')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testUpdateWritesAStoredSessionAndRefusesAnEndedOne(string $store): void
     {
         $this->useStore($store);

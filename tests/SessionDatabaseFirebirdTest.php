@@ -91,6 +91,7 @@ class SessionDatabaseFirebirdTest extends TestCase
      * payload, the row is present ON the engine itself, and the table was created
      * with Firebird's UPPER-cased VARCHAR shape.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testSessionRoundTripsOnLiveFirebird(): void
     {
         $db = $this->connectOrSkip();
@@ -144,6 +145,7 @@ class SessionDatabaseFirebirdTest extends TestCase
      * on the other engines; Firebird lives here because only this file knows
      * how to reach it (TINA4_TEST_FIREBIRD_URL).
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testConcurrentFirstUseIsSafeOnFirebird(): void
     {
         $db = $this->connectOrSkip();

@@ -100,6 +100,7 @@ final class QueueDelayInvariantTest extends TestCase
      * tests below. It also proves the queue itself works, so a failure there is
      * really about the delay and not about a broken backend.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAnUndelayedJobIsVisibleImmediately(): void
     {
         $this->requireMongo();
@@ -114,6 +115,7 @@ final class QueueDelayInvariantTest extends TestCase
     /**
      * The measured defect: this job used to come straight back.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testADelayedJobIsNotVisibleBeforeItsDelayElapses(): void
     {
         $this->requireMongo();
@@ -129,6 +131,7 @@ final class QueueDelayInvariantTest extends TestCase
      * NEGATIVE of the negative: "hide it forever" would satisfy the test above
      * while losing the job outright. The delay must expire.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testADelayedJobBecomesVisibleOnceItsDelayElapses(): void
     {
         $this->requireMongo();

@@ -115,6 +115,7 @@ class KafkaIntegrationTest extends TestCase
      * Queue facade. The id round-trips and the payload matches — proof the
      * hand-rolled produce + fetch are well-formed against a live Kafka.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testRealProduceConsumeRoundTrip(): void
     {
         $queue = new Queue('kafka', [], $this->topic);
@@ -198,6 +199,7 @@ class KafkaIntegrationTest extends TestCase
      * moved its offset, so every later pop() fetched the tombstone again and
      * nothing after it was ever consumed -- silently, with no error.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testATombstoneIsSteppedOverAndTheNextRecordDelivered(): void
     {
         $this->produceRecord('k1', '{"n":1}');
@@ -225,6 +227,7 @@ class KafkaIntegrationTest extends TestCase
      * that is the separate batch-decoding limit, not covered here.) An alarm
      * caps the test so a regression fails here instead of hanging the suite.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testATombstoneThatCannotBeSteppedOverDoesNotSpin(): void
     {
         $this->produceLines("k1,TOMBSTONE\nk2,{\"n\":1}\n");
@@ -266,6 +269,7 @@ class KafkaIntegrationTest extends TestCase
      * fetch asks the broker to wait up to 5 s for data; after stepping past
      * tombstones to the end of the topic, the next fetch sat out the whole 5 s.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testPopKeepsItsDeadlineWhenTheTombstonesEndTheTopic(): void
     {
         $this->produceRecord('k0', '{"n":0}');
@@ -288,6 +292,7 @@ class KafkaIntegrationTest extends TestCase
      * a record produced while the capped fetch waits is delivered by that same
      * pop(). A forked child produces it 0.4 s into the wait.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testPopStillWaitsOutItsDeadlineForARecordAfterTombstones(): void
     {
         $url = getenv('TINA4_TEST_KAFKA_URL');
@@ -337,6 +342,7 @@ class KafkaIntegrationTest extends TestCase
      * the backend's own producer, because the console producer is far too slow
      * to write thousands of single-record batches.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testPopKeepsItsDeadlineThroughABacklogOfSkippedRecords(): void
     {
         $url = getenv('TINA4_TEST_KAFKA_URL');
@@ -366,6 +372,7 @@ class KafkaIntegrationTest extends TestCase
      * An empty value is stepped over like a null one; both used to stop the
      * consumer on the spot for ever.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAnEmptyValueIsSteppedOver(): void
     {
         $this->produceRecord('k1', '');
@@ -381,6 +388,7 @@ class KafkaIntegrationTest extends TestCase
      * Stepping over one went straight back to the fetch and never checked a
      * deadline, so one pop() blocked for as long as the tombstones kept coming.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testPopKeepsItsDeadlineUnderAStreamOfTombstones(): void
     {
         $this->produceRecord('k0', '{"n":0}');
@@ -432,6 +440,7 @@ class KafkaIntegrationTest extends TestCase
      * commits past both, so a restarted consumer in the same group neither stops
      * at the tombstone nor redelivers anything.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAFreshProcessGetsPastATombstoneThroughTheNormalAcknowledge(): void
     {
         $url = getenv('TINA4_TEST_KAFKA_URL');
@@ -471,6 +480,7 @@ class KafkaIntegrationTest extends TestCase
      * consumer sees off the wire — and assert there is no payload/priority/
      * attempts/id wrapper around it.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testRawPushEmitsUnenvelopedValue(): void
     {
         $url = getenv('TINA4_TEST_KAFKA_URL');
@@ -505,6 +515,7 @@ class KafkaIntegrationTest extends TestCase
      * never returns an id as if the job had been accepted. The positive twin is
      * testRealProduceConsumeRoundTrip against the live broker.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testPushToAnUnreachableBrokerRaisesInsteadOfReportingSuccess(): void
     {
         $queue = new Queue('kafka', ['brokers' => '127.0.0.1:1'], $this->topic);
@@ -520,6 +531,7 @@ class KafkaIntegrationTest extends TestCase
      * list (it used to: host "amqp", connect failed). A kafka queue ignores a
      * URL whose scheme is not kafka:// and uses its own broker setting.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAnAmqpQueueUrlIsNotUsedAsTheKafkaBrokerList(): void
     {
         $savedQueueUrl = getenv('TINA4_QUEUE_URL');
@@ -538,6 +550,7 @@ class KafkaIntegrationTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAKafkaQueueUrlIsStillUsedWhenNoBrokersAreGiven(): void
     {
         $savedQueueUrl = getenv('TINA4_QUEUE_URL');
@@ -564,6 +577,7 @@ class KafkaIntegrationTest extends TestCase
      * pop() is documented to return null when there is nothing to read, so error
      * code 3 must not surface as a RuntimeException.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testPopOnAnUnknownTopicReturnsNullAndDoesNotThrow(): void
     {
         $absent = 'tina4_absent_' . bin2hex(random_bytes(6));

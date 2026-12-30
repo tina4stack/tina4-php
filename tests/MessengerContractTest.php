@@ -332,6 +332,7 @@ class MessengerContractTest extends TestCase
 
     // ── 1. msg-uid-is-a-real-uid (GreenMail — proved with a REAL expunge) ────
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMsgUidIsARealUid(): void
     {
         // The ONLY thing that separates the IMAP UID from a sequence number is an
@@ -376,6 +377,7 @@ class MessengerContractTest extends TestCase
 
     // ── 2. msg-uid-is-a-string ───────────────────────────────────────────────
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMsgUidIsAString(): void
     {
         // The Python master emits str(uid); Ruby returned an Integer, so `uid == "3"`
@@ -396,6 +398,7 @@ class MessengerContractTest extends TestCase
 
     // ── 3. msg-inbox-is-newest-first ─────────────────────────────────────────
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMsgInboxIsNewestFirst(): void
     {
         // page[0] is the newest, and inbox(limit: 1) is the NEWEST message -- the
@@ -467,6 +470,7 @@ class MessengerContractTest extends TestCase
 
     // ── 5. msg-missing-uid-is-null-not-empty (GreenMail: valid conn, bogus uid)
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMsgMissingUidIsNullNotEmpty(): void
     {
         // A successful fetch for a non-existent UID returns null and never raises. It
@@ -511,6 +515,7 @@ class MessengerContractTest extends TestCase
 
     // ── 7. msg-inbox-item-shape (GreenMail — EXACTLY the 7-key shape) ─────────
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMsgInboxItemShape(): void
     {
         // Exactly {uid, subject, from, to, date, snippet, seen}; from/to strings;
@@ -544,6 +549,7 @@ class MessengerContractTest extends TestCase
 
     // ── 8. msg-read-item-shape (GreenMail — 10 canonical keys, one body naming)
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMsgReadItemShape(): void
     {
         // read() carries the same canonical field set in all four: uid, subject,
@@ -593,6 +599,7 @@ class MessengerContractTest extends TestCase
     // EXACT set and forbids: msgno (an IMAP SEQUENCE NUMBER ADR-0042 bars as a
     // public id), message_id (a duplicate of headers['Message-ID']), and
     // seen/flagged (inbox()-listing concerns, not read() fields). REAL GreenMail.
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testReadItemShapeIsExactlyTenKeys(): void
     {
         $this->requireGreenMail();
@@ -631,6 +638,7 @@ class MessengerContractTest extends TestCase
     // bytes) so an attachment is downloadable straight from read(). Item shape is
     // EXACTLY {filename, content_type, size, content}; content === the original
     // bytes; size === that byte length. REAL GreenMail, a real BINARY attachment.
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testReadAttachmentsCarryDecodedBytes(): void
     {
         $this->requireGreenMail();
@@ -674,6 +682,7 @@ class MessengerContractTest extends TestCase
 
     // ── 9. msg-snippet-is-decoded-text (GreenMail) ───────────────────────────
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testMsgSnippetIsDecodedText(): void
     {
         // snippet is decoded, transfer-decoded, tag-stripped plain text -- never raw

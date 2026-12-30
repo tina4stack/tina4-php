@@ -382,6 +382,7 @@ class CacheProviderSelectionTest extends TestCase
      * and report a working cache - the same invisible degradation, from the
      * other direction.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAReachableBackendIsNotReplaced(): void
     {
         $this->requireService($this->redisUrl(), 6379, 'redis');

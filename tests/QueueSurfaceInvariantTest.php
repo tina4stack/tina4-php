@@ -129,6 +129,7 @@ final class QueueSurfaceInvariantTest extends TestCase
      *
      * The brokers are included deliberately: this is the case that was failing.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testEveryPublicQueueMethodResolvesOnEveryBackend(): void
     {
         $this->requireMongo();
@@ -212,6 +213,7 @@ final class QueueSurfaceInvariantTest extends TestCase
      * satisfy both cases above while breaking the whole queue. A backend that
      * CAN answer must actually answer.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testASupportedMethodReturnsARealAnswerRatherThanARefusal(): void
     {
         $this->requireMongo();

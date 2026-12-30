@@ -40,6 +40,7 @@ namespace Tina4;
 
 use PHPUnit\Framework\TestCase;
 
+#[\PHPUnit\Framework\Attributes\Group('needs_services')]
 class MessengerImapGreenMailTest extends TestCase
 {
     private static string $smtpHost = '127.0.0.1';

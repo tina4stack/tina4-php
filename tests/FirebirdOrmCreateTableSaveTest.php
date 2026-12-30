@@ -104,6 +104,7 @@ class FirebirdOrmCreateTableSaveTest extends TestCase
     }
 
     #[DataProvider('drivers')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testSaveIntoACreateTableTableAssignsTheId(string $driver): void
     {
         $this->connect($driver);
@@ -121,6 +122,7 @@ class FirebirdOrmCreateTableSaveTest extends TestCase
     }
 
     #[DataProvider('drivers')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testACallerSetIdIsKept(string $driver): void
     {
         $this->connect($driver);

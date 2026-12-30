@@ -127,6 +127,7 @@ class RabbitMQIntegrationTest extends TestCase
      * queue rather than re-declaring to read the live count) — the broker's true
      * count is what we assert.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFullEnqueueDequeueAcknowledgeCycle(): void
     {
         // connect() must complete the AMQP handshake (the bug threw here).

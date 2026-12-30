@@ -180,6 +180,7 @@ class CacheMemcachedExptimeTest extends TestCase
      * The shipped defect: the caller wrote seconds, memcached read a date in
      * 1970, and the entry expired instantly while still answering STORED.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testATtlBeyondTheThirtyDayCliffSurvives(): void
     {
         $backend = $this->backend();
@@ -204,6 +205,7 @@ class CacheMemcachedExptimeTest extends TestCase
      * also survives, so it passes the case above; only the server's own
      * reported remaining lifetime shows that the requested 60 days was honoured.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testATtlBeyondTheCliffKeepsItsFullLifetime(): void
     {
         $this->requireServerClockInSync();
@@ -239,6 +241,7 @@ class CacheMemcachedExptimeTest extends TestCase
      * `>= MAX`. The live round trip stays as the regression guard that the
      * ordinary 30-day case still works.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testTheThirtyDayBoundaryItselfStaysRelative(): void
     {
         $this->assertSame(
@@ -270,6 +273,7 @@ class CacheMemcachedExptimeTest extends TestCase
      * altogether, passes every case above. This one waits on a real wall clock
      * and requires the entry to actually be gone.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAShortTtlStillExpires(): void
     {
         $backend = $this->backend();
@@ -302,6 +306,7 @@ class CacheMemcachedExptimeTest extends TestCase
      *
      * The map must be built from the RAW ttl.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testTheLocalWriteLogUsesTheRawTtl(): void
     {
         $backend = $this->backend();

@@ -91,6 +91,7 @@ class MongoQueueDeadLetterLiveTest extends TestCase
         $this->queue = null;
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFailPastMaxRetriesLandsInDeadLetters(): void
     {
         // push -> pop+fail until attempts hit maxRetries (2) -> the job moves to
@@ -115,6 +116,7 @@ class MongoQueueDeadLetterLiveTest extends TestCase
         $this->assertSame(0, $this->queue->size());          // original no longer pending
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testRetryFailedRequeuesFailedJobs(): void
     {
         // retryFailed() re-queues dead-letter docs (attempts < the raised limit)

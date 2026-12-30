@@ -213,6 +213,7 @@ final class QueueCloseReleasesBackendTest extends TestCase
      * without a real operation first there would be no connection to release
      * and this case would pass against a close() that does nothing at all.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testClosingAQueueReleasesTheBackendConnection(): void
     {
         foreach (self::CONNECTED_BACKENDS as $backend) {
@@ -246,6 +247,7 @@ final class QueueCloseReleasesBackendTest extends TestCase
      * A close that throws on the second call turns a clean shutdown into a
      * crash, and a `finally { $queue->close(); }` into a masked original error.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testClosingAQueueTwiceIsSafe(): void
     {
         foreach (array_merge(['file'], self::CONNECTED_BACKENDS) as $backend) {

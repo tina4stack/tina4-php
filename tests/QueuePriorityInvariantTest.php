@@ -109,6 +109,7 @@ final class QueuePriorityInvariantTest extends TestCase
      * The measured defect. LOW is pushed FIRST, so FIFO order and priority
      * order disagree - the only arrangement that can tell them apart.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAHigherPriorityJobIsDeliveredBeforeAnOlderLowerPriorityOne(): void
     {
         $this->requireMongo();
@@ -129,6 +130,7 @@ final class QueuePriorityInvariantTest extends TestCase
      * passes the case above while breaking FIFO for everything else. It also
      * proves both jobs come back at all, so this doubles as the control.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testEqualPriorityJobsAreDeliveredOldestFirst(): void
     {
         $this->requireMongo();

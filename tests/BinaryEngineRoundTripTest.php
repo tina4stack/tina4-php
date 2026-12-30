@@ -271,6 +271,7 @@ class BinaryEngineRoundTripTest extends TestCase
     }
 
     #[DataProvider('enginePayloads')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testExecuteAndFetchKeepEveryByte(string $engine, string $payload): void
     {
         $db = $this->connect($engine);
@@ -289,6 +290,7 @@ class BinaryEngineRoundTripTest extends TestCase
     }
 
     #[DataProvider('engineShortPayloads')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testBoundedBinaryColumnKeepsTrailingBytes(string $engine, string $payload): void
     {
         $db = $this->connect($engine);
@@ -304,6 +306,7 @@ class BinaryEngineRoundTripTest extends TestCase
     }
 
     #[DataProvider('enginePayloads')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testOrmSaveAndLoadKeepEveryByte(string $engine, string $payload): void
     {
         $db = $this->connect($engine);
@@ -328,6 +331,7 @@ class BinaryEngineRoundTripTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testTextColumnsReadBackAsPythonReturnsThem(string $engine): void
     {
         // Negative side of the fix: text stays text. CHAR keeps the engine's

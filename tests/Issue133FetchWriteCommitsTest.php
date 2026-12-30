@@ -161,6 +161,7 @@ class Issue133FetchWriteCommitsTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFetchOneInsertReturningIsCommittedExactlyOnce(string $engine): void
     {
         $db = $this->writer($engine);
@@ -176,6 +177,7 @@ class Issue133FetchWriteCommitsTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFetchOneUpdateIsCommittedExactlyOnce(string $engine): void
     {
         $db = $this->writer($engine);
@@ -192,6 +194,7 @@ class Issue133FetchWriteCommitsTest extends TestCase
     }
 
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFetchOneDeleteReturningIsCommitted(string $engine): void
     {
         $db = $this->writer($engine);
@@ -243,6 +246,7 @@ class Issue133FetchWriteCommitsTest extends TestCase
 
     /** Negative control: inside an explicit transaction, rollback() still discards the write. */
     #[DataProvider('engines')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testFetchOneWriteInsideExplicitTransactionHonoursRollback(string $engine): void
     {
         $db = $this->writer($engine);

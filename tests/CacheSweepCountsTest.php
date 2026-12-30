@@ -174,6 +174,7 @@ class CacheSweepCountsTest extends TestCase
      * that has to guard for its absence cannot tell "not supported" from
      * "evicted nothing".
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testSweepIsAvailableOnEveryProvider(): void
     {
         foreach ($this->allBackends('available') as $backend) {

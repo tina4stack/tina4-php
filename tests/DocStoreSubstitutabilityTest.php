@@ -150,6 +150,7 @@ final class DocStoreSubstitutabilityTest extends TestCase
      * Listed last in the fixture because it EXPLAINS the other seven: with no
      * real-provider coverage, every other rule could drift unnoticed.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testARealMongoCollectionIsReachableAndUsed(): void
     {
         $uri = $this->resolve('__MONGO__');
@@ -175,6 +176,7 @@ final class DocStoreSubstitutabilityTest extends TestCase
      * while getCollection() still handed back local SQLite, so the app believed
      * it was on Mongo while writing to a container-local file.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testIsServerlessAgreesWithWhatGetCollectionReturned(): void
     {
         $uri = $this->resolve('__MONGO__');
@@ -342,6 +344,7 @@ PHP;
      * with no exception. Without this, deleting the whole real-Mongo path
      * would satisfy the negative cases above.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testTheSameUriWithTheDriverPresentStillSelectsMongo(): void
     {
         $uri = $this->resolve('__MONGO__');
@@ -356,6 +359,7 @@ PHP;
     // ── the shared round trip, on BOTH providers ────────────────────────────
 
     #[DataProvider('providerCases')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testInsertThenFindOneReturnsWhatWasStored(?string $marker): void
     {
         $uri = $this->resolve($marker);
@@ -370,6 +374,7 @@ PHP;
     }
 
     #[DataProvider('providerCases')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testUpdateOneSetIsVisibleToTheNextRead(?string $marker): void
     {
         $uri = $this->resolve($marker);
@@ -383,6 +388,7 @@ PHP;
     }
 
     #[DataProvider('providerCases')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testCountDocumentsAgreesWithWhatWasInserted(?string $marker): void
     {
         $uri = $this->resolve($marker);
@@ -397,6 +403,7 @@ PHP;
     }
 
     #[DataProvider('providerCases')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testAComparisonOperatorFiltersTheSameWay(?string $marker): void
     {
         $uri = $this->resolve($marker);
@@ -442,6 +449,7 @@ PHP;
      *
      */
     #[DataProvider('providerCases')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testTheDriverSpellingWorksOnBothProviders(?string $marker): void
     {
         $uri = $this->resolve($marker);
@@ -475,6 +483,7 @@ PHP;
      *
      */
     #[DataProvider('providerCases')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testTheUniformSpellingWorksOnBothProviders(?string $marker): void
     {
         $uri = $this->resolve($marker);
@@ -529,6 +538,7 @@ PHP;
      * Measured rather than listed: a hand-kept list of method names is exactly
      * the thing that drifts away from the code it describes.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testTheFallbackSurfaceResolvesOnTheWrappedDriver(): void
     {
         $uri = $this->resolve('__MONGO__');
@@ -591,6 +601,7 @@ PHP;
      *
      */
     #[DataProvider('providerCases')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testTheCursorChainWorksOnBothProviders(?string $marker): void
     {
         $uri = $this->resolve($marker);
@@ -697,6 +708,7 @@ PHP;
      * PROVIDERS RETURN THE SAME THING. That is ADR-0024 stated directly, and it
      * cannot drift towards a hard-coded expectation.
      */
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testArrayQueriesMatchIdenticallyOnBothProviders(): void
     {
         $uri = $this->resolve('__MONGO__');
@@ -813,6 +825,7 @@ PHP;
      * nobody else's carry it.
      */
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testRepeatedGetCollectionDoesNotGrowConnections(): void
     {
         $baseUri = $this->resolve('__MONGO__');

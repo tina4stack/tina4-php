@@ -130,6 +130,7 @@ class Issue134EntryPointSecurityTest extends TestCase
      * provider (the lab's Keycloak, the SsoContractTest realm).
      */
     #[DataProvider('entries')]
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testEveryEntryServesTheConfiguredSsoRoutes(string $entry): void
     {
         if (!getenv('TINA4_REQUIRE_OIDC')) {

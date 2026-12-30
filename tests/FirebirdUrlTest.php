@@ -232,6 +232,7 @@ class FirebirdUrlTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testLiveSingleSlashFormConnects(): void
     {
         $this->skipIfNoFirebird();
@@ -245,6 +246,7 @@ class FirebirdUrlTest extends TestCase
         $adapter->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testLiveDoubleSlashFormConnects(): void
     {
         $this->skipIfNoFirebird();
@@ -260,6 +262,7 @@ class FirebirdUrlTest extends TestCase
         $adapter->close();
     }
 
+    #[\PHPUnit\Framework\Attributes\Group('needs_services')]
     public function testLiveEnvOverrideWinsOverWrongUrl(): void
     {
         $this->skipIfNoFirebird();
