@@ -332,7 +332,13 @@ Register a custom resolver (at bootstrap / import time):
 
 `register()` mounts **POST only** — there is no GET route and no GraphiQL IDE in tina4-php. Send
 `{"query": "...", "variables": {...}}` with `Content-Type: application/json` (anything else gets a
-415). The route is registered `->noAuth()`, so enforce access inside your resolvers.
+415). Never hand-write a `Router::post("/graphql", ...)` for it. The route is public; chain
+`->secure()` on the route `register()` returns to require a valid Bearer token:
+```php
+$gql->register("/graphql")->secure();
+```
+Every resolver gets the request as `$ctx["request"]`; on a secured route the verified token
+payload is `$ctx["request"]->user`.
 
 ## Events
 
