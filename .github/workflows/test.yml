@@ -211,6 +211,9 @@ jobs:
       TINA4_TEST_MYSQL_PASSWORD: tina4
       TINA4_TEST_MYSQL_DB: tina4_test
       TINA4_TEST_MYSQL_URL: mysql://tina4:tina4@localhost:3306/tina4_test
+      # The no-TLS MySQL started by the "mysql-notls" step below.
+      TINA4_TEST_MYSQL_NOTLS_URL: mysql://tina4native:tina4@127.0.0.1:3307/tina4_test
+      TINA4_TEST_MYSQL_NOTLS_SHA2_URL: mysql://tina4sha2:tina4@127.0.0.1:3307/tina4_test
       # Live MSSQL (#262) — matches the mssql:2022 service container above.
       TINA4_TEST_MSSQL_HOST: localhost
       TINA4_TEST_MSSQL_PORT: '1433'
@@ -381,6 +384,32 @@ jobs:
             fi
             sleep 1
           done
+
+      # A second MySQL 8 with TLS switched off, for tests/MySQLTransportTest.php:
+      # the adapter falls back to plaintext there, and a caching_sha2_password
+      # login must be refused rather than sent under an RSA key fetched in
+      # plaintext. tina4native uses mysql_native_password (no RSA step);
+      # tina4sha2 never logs in successfully, so its auth cache stays cold.
+      # Readiness is a TCP ping: the image's first-run temporary server listens
+      # on the socket only. The users are created over the socket, which MySQL
+      # treats as a secure transport.
+      - name: Start MySQL 8 without TLS (mysql-notls)
+        run: |
+          docker run -d --name mysql-notls -p 3307:3306 \
+            -e MYSQL_ROOT_PASSWORD=tina4 -e MYSQL_DATABASE=tina4_test \
+            mysql:8 --tls-version= --mysql-native-password=ON
+          for i in $(seq 1 90); do
+            if docker exec mysql-notls mysqladmin ping -h 127.0.0.1 --silent 2>/dev/null; then
+              echo "mysql-notls ready"; break
+            fi
+            sleep 2
+          done
+          docker exec mysql-notls mysqladmin ping -h 127.0.0.1 --silent
+          docker exec mysql-notls mysql -uroot -ptina4 -e "
+            CREATE USER 'tina4native'@'%' IDENTIFIED WITH mysql_native_password BY 'tina4';
+            GRANT ALL ON tina4_test.* TO 'tina4native'@'%';
+            CREATE USER 'tina4sha2'@'%' IDENTIFIED WITH caching_sha2_password BY 'tina4';
+            GRANT ALL ON tina4_test.* TO 'tina4sha2'@'%';"
 
       # Real SMTP/SMTPS/STARTTLS and IMAP/IMAPS/STARTTLS endpoints for ADR-0071.
       # Trust is passed only to positive-case child processes; negative cases
