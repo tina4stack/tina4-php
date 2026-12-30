@@ -106,7 +106,8 @@
     "    \"AB\" and \"CD\" and refuses \"xAB\", \"ABx\", \"ABCD\" and \"AB\" with a",
     "    trailing newline. The Validator's regex rule answers the same (owner,",
     "    2026-12-30, SHP-28). The neutral form writes the pattern bare; PHP",
-    "    declares it with delimiters, '/AB|CD/'.",
+    "    declares it with delimiters, '/AB|CD/'. Swagger publishes a pattern",
+    "    anchored, ^(?:AB|CD)$, so a client checks the same whole text.",
     "",
     "Messages (AC-11) use the Validator's existing words wherever it has them",
     "(feature 19, validation_contract.json, VALID-TWO-MESSAGES). The kinds it",
@@ -699,7 +700,9 @@
             {"data": {"code": "ABCD"}, "problems": [{"field": "code", "message": "code does not match the required format"}], "validator": "regex(code, AB|CD)"},
             {"data": {"code": "AB\n"}, "problems": [{"field": "code", "message": "code does not match the required format"}], "validator": "regex(code, AB|CD)"}
           ]},
-          "then": {"each_row": "read reports exactly the row's problems, or comes back clean; the Validator's regex rule on the same data gives the same answer (no errors for a clean row, the identical message for a refused one). Owner, 2026-12-30: a pattern matches the whole text. Measured before: Python took ABx, ABCD and AB with a trailing newline (re.match anchors only the start); PHP, Ruby and Node took all four refused rows."}
+          "then": {"each_row": "read reports exactly the row's problems, or comes back clean; the Validator's regex rule on the same data gives the same answer (no errors for a clean row, the identical message for a refused one). Owner, 2026-12-30: a pattern matches the whole text. Measured before: Python took ABx, ABCD and AB with a trailing newline (re.match anchors only the start); PHP, Ruby and Node took all four refused rows.",
+            "swagger_component": {"type": "object", "properties": {"code": {"type": "string", "pattern": "^(?:AB|CD)$"}}},
+            "swagger": "PatternIn's component schema equals swagger_component exactly. JSON Schema's pattern matches anywhere, so the shape's whole-text rule is published as ^(?:pattern)$ (owner, 2026-12-30): a client validating against the document checks what the server accepts."}
         }
       ]
     },

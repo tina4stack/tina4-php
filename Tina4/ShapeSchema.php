@@ -101,11 +101,18 @@ final class ShapeSchema
     }
 
     /**
+     * Writes a PCRE pattern as JSON Schema's, anchored to the whole text.
+     *
      * A PCRE pattern carries delimiters; JSON Schema's does not. Only a pattern
-     * with no modifiers says the same thing once they are taken off.
+     * with no modifiers says the same thing once they are taken off. JSON
+     * Schema's pattern matches anywhere and a shape matches the whole text, so
+     * the body is published as ^(?:body)$ and a client checks the same rule.
+     *
+     * @param string|null $pattern The field's PCRE pattern, or null.
+     * @return string|null The anchored JSON Schema pattern, or null when there is none to publish.
      */
     private static function pattern(?string $pattern): ?string
     {
-        return $pattern !== null && preg_match('/^([\/#~])(.*)\1$/sD', $pattern, $m) === 1 ? $m[2] : null;
+        return $pattern !== null && preg_match('/^([\/#~])(.*)\1$/sD', $pattern, $m) === 1 ? '^(?:' . $m[2] . ')$' : null;
     }
 }

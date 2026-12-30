@@ -408,6 +408,11 @@ class ShapesContractTest extends TestCase
             $checked++;
         }
         $this->assertSame(6, $checked);
+
+        // Swagger publishes the pattern anchored, ^(?:AB|CD)$ (SHP-28).
+        $components = [];
+        ShapeSchema::ref(PatternIn::class, $components);
+        $this->assertSame(self::$then['SHP-28']['then']['swagger_component'], $components['PatternIn']);
     }
 
     // ── AC-11: the Validator's words ────────────────────────────────────
